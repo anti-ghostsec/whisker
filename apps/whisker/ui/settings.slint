@@ -276,6 +276,7 @@ component GeneralPage inherits VerticalLayout {
     callback change-passphrase(string, string);
     callback unlock-hidden(string);
     callback create-hidden(string);
+    callback delete-hidden(string);
     callback lock-hidden();
     callback new-ai();
     spacing: 14px;
@@ -782,7 +783,8 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    hidden-card := Card {
+        in-out property <bool> confirm-delete: false;
         title: "Hidden vaults";
         subtitle: "Accounts in a hidden vault only appear after you enter its own passphrase, and disappear when you lock. Nothing in your main vault mentions them.";
         hidden-pass := Input { password: true; placeholder: "Hidden vault passphrase"; }
@@ -792,6 +794,26 @@ component GeneralPage inherits VerticalLayout {
             alignment: start;
             Btn { text: "Unlock"; enabled: hidden-pass.text != "" || Keyfiles.hidden.length > 0; clicked => { root.unlock-hidden(hidden-pass.text); hidden-pass.text = ""; } }
             Btn { text: "Create new"; enabled: hidden-pass.text != "" || Keyfiles.hidden.length > 0; clicked => { root.create-hidden(hidden-pass.text); hidden-pass.text = ""; } }
+            Btn {
+                text: hidden-card.confirm-delete ? "Cancel" : "Delete…";
+                enabled: hidden-card.confirm-delete || hidden-pass.text != "" || Keyfiles.hidden.length > 0;
+                clicked => { hidden-card.confirm-delete = !hidden-card.confirm-delete; }
+            }
+        }
+        if hidden-card.confirm-delete: Text {
+            text: "Deletes the hidden vault this passphrase opens (unlocked or not), for good: its accounts are signed out, here and on their servers, and its file is overwritten with random bytes, so it looks like the decoys beside it and nothing opens it again. Accounts themselves stay on their servers. Write down any recovery keys you need first. Your main vault can't be deleted here.";
+            wrap: word-wrap;
+            font-size: 12px;
+            color: Theme.danger;
+        }
+        if hidden-card.confirm-delete: HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: "Delete this vault for good";
+                danger: true;
+                enabled: hidden-pass.text != "" || Keyfiles.hidden.length > 0;
+                clicked => { root.delete-hidden(hidden-pass.text); hidden-pass.text = ""; hidden-card.confirm-delete = false; }
+            }
         }
         if Prefs.hidden-vaults > 0: Text {
             text: (Prefs.hidden-vaults == 1 ? "A hidden vault is unlocked." : Prefs.hidden-vaults + " hidden vaults are unlocked.")
@@ -1623,6 +1645,7 @@ export component SettingsPage inherits Rectangle {
     callback change-passphrase(string, string);
     callback unlock-hidden(string);
     callback create-hidden(string);
+    callback delete-hidden(string);
     callback lock-hidden();
 
     // On phones the sidebar and the page take turns.
@@ -1722,6 +1745,7 @@ export component SettingsPage inherits Rectangle {
                             change-passphrase(o, n) => { root.change-passphrase(o, n); }
                             unlock-hidden(p) => { root.unlock-hidden(p); }
                             create-hidden(p) => { root.create-hidden(p); }
+                            delete-hidden(p) => { root.delete-hidden(p); }
                             lock-hidden => { root.lock-hidden(); }
                             new-ai => { root.new-ai(); }
                         }

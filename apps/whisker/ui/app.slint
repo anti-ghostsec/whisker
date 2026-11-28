@@ -2379,6 +2379,7 @@ export component AppWindow inherits Window {
     // The open profile's picture: "view", "save" or "share".
     callback profile-picture(string);
     callback create-hidden(string);
+    callback delete-hidden(string);
     callback lock();
     callback filter-tag(string);
     callback select-account(string);
@@ -3967,6 +3968,7 @@ export component AppWindow inherits Window {
             unlock-hidden(p) => { root.unlock-more(p); }
             lock-hidden => { root.activity(); root.lock-hidden(); }
             create-hidden(p) => { root.create-hidden(p); }
+            delete-hidden(p) => { root.activity(); root.delete-hidden(p); }
         }
 
         if root.show-login: LoginDialog {

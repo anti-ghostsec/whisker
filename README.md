@@ -407,6 +407,12 @@ so creation times don't single it out. A save interrupted by a crash leaves a re
 file with a random name whose contents (including which vault it belongs to) are
 encrypted with that vault's key; only unlocking that vault finishes and removes it.
 
+Deleting a hidden vault (Settings → General → Hidden vaults: its passphrase, then
+Delete) signs its accounts out, here and on their servers, and overwrites its file with
+random bytes before rewriting it as a decoy. The file stays, so the folder holds as many
+files as before, and nothing opens it again. The main vault can't be deleted this way.
+On flash storage old blocks may linger until the device reuses them.
+
 While a vault is unlocked, its stores run from a RAM-backed folder (`$XDG_RUNTIME_DIR`
 or `/dev/shm` on Linux), which is wiped when you lock. If Whisker crashes, what it left there is wiped the next
 time Whisker starts, before any passphrase is asked for: a folder per account would

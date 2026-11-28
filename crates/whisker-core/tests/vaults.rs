@@ -122,3 +122,30 @@ async fn vault_folder_does_not_reveal_hidden_vaults() {
     mgr.lock_all().await;
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_vault_leaves_a_decoy_in_its_place() {
+    let dir = std::env::temp_dir().join(format!("whisker-test-{}", whisker_core::vault::random_secret()));
+    let mgr = AccountManager::new(&dir);
+    let main = mgr.create_vault("main passphrase").await.unwrap();
+    let hidden = mgr.create_vault("hidden passphrase").await.unwrap();
+    assert_eq!(mgr.vault_for_passphrase("hidden passphrase").await.unwrap(), Some(hidden.clone()));
+    let before = files(&dir.join("vaults")).len();
+
+    mgr.delete_vault(&hidden).await.unwrap();
+    assert_eq!(mgr.open_vaults().await, vec![main.clone()]);
+    // Same files as before (nothing missing says a vault went), all stepped.
+    let names = files(&dir.join("vaults"));
+    assert_eq!(names.len(), before);
+    assert!(names.contains(&format!("{hidden}.vault")));
+    for n in &names {
+        assert!(whisker_core::vault::is_stepped(std::fs::metadata(dir.join("vaults").join(n)).unwrap().len()));
+    }
+    // Its passphrase opens nothing now; the main one still works.
+    assert_eq!(mgr.vault_for_passphrase("hidden passphrase").await.unwrap(), None);
+    mgr.lock_all().await;
+    assert!(mgr.unlock("hidden passphrase").await.unwrap().is_empty());
+    assert_eq!(mgr.unlock("main passphrase").await.unwrap(), vec![main]);
+    mgr.lock_all().await;
+    std::fs::remove_dir_all(dir).ok();
+}

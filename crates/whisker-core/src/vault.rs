@@ -284,6 +284,30 @@ pub fn write_decoy(path: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
+/// Destroys the vault at `path`: its whole length is overwritten with
+/// random bytes, then it's rewritten as a decoy ([`write_decoy`]). The file
+/// stays where it was, so the folder holds as many files as before and
+/// nothing shows a vault went (a missing file would). No passphrase opens it
+/// again. Flash storage may still keep old blocks for a while: that's the
+/// device's to wipe, not ours.
+pub fn destroy(path: &Path) -> Result<(), VaultError> {
+    use std::io::Write;
+    let len = std::fs::metadata(path)?.len() as usize;
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let mut chunk = vec![0u8; 1 << 20];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            getrandom::fill(&mut chunk[..n]).map_err(|e| VaultError::Kdf(e.to_string()))?;
+            f.write_all(&chunk[..n])?;
+            left -= n;
+        }
+        f.sync_all()?;
+    }
+    write_decoy(path)
+}
+
 /// Gives every vault file in `dir` the same fixed timestamps and owner-only
 /// access (which also moves every file's change time together), so nothing
 /// shows which file was written.

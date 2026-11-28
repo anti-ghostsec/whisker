@@ -823,6 +823,78 @@ impl AccountManager {
         Ok(())
     }
 
+    /// The vault file `passphrase` opens, open or locked (`None` if none
+    /// does). Nothing is opened.
+    pub async fn vault_for_passphrase(&self, passphrase: &str) -> Result<Option<VaultId>> {
+        let mut files = Vec::new();
+        if let Ok(dir) = std::fs::read_dir(self.vaults_dir()) {
+            for e in dir.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "vault") {
+                    files.push(p);
+                }
+            }
+        }
+        let pass = passphrase.to_owned();
+        Ok(tokio::task::spawn_blocking(move || {
+            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
+            let chunk = files.len().div_ceil(threads).max(1);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = files
+                    .chunks(chunk)
+                    .map(|part| {
+                        let pass = &pass;
+                        s.spawn(move || part.iter().find(|p| Vault::open::<Profile>(p, pass).is_ok()).cloned())
+                    })
+                    .collect();
+                handles.into_iter().find_map(|h| h.join().ok().flatten())
+            })
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        })
+        .await?)
+    }
+
+    /// Deletes an open vault for good: its accounts stop and are signed out
+    /// on their servers (in the background), their running stores are
+    /// shredded, and the vault file is overwritten into a decoy
+    /// ([`vault::destroy`]), so no passphrase opens it again and the folder
+    /// looks as it did.
+    pub async fn delete_vault(&self, vault: &str) -> Result<()> {
+        let (stopped, ov) = {
+            let mut inner = self.inner.write().await;
+            let ov = inner.vaults.remove(vault).ok_or_else(|| anyhow!("that vault is locked"))?;
+            let ids: Vec<AccountId> = inner.live.iter().filter(|(_, a)| a.vault == vault).map(|(id, _)| *id).collect();
+            let stopped: Vec<LiveAccount> = ids.iter().filter_map(|id| inner.live.remove(id)).collect();
+            (stopped, ov)
+        };
+        let ids: Vec<AccountId> = ov.profile.accounts.iter().map(|a| a.id).collect();
+        let _ = self.events.send(ClientEvent::AccountsChanged);
+        // A save already under way finishes first (it holds this), so it
+        // can't write the vault back after it's gone.
+        let written = ov.written.clone();
+        let path = ov.vault.path().to_owned();
+        drop(ov);
+        tokio::task::spawn_blocking(move || -> Result<(), VaultError> {
+            let _wait = written.lock().unwrap_or_else(|e| e.into_inner());
+            vault::destroy(&path)
+        })
+        .await??;
+        for id in ids {
+            let dir = self.run_dir(id);
+            if let Some(name) = self.run_names.lock().unwrap().remove(&id) {
+                stores::let_go(&name);
+            }
+            let _ = tokio::task::spawn_blocking(move || stores::shred_dir(&dir)).await;
+        }
+        tokio::spawn(async move {
+            futures_util::future::join_all(stopped.into_iter().map(|live| async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(20), live.client.logout()).await;
+            }))
+            .await;
+        });
+        Ok(())
+    }
+
     pub async fn open_vaults(&self) -> Vec<VaultId> {
         self.inner.read().await.vaults.keys().cloned().collect()
     }

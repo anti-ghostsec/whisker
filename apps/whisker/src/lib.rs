@@ -1398,6 +1398,45 @@ impl Ctl {
         if hidden.is_empty() {
             return;
         }
+        if let Err(e) = self.close_vaults(&hidden, false).await {
+            return self.settings_msg(format!("{e:#}"));
+        }
+        self.settings_msg("Hidden vaults locked. Their accounts are gone until you unlock them again.");
+    }
+
+    /// Deletes the hidden vault `pass` opens (unlocking it first, so its
+    /// accounts can be signed out), never the main one.
+    async fn delete_hidden(&self, pass: String) {
+        let pass = match self.with_keyfiles("hidden", &pass) {
+            Ok(p) => p,
+            Err(e) => return self.settings_msg(e),
+        };
+        self.settings_msg("Looking for the vault…");
+        let id = match self.mgr.vault_for_passphrase(&pass).await {
+            Ok(Some(id)) => id,
+            Ok(None) => return self.settings_msg("No vault opens with that passphrase. Nothing was deleted."),
+            Err(e) => return self.settings_msg(format!("{e:#}")),
+        };
+        if self.st.lock().unwrap().main_vault.as_ref() == Some(&id) {
+            return self.settings_msg("That's your main vault, which can't be deleted here. Nothing was deleted.");
+        }
+        if !self.mgr.open_vaults().await.contains(&id) {
+            match self.mgr.unlock(&pass).await {
+                Ok(v) if v.contains(&id) => {}
+                Ok(_) => return self.settings_msg("That vault couldn't be opened. Nothing was deleted."),
+                Err(e) => return self.settings_msg(format!("{e:#}")),
+            }
+        }
+        match self.close_vaults(std::slice::from_ref(&id), true).await {
+            Ok(()) => self.settings_msg("Hidden vault deleted. Its accounts are signed out here and on their servers, and its file is now random bytes like the decoys, so nothing opens it again."),
+            Err(e) => self.settings_msg(format!("Couldn't delete the vault: {e:#}")),
+        }
+    }
+
+    /// Locks (or with `delete`, deletes) `hidden`: their accounts stop and
+    /// vanish, the others keep running.
+    async fn close_vaults(&self, hidden: &[VaultId], delete: bool) -> anyhow::Result<()> {
+        let hidden = hidden.to_vec();
         let gone: HashSet<AccountId> = self.mgr.accounts().await.into_iter().filter(|a| hidden.contains(&a.vault)).map(|a| a.id).collect();
         // Their AI agents stop first.
         {
@@ -1412,8 +1451,15 @@ impl Ctl {
             let ui = self.ui.clone();
             let _ = tokio::task::spawn_blocking(move || stop_all_media(&ui)).await;
         }
+        let mut failed = None;
         for v in &hidden {
-            self.mgr.lock_vault(v).await;
+            if delete {
+                if let Err(e) = self.mgr.delete_vault(v).await {
+                    failed = Some(e);
+                }
+            } else {
+                self.mgr.lock_vault(v).await;
+            }
         }
         // Nothing of theirs stays in memory or on screen.
         {
@@ -1461,7 +1507,7 @@ impl Ctl {
         self.show_messages().await;
         self.show_hidden_count().await;
         self.open_settings("general".to_owned()).await;
-        self.settings_msg("Hidden vaults locked. Their accounts are gone until you unlock them again.");
+        failed.map_or(Ok(()), Err)
     }
 
     async fn unlock_more(&self, pass: String) {
@@ -8586,6 +8632,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     on!(on_profile_picture, |a| profile_picture);
     on!(on_create_hidden, |p| create_hidden);
+    on!(on_delete_hidden, |p| delete_hidden);
     on!(on_select_account, |id| select_account);
     on!(on_select_room, |id| select_room);
     on!(on_search_rooms, |q| search_rooms);

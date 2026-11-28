@@ -225,6 +225,10 @@ export component IconBtn inherits Rectangle {
     in property <bool> padlock;
     // Draw a gear (the ⚙ glyph is missing from some phones' fonts).
     in property <bool> gear;
+    // Draw a sticker (a peeled-corner square with a face), in the same thin
+    // line style as the other icons: the 🖼 emoji was in full colour and
+    // stood out.
+    in property <bool> sticker;
     in property <length> size: 36px;
     in property <bool> active;
     callback clicked;
@@ -234,7 +238,16 @@ export component IconBtn inherits Rectangle {
     background: active ? Theme.accent-soft : ta.has-hover ? Theme.hover : transparent;
     // ✕ is drawn too: some phones' fonts don't have it, and the button
     // showed nothing (a sticker couldn't be removed).
-    if !root.padlock && !root.gear && root.icon != "✕": Text { text: root.icon; font-size: root.size * 0.48; color: root.active ? Theme.accent : Theme.muted; }
+    if root.sticker: Path {
+        width: root.size * 0.52;
+        height: root.size * 0.52;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.active ? Theme.accent : Theme.muted;
+        stroke-width: 1.8px;
+        commands: "M 7 3 H 17 A 4 4 0 0 1 21 7 V 13 L 13 21 H 7 A 4 4 0 0 1 3 17 V 7 A 4 4 0 0 1 7 3 Z M 21 13 H 16 A 3 3 0 0 0 13 16 V 21 M 7.5 13.5 Q 9.5 16 12.5 15 M 9.6 9.5 A 0.6 0.6 0 1 0 8.4 9.5 A 0.6 0.6 0 1 0 9.6 9.5 Z M 15.6 9.5 A 0.6 0.6 0 1 0 14.4 9.5 A 0.6 0.6 0 1 0 15.6 9.5 Z";
+    }
+    if !root.padlock && !root.gear && !root.sticker && root.icon != "✕": Text { text: root.icon; font-size: root.size * 0.48; color: root.active ? Theme.accent : Theme.muted; }
     if !root.padlock && !root.gear && root.icon == "✕": Path {
         width: root.size * 0.4;
         height: root.size * 0.4;

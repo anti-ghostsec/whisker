@@ -3388,7 +3388,7 @@ export component AppWindow inherits Window {
                         if !root.narrow: VerticalLayout {
                             alignment: end;
                             IconBtn {
-                                icon: "🖼";
+                                sticker: true;
                                 size: 40px;
                                 active: root.stickers-open;
                                 clicked => { root.activity(); root.open-stickers(); }
@@ -3420,7 +3420,7 @@ export component AppWindow inherits Window {
                         padding-bottom: 10px;
                         spacing: 6px;
                         AttachBtn { file => { root.activity(); root.attach(); } poll => { root.activity(); root.open-poll(); } sheet => { root.activity(); root.attach-open = true; } }
-                        IconBtn { icon: "🖼"; size: 38px; active: root.stickers-open; clicked => { root.activity(); root.open-stickers(); } }
+                        IconBtn { sticker: true; size: 38px; active: root.stickers-open; clicked => { root.activity(); root.open-stickers(); } }
                         if !Prefs.touch: IconBtn {
                             icon: "☺";
                             size: 38px;

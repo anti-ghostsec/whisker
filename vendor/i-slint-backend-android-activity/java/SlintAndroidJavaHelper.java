@@ -142,35 +142,59 @@ class SlintInputView extends View {
     private boolean mPending = false;
     private boolean mHasPreedit = false;
     private SlintEditable mEditable;
-    // Whisker: texts the keyboard made, sent to Slint in the last moment
-    // (see setText), newest last.
-    private final java.util.ArrayDeque<String> mSentTexts = new java.util.ArrayDeque<>();
-    private final java.util.ArrayDeque<Long> mSentAt = new java.util.ArrayDeque<>();
-    private static final long ECHO_MS = 1500;
-    private static final int ECHO_KEEP = 32;
+    // Whisker: what the keyboard made (text, selection and the word it's
+    // composing), sent to Slint in the last moment, oldest first. Slint says
+    // each back once it has caught up; one of these coming back is never
+    // the app's own change (see setText).
+    private static final class Sent {
+        final String text;
+        final int selStart, selEnd, composeStart, composeEnd;
+        final long at;
 
-    private void rememberSent(String text) {
-        long now = android.os.SystemClock.uptimeMillis();
-        mSentTexts.addLast(text);
-        mSentAt.addLast(now);
-        while (mSentTexts.size() > ECHO_KEEP || (!mSentAt.isEmpty() && now - mSentAt.peekFirst() > ECHO_MS)) {
-            mSentTexts.pollFirst();
-            mSentAt.pollFirst();
+        Sent(String text, int selStart, int selEnd, int composeStart, int composeEnd, long at) {
+            this.text = text;
+            this.selStart = selStart;
+            this.selEnd = selEnd;
+            this.composeStart = composeStart;
+            this.composeEnd = composeEnd;
+            this.at = at;
         }
     }
 
-    // A text the keyboard made a moment ago, not the newest: Slint saying
-    // back an edit it hadn't caught up with yet.
-    private boolean staleEcho(String text) {
+    private final java.util.ArrayDeque<Sent> mSent = new java.util.ArrayDeque<>();
+    private static final long ECHO_MS = 1500;
+    private static final int ECHO_KEEP = 32;
+
+    private void rememberSent(String text, int a, int b, int composeStart, int composeEnd) {
         long now = android.os.SystemClock.uptimeMillis();
-        java.util.Iterator<String> texts = mSentTexts.iterator();
-        java.util.Iterator<Long> at = mSentAt.iterator();
-        while (texts.hasNext()) {
-            String t = texts.next();
-            long when = at.next();
-            if (now - when <= ECHO_MS && t.equals(text)) {
+        if (composeStart >= composeEnd) {
+            composeStart = -1;
+            composeEnd = -1;
+        }
+        mSent.addLast(new Sent(text, Math.min(a, b), Math.max(a, b), composeStart, composeEnd, now));
+        while (mSent.size() > ECHO_KEEP || now - mSent.peekFirst().at > ECHO_MS) {
+            mSent.pollFirst();
+        }
+    }
+
+    // Whether Slint is only saying back something the keyboard sent: the
+    // same text and composing word, and (with no word being composed) the
+    // same selection. (While composing, Slint puts the cursor at the word's
+    // end, wherever the keyboard had it.) What was sent before it can't
+    // come back any more: Slint takes them in order.
+    private boolean echo(String text, int selStart, int selEnd, int composeStart, int composeEnd) {
+        long now = android.os.SystemClock.uptimeMillis();
+        int skip = 0;
+        for (Sent s : mSent) {
+            if (now - s.at <= ECHO_MS && s.text.equals(text) && s.composeStart == composeStart
+                    && s.composeEnd == composeEnd
+                    && (composeStart >= 0 || (s.selStart == selStart && s.selEnd == selEnd))) {
+                for (int i = 0; i < skip; i++) {
+                    mSent.pollFirst();
+                }
                 return true;
             }
+            skip++;
         }
         return false;
     }
@@ -214,7 +238,7 @@ class SlintInputView extends View {
             int composingStart = BaseInputConnection.getComposingSpanStart(this);
             int composingEnd = BaseInputConnection.getComposingSpanEnd(this);
             mHasPreedit = composingStart != composingEnd;
-            rememberSent(mText);
+            rememberSent(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
             SlintAndroidJavaHelper.updateText(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
         }
 
@@ -235,6 +259,7 @@ class SlintInputView extends View {
             } else {
                 mCursorPosition = cursorPosition;
                 mAnchorPosition = anchorPosition;
+                rememberSent(mText, cursorPosition, anchorPosition, -1, -1);
                 SlintAndroidJavaHelper.updateSelection(cursorPosition, anchorPosition);
             }
             getContext().getSystemService(InputMethodManager.class).updateSelection(SlintInputView.this,
@@ -303,22 +328,70 @@ class SlintInputView extends View {
 
     public void setText(String text, int cursorPosition, int anchorPosition, int preeditStart, int preeditEnd,
             int inputType) {
+        InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
         boolean typeChanged = mInputType != inputType;
-        boolean textChanged = !mText.equals(text);
-        // Whisker: an older text the keyboard itself made, said back by
-        // Slint while the keyboard was already further on. The keyboard's
-        // newer text stands. (Never an empty text: that's the box cleared
-        // after sending.)
-        if (!typeChanged && textChanged && !text.isEmpty() && staleEcho(text)) {
+        if (preeditStart >= preeditEnd) {
+            preeditStart = -1;
+            preeditEnd = -1;
+        }
+        // Whisker: Slint saying back what the keyboard sent, maybe while the
+        // keyboard is already further on. The keyboard's newer state stands:
+        // taking an older one back put deleted text back and made the
+        // keyboard compose a word that was no longer there.
+        if (!typeChanged && echo(text, cursorPosition, anchorPosition, preeditStart, preeditEnd)) {
             return;
         }
+        // Anything else is a change on Slint's side; what was sent before it
+        // won't come back.
+        mSent.clear();
+        boolean textChanged = !mText.equals(text);
+        int ourStart = BaseInputConnection.getComposingSpanStart(mEditable);
+        int ourEnd = BaseInputConnection.getComposingSpanEnd(mEditable);
+        if (ourStart >= ourEnd) {
+            ourStart = -1;
+            ourEnd = -1;
+        }
+
+        // Whisker: a tap moved the cursor while the keyboard was composing a
+        // word. Slint keeps that word apart from the text and shows it at the
+        // cursor, so the word jumped to where the tap was (and the keyboard,
+        // still composing it, went on there). As in any Android text box, the
+        // word stays where it was typed instead, finished, and the cursor
+        // goes where the tap was.
+        if (!typeChanged && textChanged && preeditStart >= 0 && ourStart >= 0 && preeditStart != ourStart
+                && preeditEnd - preeditStart == ourEnd - ourStart && preeditEnd <= text.length()
+                && ourEnd <= mText.length()) {
+            String word = mText.substring(ourStart, ourEnd);
+            String rest = mText.substring(0, ourStart) + mText.substring(ourEnd);
+            if (text.substring(preeditStart, preeditEnd).equals(word)
+                    && (text.substring(0, preeditStart) + text.substring(preeditEnd)).equals(rest)) {
+                int len = ourEnd - ourStart;
+                int c = moveOut(cursorPosition, preeditStart, preeditEnd, ourStart, len);
+                int a = moveOut(anchorPosition, preeditStart, preeditEnd, ourStart, len);
+                mInputType = inputType;
+                mInBatch += 1;
+                try {
+                    BaseInputConnection.removeComposingSpans(mEditable);
+                    Selection.setSelection(mEditable, c, a);
+                } finally {
+                    mInBatch -= 1;
+                    mPending = false;
+                }
+                mEditable.update();
+                imm.updateSelection(this, c, a, -1, -1);
+                return;
+            }
+        }
+
         boolean selectionChanged = mCursorPosition != cursorPosition || mAnchorPosition != anchorPosition;
         boolean rewritten = textChanged && rewrittenByApp(mText, text);
+        // The keyboard's word isn't where Slint has one (Slint finished it,
+        // or the text changed under it).
+        boolean composeLost = ourStart >= 0 && (ourStart != preeditStart || ourEnd != preeditEnd || textChanged);
 
         mText = text;
         mCursorPosition = cursorPosition;
         mAnchorPosition = anchorPosition;
-        mHasPreedit = preeditStart != preeditEnd;
         mInputType = inputType;
 
         // Whisker: the app rewrote the text (cleared it after a message was
@@ -333,12 +406,19 @@ class SlintInputView extends View {
         if (typeChanged || rewritten) {
             mEditable = new SlintEditable();
             Selection.setSelection(mEditable, cursorPosition, anchorPosition);
-            getContext().getSystemService(InputMethodManager.class).restartInput(this);
-        } else if (textChanged || selectionChanged) {
+            imm.restartInput(this);
+        } else if (textChanged || selectionChanged || composeLost) {
             mInBatch += 1;
             try {
                 if (textChanged) {
                     mEditable.replace(0, mEditable.length(), text);
+                }
+                // Whisker: the keyboard is told it has no word in progress
+                // any more, and the box forgets it too. The box kept it, so
+                // the keyboard's next go at that word replaced text where the
+                // word had been, not where the cursor was.
+                if (composeLost) {
+                    BaseInputConnection.removeComposingSpans(mEditable);
                 }
                 if (Selection.getSelectionStart(mEditable) != cursorPosition
                         || Selection.getSelectionEnd(mEditable) != anchorPosition) {
@@ -348,9 +428,27 @@ class SlintInputView extends View {
                 mInBatch -= 1;
                 mPending = false;
             }
-            getContext().getSystemService(InputMethodManager.class)
-                    .updateSelection(this, cursorPosition, anchorPosition, preeditStart, preeditEnd);
+            imm.updateSelection(this, cursorPosition, anchorPosition,
+                    BaseInputConnection.getComposingSpanStart(mEditable),
+                    BaseInputConnection.getComposingSpanEnd(mEditable));
         }
+        int nowStart = BaseInputConnection.getComposingSpanStart(mEditable);
+        int nowEnd = BaseInputConnection.getComposingSpanEnd(mEditable);
+        mHasPreedit = nowStart >= 0 && nowStart < nowEnd;
+        // Whisker: Slint still shows a word as being composed that the
+        // keyboard isn't composing: it's finished on Slint's side too, so it
+        // can't jump to the cursor later.
+        if (preeditStart >= 0 && (nowStart != preeditStart || nowEnd != preeditEnd)) {
+            mEditable.update();
+        }
+    }
+
+    // Whisker: a place in Slint's text (with its composing word at
+    // `preeditStart..preeditEnd`) as a place in the box's text, which has
+    // that word at `ourStart` instead.
+    private static int moveOut(int pos, int preeditStart, int preeditEnd, int ourStart, int len) {
+        int bare = pos <= preeditStart ? pos : (pos >= preeditEnd ? pos - len : preeditStart);
+        return bare <= ourStart ? bare : bare + len;
     }
 
     // Whisker: whether going from `before` to `after` is the app rewriting

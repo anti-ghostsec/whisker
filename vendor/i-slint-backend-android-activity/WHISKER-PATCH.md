@@ -23,10 +23,24 @@ had moved, so it kept composing from the old text: a sent message came back at
 the start of the next one, autocorrect worked from stale words, and capitals
 came up in the middle of words.
 
-Text that Slint says back while the keyboard is already further on (an
-older text the keyboard itself sent in the last 1.5 s, as when delete is
-held down) is left alone rather than taken as the app's change: restarting
-the keyboard for it stopped a held key from repeating.
+What the keyboard sends Slint (text, selection and the word it is composing)
+is remembered for 1.5 s. When Slint says one of those back, even an older one
+while the keyboard is already further on (as when delete is held down), it is
+left alone, and what was sent before it is forgotten (Slint takes them in
+order). Anything else is a change on Slint's side. Before, only the text was
+compared, so an older state with the same text (the keyboard had just started
+composing a word) was taken as Slint's: the box dropped the word, and the
+keyboard's next go at it was put in again at the cursor ("yo" + "so" became
+"yoso").
+
+Slint keeps a word being composed apart from the text and shows it at the
+cursor, so a tap elsewhere while composing moved the word there. Now the word
+stays where it was typed, finished, and the cursor goes where the tap was, as
+in any Android text box. Whenever Slint has finished the word, or the text
+changed under it, the box forgets it too (it kept it, so the keyboard's next
+go at that word replaced text where the word had been, not where the cursor
+was), and a word Slint still shows as being composed that the keyboard isn't
+composing any more is finished on Slint's side.
 
 Deleting and typing by key (a keyboard holding delete sends key presses,
 which Slint carries out and says back) is passed on as upstream does, not

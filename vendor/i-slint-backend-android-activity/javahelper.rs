@@ -106,6 +106,19 @@ bind_java_type! {
                 show_cursor_handles: jboolean
             ),
         },
+        fn set_handles {
+            name = "set_handles",
+            sig = (
+                cursor_position: jint,
+                anchor_position: jint,
+                cur_x: jint,
+                cur_y: jint,
+                anchor_x: jint,
+                anchor_y: jint,
+                cursor_height: jint,
+                show_cursor_handles: jboolean
+            ),
+        },
         fn set_light_system_bars {
             name = "set_light_system_bars",
             sig = (light: jboolean),
@@ -469,6 +482,7 @@ impl JavaHelper {
         data: &i_slint_core::window::InputMethodProperties,
         scale_factor: f32,
         show_cursor_handles: bool,
+        handles_only: bool,
     ) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| {
             let mut text = data.text.to_string();
@@ -570,6 +584,22 @@ impl JavaHelper {
             let anchor_x = if anchor_visible { anchor_origin.x } else { -1 };
             let anchor_y = anchor_origin.y + 2 * cur_size.width as i32;
 
+            // Only the cursor handles moved (the text scrolled): the text and
+            // selection the keyboard has are left alone.
+            if handles_only {
+                helper.set_handles(
+                    env,
+                    to_utf16(cursor_position) as i32,
+                    to_utf16(anchor_position) as i32,
+                    cur_x,
+                    cur_y,
+                    anchor_x,
+                    anchor_y,
+                    cursor_height,
+                    show_cursor_handles,
+                )?;
+                return Ok(());
+            }
             helper.set_imm_data(
                 env,
                 &text,

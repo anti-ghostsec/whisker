@@ -45,3 +45,19 @@ composing any more is finished on Slint's side.
 Deleting and typing by key (a keyboard holding delete sends key presses,
 which Slint carries out and says back) is passed on as upstream does, not
 restarted: a restart for each one stopped a held key after one character.
+
+## Cursor handle follows scrolling
+
+Slint sends the input-method state (and with it where the cursor handle
+goes) only when the text or cursor changes, and judges whether the cursor
+can be seen against the text input's parent alone. Text scrolled inside a
+Flickable left the handle where it was, drawn over whatever was there now.
+`androidwindowadapter.rs` now:
+
+- clips the cursor against every Flickable and clip around the text input
+  (`visible_clip`), so a handle whose cursor is scrolled out of view hides;
+- after each frame, if the focused text input moved since its state was
+  sent (`follow_text_input`), sends the cursor's new place through
+  `set_handles` (Java), which moves the handles only: the text and
+  selection the keyboard has are left alone, so the typing fixes above
+  aren't disturbed.

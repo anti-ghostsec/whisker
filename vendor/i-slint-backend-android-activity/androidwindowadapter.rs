@@ -56,6 +56,14 @@ pub struct AndroidWindowAdapter {
     /// Pending dead-key accent from `KeyMapChar::CombiningAccent`, composed with
     /// the next Unicode key.
     pending_dead_key: Cell<Option<char>>,
+
+    /// The input-method state last sent to Java, and where the focused text
+    /// input was in the window then. Slint only sends a new state when the
+    /// text or cursor changes, so when the text scrolls inside a Flickable
+    /// (or the page moves) the cursor handle would stay where it was, over
+    /// other things. Each frame checks whether the text input moved, and if
+    /// so sends the state again with the cursor moved along.
+    last_ime: RefCell<Option<(i_slint_core::window::InputMethodProperties, i_slint_core::lengths::LogicalPoint)>>,
 }
 
 impl WindowAdapter for AndroidWindowAdapter {
@@ -111,13 +119,7 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
     fn input_method_request(&self, request: InputMethodRequest) {
         match request {
             InputMethodRequest::Enable(props) => {
-                self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                self.send_ime(&props, false);
                 self.java_helper
                     .show_or_hide_soft_input(true)
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
@@ -136,13 +138,7 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                 }
             }
             InputMethodRequest::Update(props) => {
-                self.java_helper
-                    .set_imm_data(
-                        &props,
-                        self.window.scale_factor(),
-                        self.show_cursor_handles.get(),
-                    )
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                self.send_ime(&props, false);
             }
             InputMethodRequest::Disable => {
                 self.java_helper
@@ -227,6 +223,7 @@ impl AndroidWindowAdapter {
             show_menu_on_release: Cell::new(false),
             last_pressed_state: Cell::new(ButtonState(0)),
             pending_dead_key: Cell::new(None),
+            last_ime: RefCell::new(None),
         })
     }
 
@@ -640,7 +637,88 @@ impl AndroidWindowAdapter {
                 PhysicalSize { width: win.width() as _, height: win.height() as _ },
             )?;
         }
+        self.follow_text_input();
         Ok(())
+    }
+
+    /// The focused text input, if any.
+    fn focused_text_input(&self) -> Option<i_slint_core::item_tree::ItemRc> {
+        let item = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()?;
+        item.downcast::<i_slint_core::items::TextInput>().is_some().then_some(item)
+    }
+
+    /// Where `item` sits in the window.
+    fn origin_of(item: &i_slint_core::item_tree::ItemRc) -> i_slint_core::lengths::LogicalPoint {
+        item.map_to_native_window(item.geometry().origin)
+    }
+
+    /// The part of the window where the focused text input can be seen: its
+    /// parent's box cut down by every Flickable and clip around it (Slint
+    /// only gives the parent's, which for text in a scrolling box is the
+    /// whole text, seen or not).
+    fn visible_clip(&self, item: &i_slint_core::item_tree::ItemRc) -> Option<i_slint_core::lengths::LogicalRect> {
+        use i_slint_core::item_tree::ParentItemTraversalMode;
+        use i_slint_core::lengths::LogicalRect;
+        let mut clip: Option<LogicalRect> = None;
+        let mut first = true;
+        let mut cur = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        while let Some(p) = cur {
+            let clips = first
+                || p.downcast::<i_slint_core::items::Flickable>().is_some()
+                || p.downcast::<i_slint_core::items::Clip>().is_some_and(|c| c.as_pin_ref().clip());
+            if clips {
+                let r = LogicalRect::new(Self::origin_of(&p), p.geometry().size);
+                clip = Some(match clip {
+                    None => r,
+                    Some(c) => c.intersection(&r).unwrap_or_default(),
+                });
+            }
+            first = false;
+            cur = p.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        clip
+    }
+
+    /// Sends the input-method state to Java, with the clip it can really be
+    /// seen in, and remembers it (see `last_ime`).
+    fn send_ime(&self, props: &i_slint_core::window::InputMethodProperties, handles_only: bool) {
+        let mut props = props.clone();
+        let origin = self.focused_text_input().map(|item| {
+            if let Some(c) = self.visible_clip(&item) {
+                props.clip_rect = Some(c);
+            }
+            Self::origin_of(&item)
+        });
+        self.java_helper
+            .set_imm_data(&props, self.window.scale_factor(), self.show_cursor_handles.get(), handles_only)
+            .unwrap_or_else(|e| print_jni_error(&self.app, e));
+        *self.last_ime.borrow_mut() = origin.map(|o| (props, o));
+    }
+
+    /// After a frame: if the focused text input moved since its state was
+    /// last sent (its box scrolled), sends it again with the cursor moved
+    /// along, so the handle follows the text or hides when it's out of view.
+    fn follow_text_input(&self) {
+        let Some(item) = self.focused_text_input() else {
+            *self.last_ime.borrow_mut() = None;
+            return;
+        };
+        let moved = {
+            let last = self.last_ime.borrow();
+            let Some((props, was)) = last.as_ref() else { return };
+            let now = Self::origin_of(&item);
+            if now == *was {
+                return;
+            }
+            let d = now - *was;
+            let mut props = props.clone();
+            props.cursor_rect_origin.x += d.x;
+            props.cursor_rect_origin.y += d.y;
+            props.anchor_point.x += d.x;
+            props.anchor_point.y += d.y;
+            props
+        };
+        self.send_ime(&moved, true);
     }
 
     pub fn set_requested_graphics_api(

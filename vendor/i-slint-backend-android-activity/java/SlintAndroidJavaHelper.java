@@ -822,6 +822,23 @@ public class SlintAndroidJavaHelper {
         });
     }
 
+    // Moves the cursor handles only (the text scrolled under them): the text
+    // and selection the keyboard has are left alone. See set_imm_data.
+    public void set_handles(int cursorPosition, int anchorPosition, int curX, int curY, int anchorX, int anchorY,
+            int cursorHeight, boolean showCursorHandles) {
+        mActivity.runOnUiThread(() -> {
+            int numHandles = 0;
+            if (showCursorHandles) {
+                numHandles = cursorPosition == anchorPosition ? 1 : 2;
+            }
+            if (cursorPosition < anchorPosition) {
+                mInputView.setCursorPos(curX, curY, anchorX, anchorY, cursorHeight, numHandles);
+            } else {
+                mInputView.setCursorPos(anchorX, anchorY, curX, curY, cursorHeight, numHandles);
+            }
+        });
+    }
+
     public void set_handle_color(int color) {
         mActivity.runOnUiThread(() -> mInputView.setHandleColor(color));
     }

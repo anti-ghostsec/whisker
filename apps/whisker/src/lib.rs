@@ -2035,7 +2035,8 @@ impl Ctl {
             rows.iter()
                 .filter_map(|r| r.item.sender_avatar.clone())
                 .chain(rows.iter().flat_map(|r| r.readers.iter().filter_map(|x| x.2.clone())))
-                .chain(rows.iter().flat_map(|r| r.reactions.iter().filter_map(|x| ui::custom_reaction(&x.0)))),
+                .chain(rows.iter().flat_map(|r| r.reactions.iter().filter_map(|x| ui::custom_reaction(&x.0))))
+                .chain(rows.iter().flat_map(|r| ui::custom_emoji(&r.item).map(|(_, m)| m).collect::<Vec<_>>())),
         );
         let items: Vec<HistoryItem> = rows.iter().map(|r| r.item.clone()).collect();
         self.fetch_pictures(&key, &items);

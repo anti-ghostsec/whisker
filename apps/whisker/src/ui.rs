@@ -5,7 +5,7 @@
 //! scrolling smooth and stops the scroll position jumping.
 
 use crate::format;
-use crate::{AccountItem, AppWindow, Block, ForwardItem, MessageItem, PollOption, ReactionChip, Reader, RoomItem};
+use crate::{AccountItem, AppWindow, Block, EmoteItem, ForwardItem, MessageItem, PollOption, ReactionChip, Reader, RoomItem};
 use matrix_sdk::ruma::OwnedMxcUri;
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
@@ -239,6 +239,32 @@ pub fn custom_reaction(key: &str) -> Option<OwnedMxcUri> {
     key.starts_with("mxc://").then(|| OwnedMxcUri::from(key))
 }
 
+/// A message's custom emoji: (`:name:` as in its text, picture address).
+/// They're kept with its mentions (see `HistoryItem::pills`).
+pub fn custom_emoji(item: &HistoryItem) -> impl Iterator<Item = (&str, OwnedMxcUri)> {
+    item.pills.iter().filter_map(|(n, u)| Some((n.as_str(), custom_reaction(u)?)))
+}
+
+/// When a message is nothing but custom emoji (up to 10), their pictures'
+/// addresses in the order they're written.
+pub fn only_custom_emoji(item: &HistoryItem) -> Option<Vec<OwnedMxcUri>> {
+    let list: Vec<(&str, OwnedMxcUri)> = custom_emoji(item).collect();
+    if list.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut rest = item.body.trim();
+    while !rest.is_empty() {
+        let (name, mxc) = list.iter().find(|(n, _)| rest.starts_with(n))?;
+        out.push(mxc.clone());
+        rest = rest[name.len()..].trim_start();
+        if out.len() > 10 {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The colour picture for an emoji (decoded once), or an empty image when
 /// there's none (the UI then falls back to the font).
 pub fn emoji_image(emoji: &str) -> Image {
@@ -417,6 +443,7 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     r.link_card.as_ref().map(|c| (c.state, &c.title, &c.description, c.picture.as_ref().map(|p| (p.width(), p.height())))).hash(&mut h);
     r.readers.iter().map(|x| loaded(&x.2)).collect::<Vec<_>>().hash(&mut h);
     r.reactions.iter().map(|x| loaded(&custom_reaction(&x.0))).collect::<Vec<_>>().hash(&mut h);
+    custom_emoji(&r.item).map(|(_, m)| loaded(&Some(m))).collect::<Vec<_>>().hash(&mut h);
     h.finish()
 }
 
@@ -565,9 +592,19 @@ impl Models {
             // A message of only a few emoji shows them as big pictures.
             big_emoji: ModelRc::new(VecModel::from(
                 (r.item.media.is_none() && !r.item.notice)
-                    .then(|| crate::emoji::only_emoji(&r.item.body, 10))
+                    .then(|| {
+                        crate::emoji::only_emoji(&r.item.body, 10)
+                            .map(|list| list.iter().map(|e| emoji_image(e)).collect::<Vec<_>>())
+                            .or_else(|| only_custom_emoji(&r.item).map(|l| l.into_iter().map(|m| self.avatar(&Some(m), pixels)).collect()))
+                    })
                     .flatten()
-                    .map(|list| list.iter().map(|e| emoji_image(e)).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+            )),
+            // Custom emoji in a message with other text too: Slint can't put
+            // pictures inside a line of text, so they're shown under it.
+            emotes: ModelRc::new(VecModel::from(
+                (r.item.media.is_none() && only_custom_emoji(&r.item).is_none())
+                    .then(|| custom_emoji(&r.item).map(|(n, m)| EmoteItem { name: s(n), picture: self.avatar(&Some(m), pixels) }).collect::<Vec<_>>())
                     .unwrap_or_default(),
             )),
             picture_width: pw,

@@ -105,7 +105,8 @@ pub struct HistoryItem {
     pub member: Option<MemberChange>,
     /// A reply in a thread: the message that started it.
     pub thread: Option<OwnedEventId>,
-    /// Mentions of people in the text: (name as shown, user id).
+    /// Mentions of people in the text: (name as shown, user id), and custom
+    /// emoji in it: (`:name:` as in the text, `mxc://` address of its picture).
     pub pills: Vec<(String, String)>,
     /// A warning about who really sent an encrypted message.
     pub shield: Option<Shield>,
@@ -329,9 +330,9 @@ pub fn parse(content: &RoomMessageEventContent) -> Parsed {
                 body = strip_reply_fallback(&body);
             }
             let pills = match &content.msgtype {
-                MessageType::Text(t) => t.formatted.as_ref().map(|f| mention_names(&f.body)).unwrap_or_default(),
-                MessageType::Emote(t) => t.formatted.as_ref().map(|f| mention_names(&f.body)).unwrap_or_default(),
-                MessageType::Notice(t) => t.formatted.as_ref().map(|f| mention_names(&f.body)).unwrap_or_default(),
+                MessageType::Text(t) => t.formatted.as_ref().map(|f| pills_of(&f.body)).unwrap_or_default(),
+                MessageType::Emote(t) => t.formatted.as_ref().map(|f| pills_of(&f.body)).unwrap_or_default(),
+                MessageType::Notice(t) => t.formatted.as_ref().map(|f| pills_of(&f.body)).unwrap_or_default(),
                 _ => Vec::new(),
             };
             let media = media_of(&content.msgtype).or_else(|| match (&content.msgtype, crate::files::parse_link(&body)) {
@@ -1303,6 +1304,45 @@ pub fn link_mentions(text: &str, picked: &[(String, OwnedUserId)]) -> (String, V
 
 /// Mentions in a formatted message: (shown name, user id) for each of its
 /// links to users (`https://matrix.to/#/@…` or `matrix:u/…`).
+/// A message's mentions ([`mention_names`]) and custom emoji ([`emoticons`]).
+fn pills_of(html: &str) -> Vec<(String, String)> {
+    let mut out = mention_names(html);
+    out.extend(emoticons(html));
+    out
+}
+
+/// The custom emoji in a message's formatted text: the inline pictures
+/// other apps send for `:name:` (`<img data-mx-emoticon src="mxc://…"
+/// alt=":name:">`), as (`:name:` as the plain text has it, picture address).
+/// One per name.
+pub fn emoticons(html: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut rest = html;
+    while let Some(a) = rest.find("<img") {
+        rest = &rest[a + 4..];
+        let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+        if !tag.contains("data-mx-emoticon") {
+            continue;
+        }
+        let attr = |name: &str| -> Option<String> {
+            let at = tag.find(&format!("{name}="))? + name.len() + 1;
+            let v = &tag[at..];
+            let (q, v) = match v.chars().next()? {
+                c @ ('"' | '\'') => (c, &v[1..]),
+                _ => (' ', v),
+            };
+            let v = &v[..v.find(q).unwrap_or(v.len())];
+            Some(v.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'"))
+        };
+        let Some(src) = attr("src").filter(|s| s.starts_with("mxc://")) else { continue };
+        let Some(alt) = attr("alt").or_else(|| attr("title")).map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()) else { continue };
+        if !out.iter().any(|(n, _)| *n == alt) {
+            out.push((alt, src));
+        }
+    }
+    out
+}
+
 pub fn mention_names(html: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = html;
@@ -1997,6 +2037,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn custom_emoji_are_found_in_formatted_text() {
+        let html = r#"hi <img data-mx-emoticon height="32" src="mxc://ex.org/abc" alt=":custom_gun:" title=":custom_gun:"> and <img src="mxc://ex.org/photo" alt="photo"> <img data-mx-emoticon src='mxc://ex.org/d' alt=':cat:'>"#;
+        assert_eq!(
+            emoticons(html),
+            vec![(":custom_gun:".to_owned(), "mxc://ex.org/abc".to_owned()), (":cat:".to_owned(), "mxc://ex.org/d".to_owned())]
+        );
+        assert!(emoticons("<img data-mx-emoticon src=\"https://x.org/a.png\" alt=\":a:\">").is_empty());
+    }
 
     #[test]
     fn hidden_events_carry_pictures_and_threads() {

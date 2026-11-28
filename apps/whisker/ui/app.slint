@@ -72,6 +72,12 @@ export struct Reader {
     avatar: image,
 }
 
+// A custom emoji in a message: its `:name:` and picture.
+export struct EmoteItem {
+    name: string,
+    picture: image,
+}
+
 // One line of a message: 0 text, 1 quote, 2 code, 3 heading, 4 blank.
 export struct Block {
     kind: int,
@@ -238,6 +244,8 @@ export struct MessageItem {
     frame-ms: int,
     // A message of only emoji: their pictures, drawn big instead of the text.
     big-emoji: [image],
+    // Custom emoji in a message with other text: shown under the text.
+    emotes: [EmoteItem],
     // A file message whose body is a caption, shown under the file.
     caption: bool,
     picture-width: length,
@@ -1111,6 +1119,17 @@ component MessageRow inherits Rectangle {
                         if (root.item.media == 0 || root.item.caption) && root.item.big-emoji.length == 0: Blocks { key: root.list + "|" + root.item.id; avail: root.width - 32px - 36px - 12px; blocks: root.item.blocks; faint: root.item.faint; link(l) => { root.go(l); } selected(t) => { root.selection = t; } styled(on) => { root.styled-selection = on; } press(e) => { root.press(e); }
                             // A tap on text with links: its one link opens, or the menu with them all.
                             tapped => { if !root.held { if root.item.links.length == 1 { root.link(root.item.links[0]); } else if root.item.links.length > 1 { root.held = true; root.hold(root.item); } } } }
+                        if root.item.emotes.length > 0: HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for e in root.item.emotes: Image {
+                                source: e.picture;
+                                width: 28px;
+                                height: 28px;
+                                accessible-role: image;
+                                accessible-label: e.name;
+                            }
+                        }
                         if root.item.edited: Text { text: "(edited)"; font-size: 10px; color: Theme.muted; }
                         if root.item.link-card > 0: Rectangle {
                             property <length> card-w: min(400px, root.width - 32px - 36px - 12px);

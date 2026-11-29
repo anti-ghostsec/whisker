@@ -916,6 +916,9 @@ fn named_by(digest: &[u8], mime: &Mime, original: &str) -> String {
 }
 
 /// Time allowed for an upload of `n` bytes (slow links included).
+/// Above this, a failed upload isn't retried at once by the SDK.
+const BIG_UPLOAD: usize = 64 * 1024 * 1024;
+
 fn upload_time(n: usize) -> Duration {
     Duration::from_secs(120 + n as u64 / 8_000)
 }
@@ -951,9 +954,11 @@ pub async fn upload(
             }
         }
     });
+    // A big file isn't sent again straight away when it fails: a server
+    // that fell over taking it would only be knocked over again.
     let config = |n: usize| {
         RequestConfig::default()
-            .retry_limit(3)
+            .retry_limit(if n > BIG_UPLOAD { 1 } else { 3 })
             .timeout(upload_time(n))
     };
     let put =
@@ -1087,10 +1092,10 @@ async fn put_from_disk(
         sent.set(matrix_sdk::TransmissionProgress::default());
         match put_once(client, path, len, mime, encrypt, sent.clone()).await {
             Ok(s) => return Ok(s),
-            Err(Put::Again(e)) if tries < 3 => {
+            Err(Put::Again(e)) if tries < if len > BIG_UPLOAD as u64 { 1 } else { 3 } => {
                 tries += 1;
                 tracing::warn!("upload failed, trying again ({tries}): {e:#}");
-                tokio::time::sleep(Duration::from_secs(5 * tries)).await;
+                tokio::time::sleep(Duration::from_secs(30 * tries)).await;
             }
             Err(Put::Again(e) | Put::Fail(e)) => return Err(e),
         }

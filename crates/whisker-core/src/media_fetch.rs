@@ -127,7 +127,15 @@ impl MediaFetcher for WithFallback {
             let data = self
                 .fetch(client, uri, &request.format)
                 .await
-                .map_err(|e| matrix_sdk::Error::UnknownError(e.to_string().into()))?;
+                .map_err(|e| {
+                    let said = match e {
+                        // Down, restarting or still fetching it: not tried
+                        // again and again here, just said plainly.
+                        Failed::Unreachable(s) | Failed::ServerError(s) => format!("this file isn't available right now ({s})"),
+                        e => e.to_string(),
+                    };
+                    matrix_sdk::Error::UnknownError(said.into())
+                })?;
             match &request.source {
                 MediaSource::Plain(_) => Ok(data),
                 MediaSource::Encrypted(file) => {
@@ -361,6 +369,8 @@ fn pick_servers(mut counts: Vec<(OwnedServerName, usize)>) -> Vec<OwnedServerNam
     out
 }
 
+/// How long a watched download waits before its one more try.
+const AGAIN_ASKED: Duration = Duration::from_secs(30);
 /// Longest wait a rate-limited request does before trying again.
 const MAX_WAIT: Duration = Duration::from_secs(20);
 
@@ -373,8 +383,11 @@ async fn get(client: &Client, url: reqwest::Url, token: Option<&str>) -> Result<
         tries += 1;
         match get_once(client, &url, token).await {
             Err(Failed::Unreachable(e) | Failed::ServerError(e)) if tries < 2 => {
-                tracing::debug!("{}: {e}; trying again", url.path());
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                // A file someone is waiting on (a big one, often) gives a
+                // struggling server half a minute first; a preview, a moment.
+                let wait = if PROGRESS.try_with(|_| ()).is_ok() { AGAIN_ASKED } else { Duration::from_secs(2) };
+                tracing::debug!("{}: {e}; trying again in {wait:?}", url.path());
+                tokio::time::sleep(wait).await;
             }
             Err(Failed::Busy(e, wait)) if tries < 4 => {
                 tracing::debug!("{}: {e}; trying again in {wait:?}", url.path());

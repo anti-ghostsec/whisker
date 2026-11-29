@@ -692,13 +692,18 @@ pub struct Reaction {
 /// once the start of the room (or of what we may see) is reached, so
 /// "load older" only shows when there is something to load.
 pub async fn history(room: &Room, from: Option<String>, limit: u32) -> Result<Page> {
+    history_within(room, from, limit, 5).await
+}
+
+/// [`history`] asking the server at most `requests` times.
+pub async fn history_within(room: &Room, from: Option<String>, limit: u32, requests: usize) -> Result<Page> {
     let mut out = Vec::new();
     let mut reactions = Vec::new();
     let mut gone = Vec::new();
     let mut votes = Vec::new();
     let mut from = from;
     let mut saw_create = false;
-    for _ in 0..5 {
+    for _ in 0..requests.max(1) {
         let (mut items, mut r, older, created, mut g, mut v) = history_page(room, from.clone(), limit).await?;
         gone.append(&mut g);
         votes.append(&mut v);

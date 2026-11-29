@@ -1140,7 +1140,12 @@ pub(crate) async fn must_be_encrypted(to: &Room) -> Result<()> {
 pub async fn copy_encrypted(from: &Room, m: &MessageType, to: &Room, opts: &crate::upload::UploadOptions) -> Result<MessageType> {
     let Some(media) = crate::timeline::media_of(m) else { bail!("that message has no file") };
     must_be_encrypted(to).await?;
-    let bytes = crate::timeline::download_in(&from.client(), from.room_id(), &media.source, None)
+    // Fetched once and waited for, like a file being saved: a big old file
+    // the server first has to fetch from elsewhere isn't given up on after
+    // half a minute and asked for again.
+    let client = from.client();
+    let fetch = crate::timeline::download_in(&client, from.room_id(), &media.source, None);
+    let bytes = crate::media_fetch::with_progress(Default::default(), fetch)
         .await
         .context("couldn't get the file")?;
     let (name, opts) = (media.name.clone(), opts.clone());

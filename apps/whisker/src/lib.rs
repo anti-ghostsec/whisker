@@ -108,8 +108,8 @@ struct RoomFiles {
 
 /// Files gathered per "Look further back": stops after this many new ones, or
 const FILES_PER_LOOK: usize = 30;
-/// this many pages of history.
-const FILES_PAGES_PER_LOOK: usize = 12;
+/// this many pages of history (one request of [`PAGE`] events each, one at a time).
+const FILES_PAGES_PER_LOOK: usize = 6;
 /// A character card and its PNG picture (if it came in one).
 type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
@@ -569,6 +569,11 @@ static PREVIEW_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 static AVATAR_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(6);
 
 /// Biggest picture downloaded whole when no thumbnail can be had.
+/// Previews the room's file list fetches at once.
+static FILE_LIST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Biggest plain picture the server is asked to make a preview of for the
+/// file list (it reads all of it to do so).
+const MAX_SERVER_THUMBNAILED: u64 = 200 * 1024 * 1024;
 const MAX_FULL_PICTURE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// The ways to get `media`'s preview, best first: the sender's thumbnail,
@@ -926,9 +931,9 @@ impl Ctl {
                                 *n
                             };
                             let wait = Duration::from_secs(match tries {
-                                1 => 5,
-                                2 => 20,
-                                3 => 60,
+                                1 => 30,
+                                2 => 60,
+                                3 => 120,
                                 _ => 300,
                             });
                             let c2 = c.clone();
@@ -1058,7 +1063,7 @@ impl Ctl {
                         if tries < PREVIEW_TRIES {
                             drop(_slot);
                             tokio::time::sleep(Duration::from_secs(
-                                (5 * 3u64.pow(u32::from(tries) - 1)).min(120),
+                                (30 * 2u64.pow(u32::from(tries) - 1)).min(300),
                             ))
                             .await;
                             c.loading.lock().unwrap().remove(id.as_str());
@@ -1204,7 +1209,7 @@ impl Ctl {
         let c = self.clone();
         self.spawn(async move {
             for tries in 0..PREVIEW_TRIES {
-                tokio::time::sleep(Duration::from_secs((10 * 3u64.pow(u32::from(tries))).min(300))).await;
+                tokio::time::sleep(Duration::from_secs((30 * 2u64.pow(u32::from(tries))).min(300))).await;
                 let Some(client) = c.mgr.client(key.0).await else { return };
                 let got = {
                     let _slot = PREVIEW_SLOTS.acquire().await;
@@ -3777,7 +3782,7 @@ impl Ctl {
             if asked && token.is_none() {
                 break;
             }
-            match timeline::history(&room, token.clone(), PAGE).await {
+            match timeline::history_within(&room, token.clone(), PAGE, 1).await {
                 Ok(page) => {
                     let next = page.older.filter(|t| Some(t) != token.as_ref());
                     let mut st = self.st.lock().unwrap();
@@ -3897,11 +3902,13 @@ impl Ctl {
                     have.push((m.event_id.clone(), px.clone()));
                     continue;
                 }
+                // Only small previews: the sender's own, or one the server
+                // makes of a plain picture that isn't huge. Never a whole
+                // file just to list it.
                 let plain = matches!(media.source, MediaSource::Plain(_));
                 let source = match media.kind {
                     MediaKind::Image | MediaKind::Video if media.thumbnail.is_some() => media.thumbnail.clone().map(|t| (t, None)),
-                    MediaKind::Image if plain => Some((media.source.clone(), Some(320))),
-                    MediaKind::Image if media.size.is_some_and(|n| n <= MAX_FULL_PICTURE_BYTES) => Some((media.source.clone(), None)),
+                    MediaKind::Image if plain && media.size.is_some_and(|n| n <= MAX_SERVER_THUMBNAILED) => Some((media.source.clone(), Some(320))),
                     _ => None,
                 };
                 match source {
@@ -3929,7 +3936,7 @@ impl Ctl {
             for (id, (src, thumb)) in wanted {
                 let (c, client, key) = (c.clone(), client.clone(), key.clone());
                 tokio::spawn(async move {
-                    let _slot = PREVIEW_SLOTS.acquire().await;
+                    let _slot = FILE_LIST_SLOTS.acquire().await;
                     // The list was closed or is another room's now.
                     if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key) {
                         return;

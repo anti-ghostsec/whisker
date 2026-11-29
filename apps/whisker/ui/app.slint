@@ -815,6 +815,16 @@ component MessageRow inherits Rectangle {
     // is what made a room slow, then stuck, the further back it went.
     in property <bool> away;
     clip: root.away;
+    // Where you'd read up to when the room opened: a "New" line under it.
+    in property <bool> last-read;
+    // It's that row, and on screen now (see `seen`).
+    in property <bool> onscreen;
+    // The last-read row came into view (or was there from the start).
+    callback seen();
+    property <bool> made;
+    init => { root.made = true; }
+    property <bool> showing: root.made && root.onscreen;
+    changed showing => { if self.showing { root.seen(); } }
 
     background: area.has-hover ? Theme.hover : transparent;
     if root.flash: Rectangle { background: Theme.accent.transparentize(0.75); }
@@ -1368,6 +1378,18 @@ component MessageRow inherits Rectangle {
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { if !root.held { root.show-readers(root.item.all-readers); } } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                     }
+                }
+                if root.last-read: HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 6px;
+                    padding-bottom: 2px;
+                    spacing: 10px;
+                    accessible-role: text;
+                    accessible-label: "New messages below";
+                    Rectangle { height: 1px; y: 8px; background: Theme.danger; horizontal-stretch: 1; }
+                    Text { text: "New"; font-size: 11px; font-weight: 700; color: Theme.danger; }
+                    Rectangle { height: 1px; y: 8px; background: Theme.danger; horizontal-stretch: 1; }
                 }
             }
         }
@@ -2163,6 +2185,10 @@ export component AppWindow inherits Window {
     // The next change keeps what's read in place counted from the top
     // (rows going or coming at the bottom); cleared once used.
     in-out property <bool> anchor-top: false;
+    // The message you'd read the open room up to (see `jump-last-read`),
+    // and whether it's been on screen since (the button goes then).
+    in-out property <string> last-read-id;
+    in-out property <bool> last-read-seen;
     // Suggested servers for sign-in / sign-up, then "Other server…".
     in property <[string]> login-servers;
     in property <bool> can-moderate;
@@ -2440,6 +2466,8 @@ export component AppWindow inherits Window {
     callback window-down();
     // Back to the newest messages, drawing them again.
     callback jump-latest();
+    // Scrolls to where you'd read up to, fetching older messages for it.
+    callback jump-last-read();
     callback message-action(string, string);
     callback open-link(string);
     callback login(string, string, string, string, string, bool, bool, string);
@@ -3073,6 +3101,10 @@ export component AppWindow inherits Window {
                                     // A click on a reply to this message: scroll it into view.
                                     flash: root.jump-id == m.id;
                                     away: self.y + self.height < -msgs.content-y - 600px || self.y > msgs.visible-height - msgs.content-y + 600px;
+                                    last-read: root.last-read-id == m.id;
+                                    // Only that row follows the scrolling for this.
+                                    onscreen: root.last-read-id == m.id && self.y + self.height > -msgs.content-y && self.y < msgs.visible-height - msgs.content-y;
+                                    seen => { root.last-read-seen = true; }
                                     changed flash => {
                                         if self.flash {
                                             root.stick-bottom = false;
@@ -3101,8 +3133,36 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.has-older && msgs.content-y > -30px && !root.loading-history: Rectangle {
+                        if root.last-read-id != "" && !root.last-read-seen && root.messages.length > 0: Rectangle {
                             y: 8px;
+                            height: 30px;
+                            width: jump-row.preferred-width + 8px;
+                            border-radius: 15px;
+                            background: Theme.accent;
+                            drop-shadow-blur: 8px;
+                            drop-shadow-color: #00000060;
+                            jump-row := HorizontalLayout {
+                                padding-left: 14px;
+                                spacing: 4px;
+                                Text {
+                                    text: "↑ Jump to last read";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: white;
+                                    vertical-alignment: center;
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.jump-last-read(); } }
+                                }
+                                Rectangle {
+                                    width: 30px;
+                                    accessible-role: button;
+                                    accessible-label: "Dismiss";
+                                    Text { text: "✕"; font-size: 12px; color: white; }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.last-read-seen = true; } }
+                                }
+                            }
+                        }
+                        if root.has-older && msgs.content-y > -30px && !root.loading-history: Rectangle {
+                            y: root.last-read-id != "" && !root.last-read-seen ? 46px : 8px;
                             height: 30px;
                             width: older.preferred-width + 24px;
                             border-radius: 15px;

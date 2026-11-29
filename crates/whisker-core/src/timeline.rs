@@ -643,6 +643,24 @@ pub async fn read_marks(room: &Room) -> Vec<ReadMark> {
     out
 }
 
+/// Where this account last read `room` up to: its own newest read receipt
+/// (public or private, from any of its devices), from the local store.
+pub async fn own_read(room: &Room) -> Option<(OwnedEventId, Option<MilliSecondsSinceUnixEpoch>)> {
+    use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+    let me = room.own_user_id();
+    let mut best: Option<(OwnedEventId, matrix_sdk::ruma::events::receipt::Receipt)> = None;
+    for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            if let Ok(Some(r)) = room.load_user_receipt(kind.clone(), &thread, me).await
+                && best.as_ref().is_none_or(|b| b.1.ts < r.1.ts)
+            {
+                best = Some(r);
+            }
+        }
+    }
+    best.map(|(id, r)| (id, r.ts))
+}
+
 /// A page of history, oldest first, and the token for the page before it.
 pub struct Page {
     pub items: Vec<HistoryItem>,

@@ -129,6 +129,10 @@ struct State {
     row_limit: Option<usize>,
     /// Which of each room's loaded rows are drawn (see [`Win`]).
     window: HashMap<RoomKey, Win>,
+    /// Where you'd read the open room up to when you opened it (your own
+    /// newest read receipt, before opening it marked it read): the message
+    /// and its time.
+    last_read: HashMap<RoomKey, (OwnedEventId, Option<MilliSecondsSinceUnixEpoch>)>,
     /// The window is being moved (one move at a time).
     window_moving: bool,
     /// The next drawing keeps what's read in place counted from the top
@@ -2688,6 +2692,19 @@ impl Ctl {
             return self.show_space(&key, &room).await;
         }
         self.ui(|u| u.set_current_space(false));
+        // Where you'd read up to, before opening it marks it read.
+        let read = timeline::own_read(&room).await;
+        {
+            let mut st = self.st.lock().unwrap();
+            match read {
+                Some(r) => st.last_read.insert(key.clone(), r),
+                None => st.last_read.remove(&key),
+            };
+        }
+        self.ui(|u| {
+            u.set_last_read_id(s(""));
+            u.set_last_read_seen(false);
+        });
         // Encrypted rooms need the full member list before the first send;
         // fetch it now so pressing Enter doesn't wait for it.
         if room.encryption_state().is_encrypted() {
@@ -2759,7 +2776,77 @@ impl Ctl {
         // The history brought more members (and their receipts) with it.
         self.schedule_marks(key.clone());
         self.grow_messages(&key).await;
+        self.show_last_read(&key).await;
         self.mark_read(&key).await;
+    }
+
+    /// The row of `key`'s loaded messages that its last read falls on: the
+    /// message itself, or the last one shown before its time (it may have
+    /// been a reaction or something else not shown). `Err` when that's
+    /// older than all that's loaded; `Ok(None)` when it's the newest (all
+    /// read) or there's no last read.
+    async fn last_read_row(&self, key: &RoomKey) -> Result<Option<OwnedEventId>, ()> {
+        let Some((id, ts)) = self.st.lock().unwrap().last_read.get(key).cloned() else { return Ok(None) };
+        let rows = self.rows(key).await;
+        let Some(newest) = rows.last() else { return Ok(None) };
+        if newest.item.event_id == id || ts.is_some_and(|t| newest.item.ts <= t) {
+            return Ok(None);
+        }
+        if let Some(r) = rows.iter().find(|r| r.item.event_id == id) {
+            return Ok(Some(r.item.event_id.clone()));
+        }
+        match ts {
+            Some(t) if rows.first().is_some_and(|r| r.item.ts <= t) => Ok(rows.iter().rev().find(|r| r.item.ts <= t).map(|r| r.item.event_id.clone())),
+            _ => Err(()),
+        }
+    }
+
+    /// Marks where you'd read the open room up to (a "New" line under that
+    /// message), with a button to jump there while it's out of view.
+    async fn show_last_read(&self, key: &RoomKey) {
+        let id = match self.last_read_row(key).await {
+            Ok(None) => return,
+            Ok(Some(row)) => row.to_string(),
+            // Further back than what's loaded: the button fetches it.
+            Err(()) => match self.st.lock().unwrap().last_read.get(key) {
+                Some((id, _)) => id.to_string(),
+                None => return,
+            },
+        };
+        if self.current().as_ref() == Some(key) {
+            self.ui(move |u| u.set_last_read_id(s(id)));
+        }
+    }
+
+    /// "Jump to last read": fetches older messages until it's loaded, draws
+    /// the rows around it, and scrolls there.
+    async fn jump_last_read(&self) {
+        let Some(key) = self.current() else { return };
+        let mut row = self.last_read_row(&key).await;
+        for _ in 0..JUMP_LOOKS {
+            if row.is_ok() {
+                break;
+            }
+            let more = self.st.lock().unwrap().older.get(&key).cloned().flatten().is_some();
+            if !more || self.current().as_ref() != Some(&key) {
+                break;
+            }
+            self.fetch_older().await;
+            row = self.last_read_row(&key).await;
+        }
+        let Ok(Some(row)) = row else {
+            self.ui(|u| u.set_last_read_seen(true));
+            return self.status("Couldn't reach where you last read: it's further back than the server gives.");
+        };
+        self.st.lock().unwrap().row_limit = None;
+        self.window_around(&key, &row).await;
+        self.show_messages().await;
+        let id = row.to_string();
+        self.ui(move |u| {
+            u.set_stick_bottom(false);
+            u.set_last_read_id(s(id.clone()));
+            u.set_jump_id(s(id));
+        });
     }
 
     /// Clears a room's unread badge now and tells the server (privately).
@@ -3841,6 +3928,7 @@ impl Ctl {
         // What's sent shows at the end: back there from further up.
         if !text.is_empty() || !self.st.lock().unwrap().pending_files.is_empty() {
             self.jump_latest().await;
+            self.ui(|u| u.set_last_read_seen(true));
         }
         // Files waiting to go: the text is their caption.
         let files = {
@@ -8963,6 +9051,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_window_up, window_up);
     on!(on_window_down, window_down);
     on!(on_jump_latest, jump_latest);
+    on!(on_jump_last_read, jump_last_read);
     on!(on_remove_agent, remove_agent);
     on!(on_lock, lock);
     {
@@ -9431,6 +9520,53 @@ mod tests {
         show(1800..2000);
         settle();
         assert_eq!(first_seen(), before, "rows going at the top moved the view");
+    }
+
+    /// Where you'd read up to: a "New" line under that message, and a
+    /// "Jump to last read" button while it's out of view, gone once it's
+    /// been seen (or straight away when it's in view from the start).
+    #[test]
+    fn last_read_marks_and_jumps() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        let item = |i: usize| MessageItem { id: format!("$e{i}").into(), name: "Someone".into(), body: format!("message {i} with a few words in it").into(), notice: true, ..Default::default() };
+        ui::with(|m| m.messages.set_vec((0..200).map(item).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        let button = || ElementHandle::find_by_accessible_label(&w, "↑ Jump to last read").count() > 0;
+        let line = || ElementHandle::find_by_accessible_label(&w, "New messages below").count() > 0;
+        settle();
+        // Far above the view: the button shows.
+        w.set_last_read_id("$e20".into());
+        w.set_last_read_seen(false);
+        settle();
+        assert!(button(), "no jump button");
+        assert!(!w.get_last_read_seen());
+        // Scrolled to it: seen, and the button goes; the line is there.
+        w.set_jump_id("$e20".into());
+        settle();
+        assert!(w.get_last_read_seen(), "never marked seen");
+        assert!(!button());
+        assert!(line(), "no New line under it");
+        // In view from the start: no button at all.
+        w.set_jump_id("".into());
+        w.set_last_read_id("".into());
+        w.set_last_read_seen(false);
+        settle();
+        w.set_last_read_id("$e21".into());
+        settle();
+        assert!(w.get_last_read_seen(), "in view from the start, but not marked seen");
     }
 
     #[test]

@@ -104,7 +104,19 @@ struct RoomFiles {
     token: Option<String>,
     /// Whether the server has been asked yet (before that, `token` is no answer).
     asked: bool,
+    /// The page each tab (Media, Files) is on, 0 the newest.
+    page: [usize; 2],
+    /// The files on those pages: only their previews are kept.
+    on_page: HashSet<OwnedEventId>,
 }
+
+/// Which tab a file is listed under: 0 Media (pictures and videos), 1 Files.
+fn file_tab(m: &HistoryItem) -> usize {
+    usize::from(!m.media.as_ref().is_some_and(|x| matches!(x.kind, MediaKind::Image | MediaKind::Video)))
+}
+
+/// Files to a page, on each tab.
+const FILES_PAGE: [usize; 2] = [24, 30];
 
 /// Files gathered per "Look further back": stops after this many new ones, or
 const FILES_PER_LOOK: usize = 30;
@@ -133,6 +145,8 @@ struct State {
     older_failed: HashMap<RoomKey, Instant>,
     /// The room panel's file list.
     files: Option<RoomFiles>,
+    /// Why the last look for files stopped short, until it's shown.
+    files_failed: Option<String>,
     /// While a room is opening: how many of its newest rows are drawn so far.
     row_limit: Option<usize>,
     /// Which of each room's loaded rows are drawn (see [`Win`]).
@@ -570,7 +584,12 @@ static AVATAR_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
 
 /// Biggest picture downloaded whole when no thumbnail can be had.
 /// Previews the room's file list fetches at once.
-static FILE_LIST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static FILE_LIST_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+/// Size the server is asked to make the file list's previews at.
+const FILE_THUMB_PX: u32 = 400;
+/// Biggest encrypted picture with no preview of its own that the file list
+/// fetches whole to show it (it's on a page with a few dozen others at most).
+const MAX_LISTED_PICTURE_BYTES: u64 = 8 * 1024 * 1024;
 /// Biggest plain picture the server is asked to make a preview of for the
 /// file list (it reads all of it to do so).
 const MAX_SERVER_THUMBNAILED: u64 = 200 * 1024 * 1024;
@@ -3767,31 +3786,75 @@ impl Ctl {
     }
 
     /// The room panel's file list: "load" starts it (with the files already
-    /// loaded in the chat), "more" looks further back through the room's history.
+    /// loaded in the chat), "more" looks further back through the room's
+    /// history, "older-T" and "newer-T" turn tab T's page (an older page that
+    /// isn't loaded yet is looked for first).
     async fn room_files(&self, what: String) {
         let Some((key, room)) = self.current_room().await else { return };
-        let (mut token, mut asked) = {
+        if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < 2)?))) {
+            let need_more = {
+                let mut st = self.st.lock().unwrap();
+                let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                let count = f.items.iter().filter(|m| file_tab(m) == tab).count();
+                match dir.as_str() {
+                    "newer" => {
+                        f.page[tab] = f.page[tab].saturating_sub(1);
+                        false
+                    }
+                    "older" if (f.page[tab] + 1) * FILES_PAGE[tab] < count => {
+                        f.page[tab] += 1;
+                        false
+                    }
+                    "older" => !f.asked || f.token.is_some(),
+                    _ => return,
+                }
+            };
+            if !need_more {
+                return self.show_files(false);
+            }
+            // The next page isn't loaded: look further back, then go to it
+            // if anything turned up for it.
+            self.look_for_files(&key, &room).await;
+            let mut st = self.st.lock().unwrap();
+            if let Some(f) = st.files.as_mut().filter(|f| f.key == key) {
+                let count = f.items.iter().filter(|m| file_tab(m) == tab).count();
+                if (f.page[tab] + 1) * FILES_PAGE[tab] < count {
+                    f.page[tab] += 1;
+                }
+            }
+            drop(st);
+            return self.show_files_after_look();
+        }
+        {
             let mut st = self.st.lock().unwrap();
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new() });
             }
-            let f = st.files.as_ref().expect("just set");
+        }
+        self.look_for_files(&key, &room).await;
+        self.show_files_after_look();
+    }
+
+    /// One look further back through the room's history for files.
+    async fn look_for_files(&self, key: &RoomKey, room: &matrix_sdk::Room) {
+        let (mut token, mut asked) = {
+            let st = self.st.lock().unwrap();
+            let Some(f) = st.files.as_ref().filter(|f| &f.key == key) else { return };
             (f.token.clone(), f.asked)
         };
         self.show_files(true);
         let mut found = 0;
-        let mut failed = None;
         for _ in 0..FILES_PAGES_PER_LOOK {
             if asked && token.is_none() {
                 break;
             }
-            match timeline::history_within(&room, token.clone(), PAGE, 1).await {
+            match timeline::history_within(room, token.clone(), PAGE, 1).await {
                 Ok(page) => {
                     let next = page.older.filter(|t| Some(t) != token.as_ref());
                     let mut st = self.st.lock().unwrap();
-                    let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                    let Some(f) = st.files.as_mut().filter(|f| &f.key == key) else { return };
                     for m in page.items.into_iter().filter(is_listed_file) {
                         if !f.items.iter().any(|x| x.event_id == m.event_id) {
                             f.items.push(m);
@@ -3803,14 +3866,18 @@ impl Ctl {
                 }
                 Err(e) => {
                     tracing::info!("couldn't look for files in {}: {e:#}", key.1);
-                    failed = Some(e);
+                    self.st.lock().unwrap().files_failed = Some(e.to_string());
                     break;
                 }
             }
-            if found >= FILES_PER_LOOK || self.current().as_ref() != Some(&key) {
+            if found >= FILES_PER_LOOK || self.current().as_ref() != Some(key) {
                 break;
             }
         }
+    }
+
+    fn show_files_after_look(&self) {
+        let failed = self.st.lock().unwrap().files_failed.take();
         if let Some(e) = failed {
             let note = format!("Couldn't look further back right now ({e}). A server in this room may be down; try again later.");
             self.ui(move |u| u.set_files_note(s(note)));
@@ -3836,14 +3903,32 @@ impl Ctl {
         self.show_files_list(loading);
     }
 
+    /// Shows the page each tab is on. Only those pages' previews are kept:
+    /// turning the page lets go of the last one's (fetched again on the way
+    /// back), so a long list never piles up in memory.
     fn show_files_list(&self, loading: bool) {
-        let (rows, more) = {
-            let st = self.st.lock().unwrap();
-            let Some(f) = st.files.as_ref() else { return };
-            let mut items: Vec<&HistoryItem> = f.items.iter().collect();
+        #[allow(clippy::type_complexity)]
+        let (rows, pages) = {
+            let mut st = self.st.lock().unwrap();
+            let Some(f) = st.files.as_mut() else { return };
+            let more = !f.asked || f.token.is_some();
+            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| m.media.is_some()).collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
+            let mut shown: Vec<&HistoryItem> = Vec::new();
+            let mut pages = [(0usize, false, false); 2];
+            for tab in 0..2 {
+                let all: Vec<&HistoryItem> = items.iter().copied().filter(|m| file_tab(m) == tab).collect();
+                let size = FILES_PAGE[tab];
+                let last = all.len().saturating_sub(1) / size;
+                let page = f.page[tab].min(last);
+                f.page[tab] = page;
+                let loaded_older = (page + 1) * size < all.len();
+                pages[tab] = (page, loaded_older, loaded_older || more);
+                shown.extend(all.into_iter().skip(page * size).take(size));
+            }
+            let on_page: HashSet<OwnedEventId> = shown.iter().map(|m| m.event_id.clone()).collect();
             #[allow(clippy::type_complexity)]
-            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>, String)> = items
+            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>, String)> = shown
                 .iter()
                 .filter_map(|m| {
                     let media = m.media.as_ref()?;
@@ -3862,7 +3947,9 @@ impl Ctl {
                     Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb, month))
                 })
                 .collect();
-            (rows, !f.asked || f.token.is_some())
+            f.thumbs.retain(|id, _| on_page.contains(id));
+            f.on_page = on_page;
+            (rows, pages)
         };
         self.ui(move |u| {
             // Media (pictures and videos) and the rest, each by month.
@@ -3882,22 +3969,26 @@ impl Ctl {
             }
             u.set_media_sections(ModelRc::new(VecModel::from(media)));
             u.set_file_sections(ModelRc::new(VecModel::from(other)));
-            u.set_files_more(more);
+            let [(mp, ml, mo), (fp, fl, fo)] = pages;
+            u.set_files_pages(ModelRc::new(VecModel::from(vec![
+                FilesPage { page: mp as i32 + 1, older: mo, older_loaded: ml },
+                FilesPage { page: fp as i32 + 1, older: fo, older_loaded: fl },
+            ])));
             u.set_files_loading(loading);
             u.set_files_shown(true);
         });
         self.fetch_file_thumbs();
     }
 
-    /// Fetches small previews of the listed pictures and videos (newest
-    /// first), each put in its tile as it comes. A picture already shown in
-    /// the chat is used as it is.
+    /// Fetches small previews of the pictures and videos on the pages shown
+    /// (newest first), each put in its tile as it comes. A picture already
+    /// shown in the chat is used as it is.
     fn fetch_file_thumbs(&self) {
         let (key, wanted) = {
             let mut st = self.st.lock().unwrap();
             let st = &mut *st;
             let Some(f) = st.files.as_mut() else { return };
-            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| !f.thumbs.contains_key(&m.event_id)).collect();
+            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| f.on_page.contains(&m.event_id) && !f.thumbs.contains_key(&m.event_id)).collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let mut wanted = Vec::new();
             let mut have = Vec::new();
@@ -3907,13 +3998,15 @@ impl Ctl {
                     have.push((m.event_id.clone(), px.clone()));
                     continue;
                 }
-                // Only small previews: the sender's own, or one the server
-                // makes of a plain picture that isn't huge. Never a whole
-                // file just to list it.
+                // Small previews: the sender's own, one the server makes of
+                // a plain picture, or a small encrypted picture itself (most
+                // apps send no preview of one: it'd be as big). Never a big
+                // file whole just to list it.
                 let plain = matches!(media.source, MediaSource::Plain(_));
                 let source = match media.kind {
                     MediaKind::Image | MediaKind::Video if media.thumbnail.is_some() => media.thumbnail.clone().map(|t| (t, None)),
-                    MediaKind::Image if plain && media.size.is_some_and(|n| n <= MAX_SERVER_THUMBNAILED) => Some((media.source.clone(), Some(320))),
+                    MediaKind::Image if plain && media.size.is_none_or(|n| n <= MAX_SERVER_THUMBNAILED) => Some((media.source.clone(), Some(FILE_THUMB_PX))),
+                    MediaKind::Image if media.size.is_some_and(|n| n <= MAX_LISTED_PICTURE_BYTES) => Some((media.source.clone(), None)),
                     _ => None,
                 };
                 match source {
@@ -3942,12 +4035,13 @@ impl Ctl {
                 let (c, client, key) = (c.clone(), client.clone(), key.clone());
                 tokio::spawn(async move {
                     let _slot = FILE_LIST_SLOTS.acquire().await;
-                    // The list was closed or is another room's now.
-                    if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key) {
+                    // The list was closed, is another room's now, or was
+                    // turned to another page.
+                    if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key && f.on_page.contains(&id)) {
                         return;
                     }
                     let px = match timeline::download_in(&client, &key.1, &src, thumb).await {
-                        Ok(b) => tokio::task::spawn_blocking(move || decode(&b, 240, 240, true)).await.ok().flatten(),
+                        Ok(b) => tokio::task::spawn_blocking(move || decode(&b, 360, 360, true)).await.ok().flatten(),
                         Err(e) => {
                             tracing::debug!("couldn't fetch a file preview: {e:#}");
                             None
@@ -3956,7 +4050,7 @@ impl Ctl {
                     let Some(px) = px else { return };
                     {
                         let mut st = c.st.lock().unwrap();
-                        let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                        let Some(f) = st.files.as_mut().filter(|f| f.key == key && f.on_page.contains(&id)) else { return };
                         f.thumbs.insert(id.clone(), Some(px.clone()));
                     }
                     let id = id.to_string();
@@ -9778,7 +9872,7 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let w = AppWindow::new().unwrap();
         ui::install(&w);
-        w.window().set_size(slint::LogicalSize::new(1200.0, 800.0));
+        w.window().set_size(slint::LogicalSize::new(1200.0, 2000.0));
         w.show().unwrap();
         w.set_screen(1);
         w.set_current_room("!r:x.org".into());
@@ -9798,13 +9892,24 @@ mod tests {
             .collect();
         assert_eq!(tiles.len(), 7, "{tiles:?}");
         let per_row = tiles.iter().filter(|t| t.1 == tiles[0].1).count();
-        assert!((3..7).contains(&per_row), "{per_row} to a row: {tiles:?}");
+        assert!((2..7).contains(&per_row), "{per_row} to a row: {tiles:?}");
         for (i, a) in tiles.iter().enumerate() {
             for b in &tiles[i + 1..] {
                 assert!((a.0 - b.0).abs() >= a.2 || (a.1 - b.1).abs() >= a.2, "tiles overlap: {a:?} {b:?}");
             }
         }
         assert_eq!(ElementHandle::find_by_accessible_label(&w, "file-9").count(), 0, "a file on the Media tab");
+        // One page and nothing older: no page buttons. An older page: they show.
+        let button = |label: &str| ElementHandle::find_by_accessible_label(&w, label).count() > 0;
+        assert!(!button("Look further back") && !button("Older ›"));
+        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p]));
+        w.set_files_pages(pages(FilesPage { page: 1, older: true, older_loaded: false }));
+        slint::platform::update_timers_and_animations();
+        assert!(button("Look further back"), "can't look for older files");
+        w.set_files_pages(pages(FilesPage { page: 2, older: true, older_loaded: true }));
+        slint::platform::update_timers_and_animations();
+        assert!(button("Older ›") && button("‹ Newer"), "no way to turn the page");
+        assert!(ElementHandle::find_by_accessible_label(&w, "Page 2").count() > 0);
         // Each tile has its menu button, inside the tile's corner.
         let menus: Vec<_> = ElementHandle::find_by_accessible_label(&w, "More for this file").collect();
         assert_eq!(menus.len(), 7, "a menu on each tile");

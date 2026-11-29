@@ -302,10 +302,104 @@ pub fn set_scratch_root(data_dir: &Path) {
         let root = data_dir.join("big-scratch");
         // Left by a run that was stopped midway.
         if root.is_dir() {
+            remove_elsewhere(&root);
             shred_dir(&root);
         }
         root
     });
+}
+
+/// The list (in the big-scratch folder) of folders made next to files on
+/// other drives, so any left by a run that was stopped midway are removed.
+const ELSEWHERE: &str = "elsewhere";
+
+/// Removes the folders [`ELSEWHERE`] lists. What's in them is encrypted
+/// with a key that's gone, so they're only deleted. Only folders with
+/// the name Whisker gives them are touched.
+fn remove_elsewhere(root: &Path) {
+    let Ok(list) = std::fs::read_to_string(root.join(ELSEWHERE)) else { return };
+    for line in list.lines() {
+        let dir = Path::new(line);
+        let ours = dir.file_name().and_then(|n| n.to_str()).is_some_and(near_name);
+        if ours && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    let _ = std::fs::remove_file(root.join(ELSEWHERE));
+}
+
+/// `.whisker-temp-<16 letters and digits>`.
+fn near_name(name: &str) -> bool {
+    name.strip_prefix(".whisker-temp-").is_some_and(|r| r.len() == 16 && r.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Whether `a` and `b` (which exist) are on the same drive.
+fn same_drive(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev(),
+            _ => true,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let drive = |p: &Path| {
+            let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+            match p.components().next() {
+                Some(std::path::Component::Prefix(x)) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
+                _ => None,
+            }
+        };
+        drive(a) == drive(b)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        true
+    }
+}
+
+/// A folder for an encrypted copy of `src` (see [`crate::sealed`]) on the
+/// same drive as `src`: Whisker's own folder when that's on it, else a
+/// hidden folder next to `src` (when it can be made there). Removed when
+/// dropped; what's in it is encrypted, so it's only deleted.
+pub fn disk_scratch_near(src: &Path) -> Option<Scratch> {
+    let root = DISK_SCRATCH_ROOT.get()?;
+    make_private_dir(root).ok()?;
+    let parent = src.parent().filter(|p| !p.as_os_str().is_empty())?;
+    if !same_drive(parent, root) {
+        let dir = parent.join(format!(".whisker-temp-{}", &crate::vault::random_secret()[..16]));
+        // Written down first, so it's found even if Whisker stops midway.
+        let listed = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join(ELSEWHERE))
+            .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{}\n", dir.display()).as_bytes()));
+        if listed.is_ok() && std::fs::create_dir(&dir).is_ok() {
+            crate::vault::owner_only(&dir, true);
+            hide(&dir);
+            return Some(Scratch { dir, shred: false });
+        }
+    }
+    let mut s = disk_scratch()?;
+    s.shred = false;
+    Some(s)
+}
+
+/// Marks a folder hidden on Windows (its dot hides it elsewhere).
+fn hide(dir: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+        // SAFETY: the name is NUL-terminated and outlives the call.
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    }
+    #[cfg(not(windows))]
+    let _ = dir;
 }
 
 static DISK_SCRATCH_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -322,22 +416,27 @@ pub fn disk_scratch() -> Option<Scratch> {
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(&dir).ok()?;
     crate::vault::owner_only(&dir, true);
-    Some(Scratch(dir))
+    Some(Scratch { dir, shred: true })
 }
 
 /// A folder only this user can open, with a random name, for a file that
 /// ffmpeg has to read from disk (a decrypted video, say). It's in RAM on
 /// Linux, never in the shared temp folder, and removed when dropped.
-pub struct Scratch(PathBuf);
+pub struct Scratch {
+    dir: PathBuf,
+    /// Whether what's in it is overwritten before it's removed (not for
+    /// what's encrypted).
+    shred: bool,
+}
 
 impl Scratch {
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 
     /// Writes `bytes` as `name` inside, readable by this user only.
     pub fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        let path = self.0.join(name);
+        let path = self.dir.join(name);
         write_private(&path, bytes)?;
         Ok(path)
     }
@@ -345,8 +444,12 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // Overwritten first: off Linux this folder is on a disk.
-        shred_dir(&self.0);
+        if self.shred {
+            // Overwritten first: off Linux this folder is on a disk.
+            shred_dir(&self.dir);
+        } else {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -439,7 +542,7 @@ pub fn scratch() -> Option<Scratch> {
     // A fresh name: an existing folder (planted, or a clash) isn't used.
     b.create(&dir).ok()?;
     crate::vault::owner_only(&dir, true);
-    Some(Scratch(dir))
+    Some(Scratch { dir, shred: true })
 }
 
 pub fn make_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -457,6 +560,43 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of a file on another drive is made on that drive, next to it,
+    /// and one left behind is removed at the next start.
+    #[test]
+    fn copies_stay_on_the_files_drive() {
+        let data = std::env::temp_dir().join(format!("whisker-near-data-{}", crate::vault::random_secret()));
+        make_private_dir(&data).unwrap();
+        set_scratch_root(&data);
+        let root = DISK_SCRATCH_ROOT.get().unwrap().clone();
+        make_private_dir(&root).unwrap();
+        let other = Path::new("/dev/shm").join(format!("whisker-near-{}", crate::vault::random_secret()));
+        if std::fs::create_dir_all(&other).is_err() || same_drive(&other, &root) {
+            eprintln!("no second drive here; skipping");
+            return;
+        }
+        let src = other.join("film.mkv");
+        std::fs::write(&src, b"x").unwrap();
+        let s = disk_scratch_near(&src).unwrap();
+        assert_eq!(s.path().parent(), Some(other.as_path()), "next to the file");
+        let left = s.path().to_owned();
+        std::mem::forget(s);
+        assert!(left.is_dir());
+        remove_elsewhere(&root);
+        assert!(!left.exists(), "a leftover is removed at the next start");
+        // A folder with another name on the list is left alone.
+        let theirs = other.join("not-ours");
+        std::fs::create_dir(&theirs).unwrap();
+        std::fs::write(root.join(ELSEWHERE), format!("{}\n", theirs.display())).unwrap();
+        remove_elsewhere(&root);
+        assert!(theirs.exists());
+        let s = disk_scratch_near(&src).unwrap();
+        let p = s.path().to_owned();
+        drop(s);
+        assert!(!p.exists());
+        let _ = std::fs::remove_dir_all(&other);
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     /// A media cache packed for the vault comes back as it was; no cache,
     /// nothing packed.

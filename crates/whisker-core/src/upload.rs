@@ -739,12 +739,14 @@ fn strip_av(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
 }
 
 /// [`strip_av`] for a big file at `src`. ffmpeg's copy is encrypted as it
-/// comes, with a key only in memory, into a private folder (on disk: it's
-/// as big as the file). The phone's tools write a plain file, in Whisker's
+/// comes, with a key only in memory, into a private folder on the same
+/// drive as the file (on disk: it's as big as the file). The phone's tools write a plain file, in Whisker's
 /// own storage, which other apps can't read. Removed when sent.
 fn strip_av_file(src: &std::path::Path, name: &str, video: bool) -> Option<OnDisk> {
     let ext = av_ext(name)?;
-    let dir = crate::stores::disk_scratch()?;
+    // The phone's copy is plain: in Whisker's own storage. An encrypted one
+    // goes on the drive the file is on.
+    let dir = if media_tools().is_some() { crate::stores::disk_scratch()? } else { crate::stores::disk_scratch_near(src)? };
     let out = dir.path().join(format!("out.{ext}"));
     let how = match media_tools() {
         Some(tools) => (tools.strip_file)(src, &out, video).then_some(Reading::Plain)?,

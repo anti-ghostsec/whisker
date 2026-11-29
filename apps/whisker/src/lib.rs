@@ -1036,6 +1036,11 @@ impl Ctl {
                                     break;
                                 }
                             }
+                            // Too big for the server to preview: no
+                            // preview, not a failure to try again.
+                            Err(e) if whisker_core::media_fetch::is_too_large(&format!("{e:#}")) => {
+                                tracing::debug!("no preview of {id}: the server says it's too large");
+                            }
                             Err(e) => {
                                 failed = true;
                                 tracing::warn!(

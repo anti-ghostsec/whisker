@@ -167,6 +167,19 @@ enum Failed {
     Busy(String, Duration),
 }
 
+/// The server said the file is too large for this ("M_TOO_LARGE", 413).
+fn too_large(e: &Failed) -> bool {
+    matches!(e, Failed::Refused(s) if s.contains("M_TOO_LARGE") || s.starts_with("[413 "))
+}
+
+/// Whether a download failed because the server won't handle a file that
+/// big this way (a preview of a huge picture, say): there's no preview to
+/// have, and asking again won't give one.
+pub fn is_too_large(e: &dyn std::fmt::Display) -> bool {
+    let s = e.to_string();
+    s.contains("M_TOO_LARGE") || s.contains("[413 ")
+}
+
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -230,6 +243,9 @@ impl WithFallback {
             {
                 Ok(d) => return Ok(d),
                 Err(e @ Failed::Unreachable(_)) => return Err(e),
+                // Too big for the server to make a preview of (or give
+                // whole this way): asking elsewhere won't change that.
+                Err(e) if too_large(&e) => return Err(e),
                 Err(e) => first = Some(e),
             }
         }
@@ -782,6 +798,33 @@ mod tests {
             "took {:?}",
             started.elapsed()
         );
+    }
+
+    /// A file too big for the server to preview is "no preview" at once:
+    /// not asked for again at the old address or anywhere else.
+    #[tokio::test]
+    async fn too_large_isnt_asked_again() {
+        let mock = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        Mock::given(path_regex("^/_matrix/client/v1/media/thumbnail/other.org/huge"))
+            .respond_with(ResponseTemplate::new(413).set_body_json(serde_json::json!({"errcode": "M_TOO_LARGE", "error": "too large"})))
+            .expect(1)
+            .mount(mock.server())
+            .await;
+        Mock::given(path_regex("^/_matrix/media/v3/"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(b"no".to_vec(), "image/png"))
+            .expect(0)
+            .mount(mock.server())
+            .await;
+        let client = mock.client_builder().build().await;
+        client
+            .set_media_fetcher(std::sync::Arc::new(WithFallback { ask_file_servers: Some(true), ask_room_servers: Some(true), ..Default::default() }))
+            .await;
+        let req = MediaRequestParameters {
+            source: MediaSource::Plain(OwnedMxcUri::from("mxc://other.org/huge")),
+            format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(320u32.into(), 320u32.into())),
+        };
+        let e = client.media().get_media_content(&req, false).await.unwrap_err();
+        assert!(is_too_large(&e), "{e}");
     }
 
     /// A rate-limited request waits as long as the server asks, then gets

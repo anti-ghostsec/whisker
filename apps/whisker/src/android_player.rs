@@ -205,7 +205,7 @@ fn start(ui: Weak<AppWindow>, id: String, src: Src) -> bool {
     });
     let Some(info) = probe(&src) else { return false };
     // Everything starts muted (no sudden loud sound); the speaker turns it on.
-    *NOW.lock().unwrap() = Some(Playing { id: id.clone(), src, info, at: 0.0, muted: true, large: false, playing: false, live: false, paused: false, sounding: false, generation: 0 });
+    *NOW.lock().unwrap() = Some(Playing { id: id.clone(), src, info, at: 0.0, muted: true, large: crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed), playing: false, live: false, paused: false, sounding: false, generation: 0 });
     MUTED.store(true, Ordering::Relaxed);
     let muted = true;
     let _ = ui.upgrade_in_event_loop(move |u| {
@@ -217,7 +217,7 @@ fn start(ui: Weak<AppWindow>, id: String, src: Src) -> bool {
         p.set_muted(muted);
         p.set_has_subtitles(false);
         p.set_subtitles(false);
-        p.set_large(false);
+        p.set_large(crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed));
     });
     resume(&ui);
     true

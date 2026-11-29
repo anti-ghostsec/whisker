@@ -306,6 +306,48 @@ export struct FileItem {
     thumb: image,
 }
 
+// A file in the room's files: "⋯" opens what can be done with it.
+component FileMenu inherits Rectangle {
+    in property <string> id;
+    // Over a picture (white on dark) rather than in a list.
+    in property <bool> on-picture;
+    callback act(string, string);
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: root.on-picture ? (dots.has-hover ? #000000d0 : #00000090) : (dots.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: "More for this file";
+    Text { text: "⋯"; font-size: 16px; font-weight: 800; color: root.on-picture ? white : Theme.text; }
+    dots := TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
+    menu := PopupWindow {
+        x: root.width - 170px;
+        y: root.height + 2px;
+        width: 170px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.raised;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000060;
+            VerticalLayout {
+                padding: 4px;
+                for a in [{ label: "Save", action: "save" }, { label: "Forward", action: "forward" }, { label: "Show in chat", action: "show-in-chat" }]: Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: item.has-hover ? Theme.hover : transparent;
+                    accessible-role: button;
+                    accessible-label: a.label;
+                    Text { x: 10px; text: a.label; color: Theme.text; font-size: 13px; }
+                    item := TouchArea { mouse-cursor: pointer; clicked => { menu.close(); root.act(a.action, root.id); } }
+                }
+            }
+        }
+    }
+}
+
 // Files sent in one month ("November 2026").
 export struct FileSection {
     title: string,
@@ -4050,10 +4092,17 @@ export component AppWindow inherits Window {
                                                         Text { text: "▶"; font-size: 9px; color: white; }
                                                     }
                                                     if tile-ta.has-hover: Rectangle { background: #ffffff18; }
-                                                    // Pictures open in the viewer; videos are shown where they were sent.
+                                                    // Pictures open in the viewer, videos play big.
                                                     tile-ta := TouchArea {
                                                         mouse-cursor: pointer;
-                                                        clicked => { root.activity(); root.message-action(f.image ? "view" : "show-in-chat", f.id); }
+                                                        clicked => { root.activity(); root.message-action("open-file", f.id); }
+                                                    }
+                                                    FileMenu {
+                                                        x: parent.width - self.width - 4px;
+                                                        y: 4px;
+                                                        id: f.id;
+                                                        on-picture: true;
+                                                        act(a, id) => { root.activity(); root.message-action(a, id); }
                                                     }
                                                 }
                                             }
@@ -4069,10 +4118,11 @@ export component AppWindow inherits Window {
                                                 height: 48px;
                                                 border-radius: 8px;
                                                 background: file-ta.has-hover ? Theme.hover : transparent;
-                                                // Pictures open in the viewer; anything else is shown where it was sent.
+                                                // Sound and video play big, pictures open in the
+                                                // viewer, anything else is saved.
                                                 file-ta := TouchArea {
                                                     mouse-cursor: pointer;
-                                                    clicked => { root.activity(); root.message-action(f.image ? "view" : "show-in-chat", f.id); }
+                                                    clicked => { root.activity(); root.message-action("open-file", f.id); }
                                                 }
                                                 HorizontalLayout {
                                                     padding-left: 6px;
@@ -4098,7 +4148,10 @@ export component AppWindow inherits Window {
                                                     }
                                                     VerticalLayout {
                                                         alignment: center;
-                                                        Btn { text: "Save"; clicked => { root.activity(); root.message-action("save", f.id); } }
+                                                        FileMenu {
+                                                            id: f.id;
+                                                            act(a, id) => { root.activity(); root.message-action(a, id); }
+                                                        }
                                                     }
                                                 }
                                             }

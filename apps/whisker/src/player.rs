@@ -125,7 +125,7 @@ fn start(ui: Weak<AppWindow>, id: String, input: OsString, relay: Option<Relay>)
     // when streaming, they're there to turn on, not on at the start.
     let shown = has_subtitles && !(relay.is_some() && tracks.first().is_some_and(|t| t.kind == Subtitles::Text));
     // Everything starts muted (no sudden loud sound); the speaker turns it on.
-    let playing = Playing { id: id.clone(), input, _relay: relay, info, at: 0.0, muted: true, subtitles: shown, tracks, track: 0, large: false, playing: false, child: None, frozen: false, sounding: false, lead: false, frozen_at: None, leads: 0, generation: 0 };
+    let playing = Playing { id: id.clone(), input, _relay: relay, info, at: 0.0, muted: true, subtitles: shown, tracks, track: 0, large: crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed), playing: false, child: None, frozen: false, sounding: false, lead: false, frozen_at: None, leads: 0, generation: 0 };
     *NOW.lock().unwrap() = Some(playing);
     let _ = ui.upgrade_in_event_loop(move |u| {
         let p = u.global::<Player>();
@@ -138,7 +138,7 @@ fn start(ui: Weak<AppWindow>, id: String, input: OsString, relay: Option<Relay>)
         p.set_subtitles(shown);
         p.set_subtitle_tracks(slint::ModelRc::new(slint::VecModel::from(labels)));
         p.set_subtitle_track(0);
-        p.set_large(false);
+        p.set_large(crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed));
     });
     resume(&ui);
     true

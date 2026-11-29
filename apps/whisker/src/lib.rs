@@ -64,6 +64,11 @@ const REPLY_RETRY: Duration = Duration::from_secs(60);
 /// How far back a click on a reply looks for the message it answers
 /// (times [`Whisker::load_older`], each up to 20 pages).
 const JUMP_LOOKS: usize = 10;
+
+/// The video or sound playing was opened from the room's files, so it's
+/// shown big (there's no message on screen to play it in), and stopped
+/// when the big view is closed.
+pub(crate) static PLAY_BIG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Opening a room draws this many of its newest messages at once, then the
 /// rest a few at a time, so a long room doesn't hold up the window.
 const ROWS_FIRST: usize = 20;
@@ -2298,6 +2303,17 @@ impl Ctl {
     /// loading older history until it's there; one that isn't in this
     /// view (in a thread, say, or too far back) shows in a window of its own.
     async fn jump_to(&self, key: &RoomKey, room: &matrix_sdk::Room, target: OwnedEventId) {
+        if self.scroll_to(key, &target).await {
+            let id = target.to_string();
+            return self.ui(move |u| u.set_jump_id(s(id)));
+        }
+        self.show_message_alone(room, target).await;
+    }
+
+    /// Loads (a few pages back at most) and draws the message `target` of
+    /// the open room, ready to scroll to: whether it's there.
+    async fn scroll_to(&self, key: &RoomKey, target: &OwnedEventId) -> bool {
+        let target = target.clone();
         let loaded = |c: &Self| c.st.lock().unwrap().messages.get(key).is_some_and(|l| l.iter().any(|m| m.event_id == target));
         if !loaded(self) && self.current().as_ref() == Some(key) {
             for _ in 0..JUMP_LOOKS {
@@ -2317,12 +2333,13 @@ impl Ctl {
             self.st.lock().unwrap().row_limit = None;
             self.window_around(key, &target).await;
             self.show_messages().await;
-            let shown = self.rows(key).await.iter().any(|r| r.item.event_id == target);
-            if shown {
-                let id = target.to_string();
-                return self.ui(move |u| u.set_jump_id(s(id)));
-            }
+            return self.rows(key).await.iter().any(|r| r.item.event_id == target);
         }
+        false
+    }
+
+    /// A message that isn't in the loaded part of the room, on its own.
+    async fn show_message_alone(&self, room: &matrix_sdk::Room, target: OwnedEventId) {
         let locks = self.locks.load(std::sync::atomic::Ordering::SeqCst);
         let cached = self.st.lock().unwrap().reply_cache.get(&target).cloned().flatten();
         let got = match cached {
@@ -5023,13 +5040,40 @@ impl Ctl {
                 });
             }
             "play" if m.media.is_none() => self.play_youtube(&key, m).await,
-            "play" => self.play_media(&key, m).await,
+            "play" => {
+                PLAY_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.play_media(&key, m).await
+            }
             "view" => self.view_image(&key, m).await,
             // From the room panel's file list: the message it came in.
+            // From the room's files: the list stays open when the message
+            // is too far back to load.
             "show-in-chat" => {
-                self.ui(|u| u.set_room_info_open(false));
-                self.jump_to(&key, &room, m.event_id.clone()).await;
+                if self.scroll_to(&key, &m.event_id).await {
+                    let id = m.event_id.to_string();
+                    self.ui(move |u| {
+                        u.set_room_info_open(false);
+                        u.set_jump_id(s(id));
+                    });
+                } else {
+                    self.status("That's further back than Whisker loads at once. Play, save or forward it from here.");
+                }
             }
+            // From the room's files: played big, as there's no message on
+            // screen to play it in; anything else is saved.
+            "open-file" => match m.media.as_ref().map(|md| &md.kind) {
+                Some(MediaKind::Video | MediaKind::Audio) => {
+                    PLAY_BIG.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Already playing in its message: made big.
+                    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+                    if player::is_loaded(m.event_id.as_str()) {
+                        return player::set_large(&self.ui, true);
+                    }
+                    self.play_media(&key, m).await;
+                }
+                Some(MediaKind::Image) => self.view_image(&key, m).await,
+                _ => self.save_media(&key, m, false).await,
+            },
             "forward" => self.open_forward(key, m.event_id).await,
             "thread" => self.open_thread(m.thread.clone().unwrap_or(m.event_id)).await,
             a if a.starts_with("react:") => self.toggle_reaction(&key, &room, &m.event_id, &a[6..]).await,
@@ -5729,6 +5773,8 @@ impl Ctl {
                 let p = u.global::<Player>();
                 p.set_id(s(id));
                 p.set_loading(true);
+                // From the files: big while it loads too.
+                p.set_large(PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed));
             });
             // Played while it streams when the server sends parts of
             // files, so it starts at once; else downloaded first, below.
@@ -5919,6 +5965,8 @@ impl Ctl {
                 let p = u.global::<Player>();
                 p.set_id(s(shown));
                 p.set_loading(true);
+                // From the files: big while it loads too.
+                p.set_large(PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed));
             });
         }
         played
@@ -9092,7 +9140,14 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         let c = ctl.clone();
         ui.global::<Player>().on_pick_subtitles(move |n| player::pick_subtitles(&c.ui, n));
         let c = ctl.clone();
-        ui.global::<Player>().on_set_large(move |on| player::set_large(&c.ui, on));
+        ui.global::<Player>().on_set_large(move |on| {
+            // Opened from the files, with nowhere smaller to go: stopped.
+            if !on && PLAY_BIG.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                player::stop(&c.ui)
+            } else {
+                player::set_large(&c.ui, on)
+            }
+        });
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
     {
@@ -9738,6 +9793,11 @@ mod tests {
             }
         }
         assert_eq!(ElementHandle::find_by_accessible_label(&w, "file-9").count(), 0, "a file on the Media tab");
+        // Each tile has its menu, inside the tile's corner.
+        let menus: Vec<_> = ElementHandle::find_by_accessible_label(&w, "More for this file").collect();
+        assert_eq!(menus.len(), 7, "a menu on each tile");
+        let (m, t) = (&menus[0], tiles[0]);
+        assert!(m.absolute_position().x > t.0 && m.absolute_position().x + m.size().width <= t.0 + t.2 + 0.5, "menu outside its tile");
         w.set_files_tab(1);
         slint::platform::update_timers_and_animations();
         assert!(ElementHandle::find_by_accessible_label(&w, "file-9").count() > 0, "the Files tab doesn't list it");

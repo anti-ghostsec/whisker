@@ -3605,7 +3605,8 @@ impl Ctl {
             let pins: Vec<PinnedItem> = pinned.iter().map(|(w, t)| PinnedItem { who: s(w), text: s(t) }).collect();
             u.set_pinned(ModelRc::new(VecModel::from(pins)));
             u.set_members(ModelRc::default());
-            u.set_files(ModelRc::default());
+            u.set_media_sections(ModelRc::default());
+            u.set_file_sections(ModelRc::default());
             u.set_files_shown(false);
             u.set_files_loading(false);
             u.set_members_loading(true);
@@ -3817,7 +3818,8 @@ impl Ctl {
             let Some(f) = st.files.as_ref() else { return };
             let mut items: Vec<&HistoryItem> = f.items.iter().collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
-            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>)> = items
+            #[allow(clippy::type_complexity)]
+            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>, String)> = items
                 .iter()
                 .filter_map(|m| {
                     let media = m.media.as_ref()?;
@@ -3832,24 +3834,30 @@ impl Ctl {
                         detail.push(ui::human_size(n));
                     }
                     let thumb = f.thumbs.get(&m.event_id).cloned().flatten();
-                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb))
+                    let month = local(m.ts).map(|t| t.format("%B %Y").to_string()).unwrap_or_default();
+                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb, month))
                 })
                 .collect();
             (rows, !f.asked || f.token.is_some())
         };
         self.ui(move |u| {
-            let items: Vec<FileItem> = rows
-                .into_iter()
-                .map(|(id, name, detail, kind, image, thumb)| FileItem {
-                    id: s(id),
-                    name: s(name),
-                    detail: s(detail),
-                    kind: s(kind),
-                    image,
-                    thumb: thumb.map(Image::from_rgba8).unwrap_or_default(),
-                })
-                .collect();
-            u.set_files(ModelRc::new(VecModel::from(items)));
+            // Media (pictures and videos) and the rest, each by month.
+            let (mut media, mut other): (Vec<FileSection>, Vec<FileSection>) = (Vec::new(), Vec::new());
+            let mut sections: [Vec<(String, Vec<FileItem>)>; 2] = Default::default();
+            for (id, name, detail, kind, image, thumb, month) in rows {
+                let item = FileItem { id: s(id), name: s(name), detail: s(detail), kind: s(kind), image, thumb: thumb.map(Image::from_rgba8).unwrap_or_default() };
+                let list = &mut sections[usize::from(!matches!(kind, "IMG" | "VIDEO"))];
+                match list.last_mut() {
+                    Some((m, items)) if *m == month => items.push(item),
+                    _ => list.push((month, vec![item])),
+                }
+            }
+            let [m, o] = sections;
+            for (into, from) in [(&mut media, m), (&mut other, o)] {
+                into.extend(from.into_iter().map(|(title, items)| FileSection { title: s(title), items: ModelRc::new(VecModel::from(items)) }));
+            }
+            u.set_media_sections(ModelRc::new(VecModel::from(media)));
+            u.set_file_sections(ModelRc::new(VecModel::from(other)));
             u.set_files_more(more);
             u.set_files_loading(loading);
             u.set_files_shown(true);
@@ -3927,12 +3935,17 @@ impl Ctl {
                     }
                     let id = id.to_string();
                     c.ui(move |u| {
-                        let files = u.get_files();
-                        if let Some(i) = (0..files.row_count()).find(|&i| files.row_data(i).is_some_and(|f| f.id == id))
-                            && let Some(mut row) = files.row_data(i)
-                        {
-                            row.thumb = Image::from_rgba8(px);
-                            files.set_row_data(i, row);
+                        // Into its tile, in whichever month it's under.
+                        for sections in [u.get_media_sections(), u.get_file_sections()] {
+                            for sec in sections.iter() {
+                                if let Some(i) = (0..sec.items.row_count()).find(|&i| sec.items.row_data(i).is_some_and(|f| f.id == id))
+                                    && let Some(mut row) = sec.items.row_data(i)
+                                {
+                                    row.thumb = Image::from_rgba8(px);
+                                    sec.items.set_row_data(i, row);
+                                    return;
+                                }
+                            }
                         }
                     });
                 });
@@ -9693,11 +9706,11 @@ mod tests {
         assert!(w.get_last_read_seen(), "in view from the start, but not marked seen");
     }
 
-    /// The room's files as a grid: tiles side by side, a few to a row,
-    /// none on top of another; and back to a list.
+    /// The room's files: Media as a grid of tiles, a few to a row and none
+    /// on top of another, under its month; Files as a list.
     #[test]
-    fn room_files_show_as_a_grid() {
-        use i_slint_backend_testing::ElementHandle;
+    fn room_files_show_as_media_and_files() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
         i_slint_backend_testing::init_no_event_loop();
         let w = AppWindow::new().unwrap();
         ui::install(&w);
@@ -9707,14 +9720,15 @@ mod tests {
         w.set_current_room("!r:x.org".into());
         w.set_room_info_open(true);
         w.set_files_shown(true);
-        let files: Vec<FileItem> = (0..7)
-            .map(|i| FileItem { id: format!("$f{i}").into(), name: format!("file-{i}.pdf").into(), kind: "FILE".into(), ..Default::default() })
-            .collect();
-        w.set_files(ModelRc::new(VecModel::from(files)));
+        let item = |i: usize, kind: &str| FileItem { id: format!("$f{i}").into(), name: format!("file-{i}").into(), kind: kind.into(), ..Default::default() };
+        let section = |title: &str, items: Vec<FileItem>| FileSection { title: title.into(), items: ModelRc::new(VecModel::from(items)) };
+        w.set_media_sections(ModelRc::new(VecModel::from(vec![section("November 2026", (0..7).map(|i| item(i, "IMG")).collect())])));
+        w.set_file_sections(ModelRc::new(VecModel::from(vec![section("October 2026", vec![item(9, "FILE")])])));
         slint::platform::update_timers_and_animations();
+        assert!(ElementHandle::find_by_accessible_label(&w, "November 2026").count() > 0, "no month");
         let tiles: Vec<(f32, f32, f32)> = (0..7)
             .filter_map(|i| {
-                let t = ElementHandle::find_by_accessible_label(&w, &format!("file-{i}.pdf")).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))?;
+                let t = ElementHandle::find_by_accessible_label(&w, &format!("file-{i}")).find(|e| e.accessible_role() == Some(AccessibleRole::Button))?;
                 Some((t.absolute_position().x, t.absolute_position().y, t.size().width))
             })
             .collect();
@@ -9726,9 +9740,11 @@ mod tests {
                 assert!((a.0 - b.0).abs() >= a.2 || (a.1 - b.1).abs() >= a.2, "tiles overlap: {a:?} {b:?}");
             }
         }
-        w.set_files_grid(false);
+        assert_eq!(ElementHandle::find_by_accessible_label(&w, "file-9").count(), 0, "a file on the Media tab");
+        w.set_files_tab(1);
         slint::platform::update_timers_and_animations();
-        assert!(ElementHandle::find_by_accessible_label(&w, "file-0.pdf").all(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)));
+        assert!(ElementHandle::find_by_accessible_label(&w, "file-9").count() > 0, "the Files tab doesn't list it");
+        assert!(ElementHandle::find_by_accessible_label(&w, "October 2026").count() > 0);
     }
 
     #[test]

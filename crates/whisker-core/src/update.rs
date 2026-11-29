@@ -18,6 +18,8 @@ use std::time::Duration;
 
 /// Where the newest release is described.
 const LATEST: &str = "https://api.github.com/repos/anti-ghostsec/whisker/releases/latest";
+/// Every release, by tag under `/tags/`.
+const RELEASES: &str = "https://api.github.com/repos/anti-ghostsec/whisker/releases";
 /// Every file of a release is under here: nothing is fetched from anywhere else.
 const DOWNLOADS: &str = "https://github.com/anti-ghostsec/whisker/releases/download/";
 /// The public half of the key releases are signed with (Ed25519).
@@ -38,6 +40,9 @@ pub struct Update {
     file: Option<(String, String)>,
     /// The file's size, as the release says.
     pub size: Option<u64>,
+    /// What's new in it: its release notes (made from the changes' own
+    /// descriptions when it's released).
+    pub notes: String,
 }
 
 impl Update {
@@ -113,7 +118,33 @@ fn newest(release: &serde_json::Value, current: &str, asset: Option<&str>) -> Op
     let file = asset.and_then(|name| Some((named(name)?, named(&format!("{name}.sig"))?)));
     let size = file.as_ref().and_then(|(f, _)| f.get("size").and_then(|s| s.as_u64()));
     let file = file.and_then(|(f, s)| Some((url(&f)?, url(&s)?)));
-    Some(Update { version, file, size })
+    Some(Update { version, file, size, notes: release_notes(release) })
+}
+
+/// A release's notes, as plain text: at most a few thousand characters.
+fn release_notes(release: &serde_json::Value) -> String {
+    let body = release.get("body").and_then(|b| b.as_str()).unwrap_or_default().trim();
+    match body.char_indices().nth(6000) {
+        Some((i, _)) => format!("{}…", &body[..i]),
+        None => body.to_owned(),
+    }
+}
+
+/// The notes of release `version` (this Whisker's, say): what changed in it.
+pub async fn notes(version: &str, proxy: Option<&str>) -> Result<String> {
+    let v: serde_json::Value = http(proxy)?
+        .get(format!("{RELEASES}/tags/v{version}"))
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .context("couldn't reach GitHub")?
+        .error_for_status()
+        .context("GitHub doesn't have that release")?
+        .json()
+        .await
+        .context("couldn't read GitHub's answer")?;
+    Ok(release_notes(&v))
 }
 
 /// What a release's signature is of: the file's SHA-256, then the version.
@@ -254,6 +285,9 @@ mod tests {
         // Not newer: nothing.
         assert!(newest(&release, "9.0.0", Some("whisker.apk")).is_none());
         assert!(newest(&serde_json::json!({"tag_name": "nightly"}), "0.41.4", None).is_none());
+        // Its notes come along, trimmed.
+        let u = newest(&serde_json::json!({"tag_name": "v9.0.0", "body": "- One thing\n- Another\n\n"}), "0.41.4", None).unwrap();
+        assert_eq!(u.notes, "- One thing\n- Another");
     }
 
     /// A signature made the way releases are signed (`openssl pkeyutl -sign

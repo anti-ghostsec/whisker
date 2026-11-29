@@ -2562,6 +2562,7 @@ export component AppWindow inherits Window {
     callback set-twin-keys(bool);
     callback set-auto-update(bool);
     callback check-update();
+    callback whats-new();
     callback install-update();
     callback set-dev-mode(bool);
     callback set-notify-level(int);
@@ -4095,6 +4096,7 @@ export component AppWindow inherits Window {
             set-twin-keys(b) => { root.set-twin-keys(b); }
             set-auto-update(b) => { root.set-auto-update(b); }
             check-update => { root.check-update(); }
+            whats-new => { root.whats-new(); }
             install-update => { root.install-update(); }
             set-dev-mode(b) => { root.set-dev-mode(b); }
             set-notify-level(i) => { root.set-notify-level(i); }

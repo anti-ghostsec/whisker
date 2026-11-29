@@ -373,12 +373,27 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          # The whole history and its tags, for the release notes.
+          fetch-depth: 0
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           pattern: whisker-*
           merge-multiple: true
+
+      # What's new: each change since the last release, in its own words
+      # (every commit message says what changed for someone using Whisker).
+      # Shown on the releases page, and in Whisker under Settings → Updates.
+      - name: Write the release notes
+        run: |
+          set -eu
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          git log --no-merges --reverse --format='%s' "${prev:+$prev..}$GITHUB_REF_NAME" \
+            | grep -vE '^Version [0-9]' | sed 's/^/- /' > "$RUNNER_TEMP/notes.md" || true
+          [ -s "$RUNNER_TEMP/notes.md" ] || echo "- Small fixes." > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
 
       # Only an APK signed with Whisker's release key is published.
       - name: Check the APK's signature
@@ -424,3 +439,4 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
+          body_path: ${{ runner.temp }}/notes.md

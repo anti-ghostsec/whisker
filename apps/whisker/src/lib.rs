@@ -7225,6 +7225,27 @@ impl Ctl {
         self.look_for_update(true).await;
     }
 
+    /// "What's new" on the Settings page: this version's release notes,
+    /// from GitHub (through an account's proxy, as updates are).
+    async fn whats_new(&self) {
+        let version = whisker_core::update::current();
+        self.show_update(format!("Asking GitHub what's new in {version}…"), None, true);
+        let proxy = self.mgr.any_proxy().await;
+        match whisker_core::update::notes(version, proxy.as_deref()).await {
+            Ok(notes) => {
+                let notes = if notes.is_empty() { "This version came without notes.".to_owned() } else { notes };
+                let title = format!("WHAT'S NEW IN {version} (THIS VERSION)");
+                self.ui(move |u| {
+                    let p = u.global::<Prefs>();
+                    p.set_update_notes(s(notes));
+                    p.set_update_notes_title(s(title));
+                });
+                self.show_update("", None, false);
+            }
+            Err(e) => self.show_update(format!("Couldn't get the notes: {e:#}"), None, false),
+        }
+    }
+
     /// Asks whether there's a newer Whisker. `asked`: someone pressed the
     /// button, so every outcome is said; else only a newer one is, and it's
     /// installed when updating by itself is on (phones only say so:
@@ -7244,6 +7265,13 @@ impl Ctl {
         match found {
             Ok(Some(update)) => {
                 let (version, can) = (update.version.clone(), update.installable());
+                let notes = update.notes.clone();
+                let title = format!("WHAT'S NEW IN {version}");
+                self.ui(move |u| {
+                    let p = u.global::<Prefs>();
+                    p.set_update_notes(s(notes));
+                    p.set_update_notes_title(s(title));
+                });
                 self.st.lock().unwrap().update = Some(update);
                 if !can {
                     return self.show_update(format!("Whisker {version} is out, but it can't be installed from here: get it from Whisker's releases page."), Some(String::new()), false);
@@ -9219,6 +9247,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_set_auto_update(move |b| c.set_auto_update(b));
     }
     on!(on_check_update, check_update);
+    on!(on_whats_new, whats_new);
     on!(on_install_update, install_update);
     {
         let c = ctl.clone();

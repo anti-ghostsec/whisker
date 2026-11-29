@@ -92,6 +92,9 @@ type RoomKey = (AccountId, OwnedRoomId);
 struct RoomFiles {
     key: RoomKey,
     items: Vec<HistoryItem>,
+    /// Small square previews of its pictures and videos, for the grid
+    /// (`None`: there's none to be had).
+    thumbs: HashMap<OwnedEventId, Option<ui::Pixels>>,
     /// Where to look further back (`None` once the start is reached).
     token: Option<String>,
     /// Whether the server has been asked yet (before that, `token` is no answer).
@@ -3747,7 +3750,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, token: None, asked: false });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false });
             }
             let f = st.files.as_ref().expect("just set");
             (f.token.clone(), f.asked)
@@ -3814,7 +3817,7 @@ impl Ctl {
             let Some(f) = st.files.as_ref() else { return };
             let mut items: Vec<&HistoryItem> = f.items.iter().collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
-            let rows: Vec<(String, String, String, &'static str, bool)> = items
+            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>)> = items
                 .iter()
                 .filter_map(|m| {
                     let media = m.media.as_ref()?;
@@ -3828,20 +3831,112 @@ impl Ctl {
                     if let Some(n) = media.size {
                         detail.push(ui::human_size(n));
                     }
-                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image))
+                    let thumb = f.thumbs.get(&m.event_id).cloned().flatten();
+                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb))
                 })
                 .collect();
             (rows, !f.asked || f.token.is_some())
         };
         self.ui(move |u| {
             let items: Vec<FileItem> = rows
-                .iter()
-                .map(|(id, name, detail, kind, image)| FileItem { id: s(id), name: s(name), detail: s(detail), kind: s(*kind), image: *image })
+                .into_iter()
+                .map(|(id, name, detail, kind, image, thumb)| FileItem {
+                    id: s(id),
+                    name: s(name),
+                    detail: s(detail),
+                    kind: s(kind),
+                    image,
+                    thumb: thumb.map(Image::from_rgba8).unwrap_or_default(),
+                })
                 .collect();
             u.set_files(ModelRc::new(VecModel::from(items)));
             u.set_files_more(more);
             u.set_files_loading(loading);
             u.set_files_shown(true);
+        });
+        self.fetch_file_thumbs();
+    }
+
+    /// Fetches small previews of the listed pictures and videos (newest
+    /// first), each put in its tile as it comes. A picture already shown in
+    /// the chat is used as it is.
+    fn fetch_file_thumbs(&self) {
+        let (key, wanted) = {
+            let mut st = self.st.lock().unwrap();
+            let st = &mut *st;
+            let Some(f) = st.files.as_mut() else { return };
+            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| !f.thumbs.contains_key(&m.event_id)).collect();
+            items.sort_by_key(|m| std::cmp::Reverse(m.ts));
+            let mut wanted = Vec::new();
+            let mut have = Vec::new();
+            for m in items {
+                let Some(media) = m.media.as_ref() else { continue };
+                if let Some(Some(px)) = st.pictures.get(&m.event_id) {
+                    have.push((m.event_id.clone(), px.clone()));
+                    continue;
+                }
+                let plain = matches!(media.source, MediaSource::Plain(_));
+                let source = match media.kind {
+                    MediaKind::Image | MediaKind::Video if media.thumbnail.is_some() => media.thumbnail.clone().map(|t| (t, None)),
+                    MediaKind::Image if plain => Some((media.source.clone(), Some(320))),
+                    MediaKind::Image if media.size.is_some_and(|n| n <= MAX_FULL_PICTURE_BYTES) => Some((media.source.clone(), None)),
+                    _ => None,
+                };
+                match source {
+                    Some(src) => wanted.push((m.event_id.clone(), src)),
+                    None => {
+                        f.thumbs.insert(m.event_id.clone(), None);
+                    }
+                }
+            }
+            for (id, px) in have {
+                f.thumbs.insert(id, Some(px));
+            }
+            // Being fetched: not asked for twice.
+            for (id, _) in &wanted {
+                f.thumbs.insert(id.clone(), None);
+            }
+            (f.key.clone(), wanted)
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        let c = self.clone();
+        self.spawn(async move {
+            let Some(client) = c.mgr.client(key.0).await else { return };
+            for (id, (src, thumb)) in wanted {
+                let (c, client, key) = (c.clone(), client.clone(), key.clone());
+                tokio::spawn(async move {
+                    let _slot = PREVIEW_SLOTS.acquire().await;
+                    // The list was closed or is another room's now.
+                    if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key) {
+                        return;
+                    }
+                    let px = match timeline::download_in(&client, &key.1, &src, thumb).await {
+                        Ok(b) => tokio::task::spawn_blocking(move || decode(&b, 240, 240, true)).await.ok().flatten(),
+                        Err(e) => {
+                            tracing::debug!("couldn't fetch a file preview: {e:#}");
+                            None
+                        }
+                    };
+                    let Some(px) = px else { return };
+                    {
+                        let mut st = c.st.lock().unwrap();
+                        let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                        f.thumbs.insert(id.clone(), Some(px.clone()));
+                    }
+                    let id = id.to_string();
+                    c.ui(move |u| {
+                        let files = u.get_files();
+                        if let Some(i) = (0..files.row_count()).find(|&i| files.row_data(i).is_some_and(|f| f.id == id))
+                            && let Some(mut row) = files.row_data(i)
+                        {
+                            row.thumb = Image::from_rgba8(px);
+                            files.set_row_data(i, row);
+                        }
+                    });
+                });
+            }
         });
     }
 
@@ -9567,6 +9662,44 @@ mod tests {
         w.set_last_read_id("$e21".into());
         settle();
         assert!(w.get_last_read_seen(), "in view from the start, but not marked seen");
+    }
+
+    /// The room's files as a grid: tiles side by side, a few to a row,
+    /// none on top of another; and back to a list.
+    #[test]
+    fn room_files_show_as_a_grid() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(1200.0, 800.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        w.set_room_info_open(true);
+        w.set_files_shown(true);
+        let files: Vec<FileItem> = (0..7)
+            .map(|i| FileItem { id: format!("$f{i}").into(), name: format!("file-{i}.pdf").into(), kind: "FILE".into(), ..Default::default() })
+            .collect();
+        w.set_files(ModelRc::new(VecModel::from(files)));
+        slint::platform::update_timers_and_animations();
+        let tiles: Vec<(f32, f32, f32)> = (0..7)
+            .filter_map(|i| {
+                let t = ElementHandle::find_by_accessible_label(&w, &format!("file-{i}.pdf")).find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))?;
+                Some((t.absolute_position().x, t.absolute_position().y, t.size().width))
+            })
+            .collect();
+        assert_eq!(tiles.len(), 7, "{tiles:?}");
+        let per_row = tiles.iter().filter(|t| t.1 == tiles[0].1).count();
+        assert!((3..7).contains(&per_row), "{per_row} to a row: {tiles:?}");
+        for (i, a) in tiles.iter().enumerate() {
+            for b in &tiles[i + 1..] {
+                assert!((a.0 - b.0).abs() >= a.2 || (a.1 - b.1).abs() >= a.2, "tiles overlap: {a:?} {b:?}");
+            }
+        }
+        w.set_files_grid(false);
+        slint::platform::update_timers_and_animations();
+        assert!(ElementHandle::find_by_accessible_label(&w, "file-0.pdf").all(|e| e.accessible_role() != Some(i_slint_backend_testing::AccessibleRole::Button)));
     }
 
     #[test]

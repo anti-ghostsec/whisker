@@ -9793,7 +9793,7 @@ mod tests {
             }
         }
         assert_eq!(ElementHandle::find_by_accessible_label(&w, "file-9").count(), 0, "a file on the Media tab");
-        // Each tile has its menu, inside the tile's corner.
+        // Each tile has its menu button, inside the tile's corner.
         let menus: Vec<_> = ElementHandle::find_by_accessible_label(&w, "More for this file").collect();
         assert_eq!(menus.len(), 7, "a menu on each tile");
         let (m, t) = (&menus[0], tiles[0]);

@@ -306,45 +306,57 @@ export struct FileItem {
     thumb: image,
 }
 
-// A file in the room's files: "⋯" opens what can be done with it.
-component FileMenu inherits Rectangle {
-    in property <string> id;
-    // Over a picture (white on dark) rather than in a list.
+// A file in the room's files. A tap opens it (a video or sound plays big,
+// a picture opens in the viewer, anything else is saved); right-click, a
+// long press or its "⋯" brings up what else can be done with it.
+component FileEntry inherits Rectangle {
+    in property <FileItem> file;
+    // A tile over its picture (the "⋯" white on dark) rather than a row.
     in property <bool> on-picture;
     callback act(string, string);
-    width: 28px;
-    height: 28px;
-    border-radius: 14px;
-    background: root.on-picture ? (dots.has-hover ? #000000d0 : #00000090) : (dots.has-hover ? Theme.hover : transparent);
+    out property <bool> has-hover: ta.has-hover;
+    // Held long enough for the menu: the tap that ends it opens nothing.
+    property <bool> held;
     accessible-role: button;
-    accessible-label: "More for this file";
-    Text { text: "⋯"; font-size: 16px; font-weight: 800; color: root.on-picture ? white : Theme.text; }
-    dots := TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
-    menu := PopupWindow {
-        x: root.width - 170px;
-        y: root.height + 2px;
-        width: 170px;
-        close-policy: close-on-click-outside;
-        Rectangle {
-            background: Theme.raised;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 12px;
-            drop-shadow-color: #00000060;
-            VerticalLayout {
-                padding: 4px;
-                for a in [{ label: "Save", action: "save" }, { label: "Forward", action: "forward" }, { label: "Show in chat", action: "show-in-chat" }]: Rectangle {
-                    height: 36px;
-                    border-radius: 6px;
-                    background: item.has-hover ? Theme.hover : transparent;
-                    accessible-role: button;
-                    accessible-label: a.label;
-                    Text { x: 10px; text: a.label; color: Theme.text; font-size: 13px; }
-                    item := TouchArea { mouse-cursor: pointer; clicked => { menu.close(); root.act(a.action, root.id); } }
-                }
-            }
+    accessible-label: root.file.name;
+    Timer {
+        interval: 450ms;
+        running: Prefs.touch && ta.pressed && !root.held;
+        triggered => {
+            if abs(ta.mouse-x - ta.pressed-x) < 8px && abs(ta.mouse-y - ta.pressed-y) < 8px { root.held = true; }
         }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.held = false; } }
+        clicked => { if !root.held { root.act("open-file", root.file.id); } }
+    }
+    cm := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: root.file.kind == "VIDEO" || root.file.kind == "AUDIO" ? "Play" : root.file.image ? "View" : "Open";
+                activated => { root.act(root.file.kind == "FILE" ? "save" : "open-file", root.file.id); }
+            }
+            MenuItem { title: "Save"; activated => { root.act("save", root.file.id); } }
+            MenuItem { title: "Forward…"; activated => { root.act("forward", root.file.id); } }
+            MenuSeparator {}
+            MenuItem { title: "Go to in chat"; activated => { root.act("show-in-chat", root.file.id); } }
+        }
+    }
+    @children
+    if root.on-picture && ta.has-hover: Rectangle { background: #ffffff18; }
+    // The same menu from a button, for those who don't think to hold it.
+    Rectangle {
+        x: parent.width - self.width - (root.on-picture ? 4px : 6px);
+        y: root.on-picture ? 4px : (parent.height - self.height) / 2;
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: root.on-picture ? (dots.has-hover ? #000000d0 : #00000090) : (dots.has-hover ? Theme.hover : transparent);
+        accessible-role: button;
+        accessible-label: "More for this file";
+        Text { text: "⋯"; font-size: 16px; font-weight: 800; color: root.on-picture ? white : Theme.text; }
+        dots := TouchArea { mouse-cursor: pointer; clicked => { cm.show({ x: self.absolute-position.x - root.absolute-position.x, y: self.absolute-position.y - root.absolute-position.y + self.height }); } }
     }
 }
 
@@ -4069,16 +4081,17 @@ export component AppWindow inherits Window {
                                                 property <int> cols: max(3, floor((self.width + 4px) / 100px));
                                                 property <length> tile: (self.width - (self.cols - 1) * 4px) / self.cols;
                                                 height: ceil(sec.items.length / self.cols) * (self.tile + 4px);
-                                                for f[i] in sec.items: Rectangle {
+                                                for f[i] in sec.items: FileEntry {
                                                     x: mod(i, parent.cols) * (parent.tile + 4px);
                                                     y: floor(i / parent.cols) * (parent.tile + 4px);
                                                     width: parent.tile;
                                                     height: parent.tile;
+                                                    file: f;
+                                                    on-picture: true;
+                                                    act(a, id) => { root.activity(); root.message-action(a, id); }
                                                     border-radius: 4px;
                                                     clip: true;
                                                     background: Theme.raised;
-                                                    accessible-role: button;
-                                                    accessible-label: f.name;
                                                     if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
                                                     if f.thumb.width == 0: Text { text: f.kind; font-size: 10px; font-weight: 800; color: Theme.muted; }
                                                     // Videos say so over their picture.
@@ -4091,19 +4104,6 @@ export component AppWindow inherits Window {
                                                         background: #000000a0;
                                                         Text { text: "▶"; font-size: 9px; color: white; }
                                                     }
-                                                    if tile-ta.has-hover: Rectangle { background: #ffffff18; }
-                                                    // Pictures open in the viewer, videos play big.
-                                                    tile-ta := TouchArea {
-                                                        mouse-cursor: pointer;
-                                                        clicked => { root.activity(); root.message-action("open-file", f.id); }
-                                                    }
-                                                    FileMenu {
-                                                        x: parent.width - self.width - 4px;
-                                                        y: 4px;
-                                                        id: f.id;
-                                                        on-picture: true;
-                                                        act(a, id) => { root.activity(); root.message-action(a, id); }
-                                                    }
                                                 }
                                             }
                                         }
@@ -4114,19 +4114,15 @@ export component AppWindow inherits Window {
                                         for sec in root.file-sections: VerticalLayout {
                                             spacing: 2px;
                                             Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
-                                            for f in sec.items: Rectangle {
+                                            for f in sec.items: FileEntry {
                                                 height: 48px;
+                                                file: f;
+                                                act(a, id) => { root.activity(); root.message-action(a, id); }
                                                 border-radius: 8px;
-                                                background: file-ta.has-hover ? Theme.hover : transparent;
-                                                // Sound and video play big, pictures open in the
-                                                // viewer, anything else is saved.
-                                                file-ta := TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.activity(); root.message-action("open-file", f.id); }
-                                                }
+                                                background: self.has-hover ? Theme.hover : transparent;
                                                 HorizontalLayout {
                                                     padding-left: 6px;
-                                                    padding-right: 6px;
+                                                    padding-right: 40px;
                                                     spacing: 10px;
                                                     VerticalLayout {
                                                         alignment: center;
@@ -4145,13 +4141,6 @@ export component AppWindow inherits Window {
                                                         horizontal-stretch: 1;
                                                         Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; }
                                                         Text { text: f.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
-                                                    }
-                                                    VerticalLayout {
-                                                        alignment: center;
-                                                        FileMenu {
-                                                            id: f.id;
-                                                            act(a, id) => { root.activity(); root.message-action(a, id); }
-                                                        }
                                                     }
                                                 }
                                             }

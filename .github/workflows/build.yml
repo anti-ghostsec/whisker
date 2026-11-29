@@ -51,6 +51,10 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked
 
       - name: Test
+        # Window tests look inside the window (i-slint-backend-testing),
+        # which needs the UI built with its debug info.
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
         run: cargo test --workspace --locked
 
   linux:

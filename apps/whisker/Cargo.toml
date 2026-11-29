@@ -38,6 +38,10 @@ tracing-subscriber.workspace = true
 slint = "1.19.0"
 
 
+[dev-dependencies]
+# Opening the real window in tests, without a screen.
+i-slint-backend-testing = "=1.19.0"
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.17.2"
 # Drag selection across messages (select.rs) reads the window's mouse and

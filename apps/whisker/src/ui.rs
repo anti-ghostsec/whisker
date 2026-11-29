@@ -188,19 +188,36 @@ impl Models {
 
 /// Replaces a list's rows, touching only rows that changed when the shape
 /// is the same (so the list doesn't reset its scroll position).
-pub fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, mut rows: Vec<T>, same_key: impl Fn(&T, &T) -> bool) {
+pub fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>, same_key: impl Fn(&T, &T) -> bool) {
     let had = model.row_count();
-    // Where the rows already shown sit in the new list: at its end (older
-    // ones were added in front), at its start (newer ones after), or not in
-    // one piece. Rows that stay are kept, so only new ones get built.
-    let kept_at = |start: usize| (0..had).all(|i| model.row_data(i).is_some_and(|o| same_key(&o, &rows[start + i])));
-    let start = match rows.len().checked_sub(had) {
-        Some(extra) if had > 0 && kept_at(extra) => extra,
-        Some(_) if had > 0 && kept_at(0) => 0,
-        _ => return model.set_vec(rows),
+    // Where the rows shown and the new ones overlap: the shown ones from
+    // `drop_front` on are the new ones from `new_front` on, for `n` rows.
+    // Rows can come or go at either end (older ones in front, newer after,
+    // or the drawn window moving); rows that stay are kept, so only new
+    // ones get built and the rest of the view stays put. Anything else is
+    // drawn afresh.
+    let overlap = || -> Option<(usize, usize, usize)> {
+        let (first_shown, first_new) = (model.row_data(0)?, rows.first()?);
+        let (drop_front, new_front) = match (0..had).find(|&i| model.row_data(i).is_some_and(|o| same_key(&o, first_new))) {
+            Some(i) => (i, 0),
+            None => (0, rows.iter().position(|r| same_key(&first_shown, r))?),
+        };
+        let n = (had - drop_front).min(rows.len() - new_front);
+        (0..n)
+            .all(|k| model.row_data(drop_front + k).is_some_and(|o| same_key(&o, &rows[new_front + k])))
+            .then_some((drop_front, new_front, n))
     };
-    let after = rows.split_off(start + had);
-    let kept = rows.split_off(start);
+    let Some((drop_front, new_front, n)) = overlap() else { return model.set_vec(rows) };
+    // Shown rows past the overlap go (from the end first), then those before it.
+    for i in (drop_front + n..had).rev() {
+        model.remove(i);
+    }
+    for _ in 0..drop_front {
+        model.remove(0);
+    }
+    let mut rows = rows;
+    let after = rows.split_off(new_front + n);
+    let kept = rows.split_off(new_front);
     for (i, r) in kept.into_iter().enumerate() {
         if model.row_data(i).as_ref() != Some(&r) {
             model.set_row_data(i, r);
@@ -684,6 +701,16 @@ mod tests {
         // Newer after.
         sync_rows(&model, vec![(1, 0), (2, 0), (3, 9), (4, 0), (5, 0)], same);
         assert_eq!(all(&model), [(1, 0), (2, 0), (3, 9), (4, 0), (5, 0)]);
+        // Newest going (the window moving up), then oldest going and newer
+        // coming (moving down), each keeping the rows that stay.
+        let kept = |m: &VecModel<(i32, i32)>| m.row_data(1);
+        sync_rows(&model, vec![(1, 0), (2, 0), (3, 9)], same);
+        assert_eq!(all(&model), [(1, 0), (2, 0), (3, 9)]);
+        sync_rows(&model, vec![(2, 0), (3, 9), (4, 1), (5, 1)], same);
+        assert_eq!(all(&model), [(2, 0), (3, 9), (4, 1), (5, 1)]);
+        assert_eq!(kept(&model), Some((3, 9)));
+        sync_rows(&model, vec![(0, 0), (1, 0), (2, 0), (3, 9)], same);
+        assert_eq!(all(&model), [(0, 0), (1, 0), (2, 0), (3, 9)]);
         // Something else entirely, then nothing.
         sync_rows(&model, vec![(7, 0), (1, 0)], same);
         assert_eq!(all(&model), [(7, 0), (1, 0)]);

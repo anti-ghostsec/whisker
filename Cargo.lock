@@ -10813,6 +10813,7 @@ dependencies = [
  "cpal",
  "directories",
  "fontdb 0.24.0",
+ "i-slint-backend-testing",
  "i-slint-core",
  "image",
  "jni 0.21.1",

@@ -68,6 +68,13 @@ const JUMP_LOOKS: usize = 10;
 /// rest a few at a time, so a long room doesn't hold up the window.
 const ROWS_FIRST: usize = 20;
 const ROWS_STEP: usize = 15;
+/// Most rows of a room drawn at once. Every drawn row costs time on each
+/// scroll step, pointer move and frame (Slint goes through them all), so a
+/// room scrolled days back with thousands drawn crawled; the rest stay
+/// loaded and are drawn as they're scrolled to (see [`Win`]).
+const WINDOW: usize = 200;
+/// Rows brought in at a time when scrolling past either end of the window.
+const WINDOW_STEP: usize = 60;
 const AVATAR_PX: u32 = 96;
 /// The `site` of a message's card when it's its Typst, typeset.
 const TYPST_CARD: &str = "Typst";
@@ -120,6 +127,13 @@ struct State {
     files: Option<RoomFiles>,
     /// While a room is opening: how many of its newest rows are drawn so far.
     row_limit: Option<usize>,
+    /// Which of each room's loaded rows are drawn (see [`Win`]).
+    window: HashMap<RoomKey, Win>,
+    /// The window is being moved (one move at a time).
+    window_moving: bool,
+    /// The next drawing keeps what's read in place counted from the top
+    /// (rows going or coming at the bottom), not from the end.
+    anchor_top: bool,
     /// Messages replied to that aren't loaded, fetched on their own: sender
     /// and text (`None`: being fetched, or it couldn't be).
     reply_cache: HashMap<OwnedEventId, Option<(String, String)>>,
@@ -612,6 +626,39 @@ fn media_address(src: &MediaSource) -> &str {
 enum PreviewFrom {
     Explore,
     Room(Option<OwnedRoomId>),
+}
+
+/// The rows of a room that are drawn: `shown` of them (0: [`WINDOW`]),
+/// ending with `end` (`None`: the newest, following new messages).
+#[derive(Debug, Clone, Default)]
+struct Win {
+    end: Option<OwnedEventId>,
+    shown: usize,
+    /// Worked out when drawn: loaded rows above and below the drawn ones,
+    /// and the drawn ones' ids.
+    above: usize,
+    below: usize,
+    drawn: Vec<OwnedEventId>,
+}
+
+impl Win {
+    fn shown(&self) -> usize {
+        if self.shown == 0 { WINDOW } else { self.shown }
+    }
+
+    /// `rows` cut to the window (noting what's left out).
+    fn cut<T>(&mut self, rows: &mut Vec<T>, id: impl Fn(&T) -> &OwnedEventId) {
+        let all = rows.len();
+        let end = self.end.as_ref().and_then(|e| rows.iter().position(|r| id(r) == e)).map_or(all, |i| i + 1);
+        if end == all {
+            self.end = None;
+        }
+        let start = end.saturating_sub(self.shown());
+        rows.truncate(end);
+        rows.drain(..start);
+        (self.above, self.below) = (start, all - end);
+        self.drawn = rows.iter().map(|r| id(r).clone()).collect();
+    }
 }
 
 /// What a matrix.to link in a message points at.
@@ -1893,6 +1940,13 @@ impl Ctl {
             msgs.retain(|m| !m.notice);
         }
         let by_id: HashMap<&OwnedEventId, &HistoryItem> = msgs.iter().map(|m| (&m.event_id, m)).collect();
+        // Everything loaded, for replies to messages not shown here (one
+        // look-up each, not a pass over the whole history per reply).
+        let all: HashMap<&OwnedEventId, &HistoryItem> = st
+            .messages
+            .get(key)
+            .map(|l| l.iter().filter(|o| show_hidden || !o.is_hidden_event()).map(|o| (&o.event_id, o)).collect())
+            .unwrap_or_default();
         let names: HashMap<&OwnedUserId, &str> = msgs.iter().map(|m| (&m.sender, m.sender_label())).collect();
         // Reactions per message: each emoji once, in the order first used.
         let mut reactions: HashMap<&OwnedEventId, Vec<(String, usize, bool, String)>> = HashMap::new();
@@ -1938,9 +1992,7 @@ impl Ctl {
                     || prev.is_none_or(|p| p.notice || p.sender != m.sender || i64::from(m.ts.get()) - i64::from(p.ts.get()) > 5 * 60 * 1000);
                 // Loaded but not shown here (in a thread, say) still says what
                 // it was; a hidden event only when those are shown.
-                let found = |r: &OwnedEventId| {
-                    by_id.get(r).copied().or_else(|| st.messages.get(key)?.iter().find(|o| &o.event_id == r && (show_hidden || !o.is_hidden_event())))
-                };
+                let found = |r: &OwnedEventId| by_id.get(r).copied().or_else(|| all.get(r).copied());
                 let reply = m.reply_to.as_ref().map(|r| match found(r) {
                     Some(o) => (o.sender_label().to_owned(), o.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_owned()),
                     None => match st.reply_cache.get(r) {
@@ -2022,6 +2074,13 @@ impl Ctl {
             return 0;
         };
         let mut rows = self.rows(&key).await;
+        // Only the window's rows (see `Win`).
+        let (above, below) = {
+            let mut st = self.st.lock().unwrap();
+            let w = st.window.entry(key.clone()).or_default();
+            w.cut(&mut rows, |r| &r.item.event_id);
+            (w.above, w.below)
+        };
         let total = rows.len();
         self.fetch_reply_targets(&key, &rows);
         if let Some(n) = self.st.lock().unwrap().row_limit
@@ -2041,16 +2100,124 @@ impl Ctl {
         let items: Vec<HistoryItem> = rows.iter().map(|r| r.item.clone()).collect();
         self.fetch_pictures(&key, &items);
         let (px, older) = (self.avatars.clone(), self.st.lock().unwrap().older.get(&key).cloned().flatten().is_some());
+        let anchor_top = std::mem::take(&mut self.st.lock().unwrap().anchor_top);
         // Worked out here, not on the UI thread (it reads every message).
         let sigs: Vec<u64> = rows.iter().map(|r| ui::row_sig(r, &px)).collect();
         self.ui(move |u| {
+            if anchor_top {
+                u.set_anchor_top(true);
+            }
             ui::with(|m| {
                 let items = m.message_rows(&rows, &sigs, &px);
                 ui::sync_rows(&m.messages, items, |a, b| a.id == b.id);
             });
-            u.set_has_older(older);
+            u.set_has_older(older && above == 0);
+            u.set_has_above(above > 0);
+            u.set_has_newer(below > 0);
         });
         total
+    }
+
+    /// Scrolled near the top of what's drawn, with loaded rows above it:
+    /// the next ones are drawn there, then (once they're in place) as many
+    /// of the newest drawn stop being drawn.
+    async fn window_up(&self) {
+        let Some(key) = self.current() else { return };
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.window_moving {
+                return;
+            }
+            let Some(w) = st.window.get_mut(&key) else { return };
+            if w.above == 0 {
+                return;
+            }
+            w.shown = w.shown() + w.above.min(WINDOW_STEP);
+            st.window_moving = true;
+        }
+        self.show_messages().await;
+        self.trim_newest(&key).await;
+        self.st.lock().unwrap().window_moving = false;
+    }
+
+    /// More than [`WINDOW`] drawn after going up: the newest drawn rows stop
+    /// being drawn, a moment later so the rows that came in above are in
+    /// place first (the view doesn't move).
+    async fn trim_newest(&self, key: &RoomKey) {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        {
+            let mut st = self.st.lock().unwrap();
+            let Some(w) = st.window.get_mut(key) else { return };
+            if w.drawn.len() <= WINDOW {
+                return;
+            }
+            w.end = Some(w.drawn[WINDOW - 1].clone());
+            w.shown = WINDOW;
+            st.anchor_top = true;
+        }
+        if self.current().as_ref() == Some(key) {
+            self.show_messages().await;
+        }
+    }
+
+    /// Scrolled near the bottom of what's drawn, with newer rows loaded but
+    /// not drawn: the next ones are drawn, then as many of the oldest drawn
+    /// stop being drawn.
+    async fn window_down(&self) {
+        let Some(key) = self.current() else { return };
+        let rows = self.rows(&key).await;
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.window_moving {
+                return;
+            }
+            let Some(w) = st.window.get_mut(&key) else { return };
+            let Some(end) = w.end.as_ref().and_then(|e| rows.iter().position(|r| &r.item.event_id == e)) else { return };
+            let k = (rows.len() - 1 - end).min(WINDOW_STEP);
+            if k == 0 {
+                return;
+            }
+            let last = end + k;
+            w.end = (last + 1 < rows.len()).then(|| rows[last].item.event_id.clone());
+            w.shown = w.shown() + k;
+            st.anchor_top = true;
+            st.window_moving = true;
+        }
+        self.show_messages().await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if let Some(w) = self.st.lock().unwrap().window.get_mut(&key) {
+            w.shown = WINDOW;
+        }
+        if self.current().as_ref() == Some(&key) {
+            self.show_messages().await;
+        }
+        self.st.lock().unwrap().window_moving = false;
+    }
+
+    /// Back to the newest messages (the ↓ button, or sending something).
+    async fn jump_latest(&self) {
+        let Some(key) = self.current() else { return };
+        let was_back = self.st.lock().unwrap().window.remove(&key).is_some_and(|w| w.end.is_some());
+        if was_back {
+            self.show_messages().await;
+        }
+        self.ui(|u| u.set_stick_bottom(true));
+    }
+
+    /// Draws the rows around `target` (loaded, but maybe not drawn), so it
+    /// can be scrolled to.
+    async fn window_around(&self, key: &RoomKey, target: &OwnedEventId) {
+        let rows = self.rows(key).await;
+        let Some(at) = rows.iter().position(|r| &r.item.event_id == target) else { return };
+        let mut st = self.st.lock().unwrap();
+        let w = st.window.entry(key.clone()).or_default();
+        if w.drawn.contains(target) {
+            return;
+        }
+        let last = (at + WINDOW / 2).min(rows.len() - 1);
+        w.end = (last + 1 < rows.len()).then(|| rows[last].item.event_id.clone());
+        w.shown = WINDOW;
+        st.anchor_top = true;
     }
 
     /// Fetches the messages that `rows` reply to and that aren't loaded, so
@@ -2134,7 +2301,7 @@ impl Ctl {
                 if !more || self.current().as_ref() != Some(key) {
                     break;
                 }
-                self.load_older().await;
+                self.fetch_older().await;
                 if loaded(self) {
                     break;
                 }
@@ -2144,6 +2311,7 @@ impl Ctl {
             // All of it drawn (a room that's still opening draws a few at a
             // time), then scrolled to if it's a row here.
             self.st.lock().unwrap().row_limit = None;
+            self.window_around(key, &target).await;
             self.show_messages().await;
             let shown = self.rows(key).await.iter().any(|r| r.item.event_id == target);
             if shown {
@@ -2185,6 +2353,11 @@ impl Ctl {
 
     /// Appends the newest message of the open room without redrawing the rest.
     async fn append_last(&self, key: &RoomKey) {
+        // Scrolled back with newer rows not drawn: the new one isn't either.
+        if self.st.lock().unwrap().window.get(key).is_some_and(|w| w.end.is_some()) {
+            self.ui(|u| u.set_has_newer(true));
+            return;
+        }
         let rows = self.rows(key).await;
         let Some(last) = rows.last().cloned() else { return };
         self.fetch_avatars(key.0, last.item.sender_avatar.clone());
@@ -2378,8 +2551,9 @@ impl Ctl {
     fn merge_reactions(&self, key: &RoomKey, new: Vec<timeline::Reaction>) {
         let mut st = self.st.lock().unwrap();
         let list = st.reactions.entry(key.clone()).or_default();
+        let mut have: HashSet<OwnedEventId> = list.iter().map(|x| x.event_id.clone()).collect();
         for r in new {
-            if !list.iter().any(|x| x.event_id == r.event_id) {
+            if have.insert(r.event_id.clone()) {
                 list.push(r);
             }
         }
@@ -2539,6 +2713,7 @@ impl Ctl {
             st.editing = None;
             st.thread = None;
             st.row_limit = Some(ROWS_FIRST);
+            st.window.remove(&key);
         }
         self.ui(move |u| {
             u.set_thread_open(false);
@@ -3601,7 +3776,19 @@ impl Ctl {
         }
     }
 
+    /// "Load older messages": loaded ones above what's drawn first, then
+    /// the server's.
     async fn load_older(&self) {
+        let Some(key) = self.current() else { return };
+        if self.st.lock().unwrap().window.get(&key).is_some_and(|w| w.above > 0) {
+            return self.window_up().await;
+        }
+        self.fetch_older().await;
+    }
+
+    /// Fetches older messages of the open room from its server (pages that
+    /// bring nothing new are stepped over), and draws them.
+    async fn fetch_older(&self) {
         let Some((key, room)) = self.current_room().await else { return };
         let Some(Some(mut token)) = self.st.lock().unwrap().older.get(&key).cloned() else { return };
         if self.st.lock().unwrap().older_failed.get(&key).is_some_and(|t| t.elapsed() < OLDER_RETRY) {
@@ -3614,6 +3801,10 @@ impl Ctl {
             match timeline::history(&room, Some(token.clone()), PAGE).await {
                 Ok(page) => {
                     let added = self.merge(&key, page.items);
+                    // What came is drawn, above what's there.
+                    if let Some(w) = self.st.lock().unwrap().window.get_mut(&key) {
+                        w.shown = w.shown() + added;
+                    }
                     self.merge_reactions(&key, page.reactions);
                     self.merge_votes(&key, page.votes);
                     self.forget_deleted(&key, &page.gone);
@@ -3639,6 +3830,7 @@ impl Ctl {
         }
         self.show_messages().await;
         self.ui(|u| u.set_loading_history(false));
+        self.trim_newest(&key).await;
     }
 
     async fn send(&self, text: String) {
@@ -3646,6 +3838,10 @@ impl Ctl {
         let Some((key, room)) = self.current_room().await else {
             return;
         };
+        // What's sent shows at the end: back there from further up.
+        if !text.is_empty() || !self.st.lock().unwrap().pending_files.is_empty() {
+            self.jump_latest().await;
+        }
         // Files waiting to go: the text is their caption.
         let files = {
             let mut st = self.st.lock().unwrap();
@@ -8764,6 +8960,9 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_remove_pending_file(move |i| c.remove_pending_file(i));
     }
     on!(on_load_older, load_older);
+    on!(on_window_up, window_up);
+    on!(on_window_down, window_down);
+    on!(on_jump_latest, jump_latest);
     on!(on_remove_agent, remove_agent);
     on!(on_lock, lock);
     {
@@ -9131,6 +9330,108 @@ async fn clear_rights(room: &matrix_sdk::Room) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window of drawn rows: the newest `shown` by default, ending at
+    /// `end` once scrolled back, and back to following the newest when
+    /// `end` is the last.
+    #[test]
+    fn the_window_cuts_rows() {
+        let ids: Vec<OwnedEventId> = (0..500).map(|i| format!("$e{i}").try_into().unwrap()).collect();
+        let mut w = Win::default();
+        let mut rows = ids.clone();
+        w.cut(&mut rows, |r| r);
+        assert_eq!((rows.len(), w.above, w.below), (WINDOW, 300, 0));
+        assert_eq!(rows.last(), ids.last());
+        let mut w = Win { end: Some(ids[249].clone()), shown: WINDOW + 60, ..Default::default() };
+        let mut rows = ids.clone();
+        w.cut(&mut rows, |r| r);
+        // Only 250 are there to draw up to it.
+        assert_eq!((rows.len(), w.above, w.below), (250, 0, 250));
+        assert_eq!(rows.first(), ids.first());
+        assert_eq!(w.drawn.last(), ids.get(249));
+        let mut w = Win { end: Some(ids[499].clone()), ..Default::default() };
+        w.cut(&mut ids.clone(), |r| r);
+        assert!(w.end.is_none(), "at the newest: following new ones again");
+    }
+
+    /// In the real window: rows coming in above what's read, or going at
+    /// the bottom with `anchor-top`, don't move what's on screen, and
+    /// scrolling near either end of the drawn rows asks for more.
+    #[test]
+    fn moving_the_window_keeps_the_view() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        let item = |i: usize| MessageItem { id: format!("$e{i}").into(), name: "Someone".into(), body: format!("message {i} with a few words in it").into(), notice: true, ..Default::default() };
+        let show = |r: std::ops::Range<usize>| ui::with(|m| ui::sync_rows(&m.messages, r.map(item).collect(), |a, b| a.id == b.id));
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        // Which message is at the top of the view, and where.
+        let first_seen = || {
+            ElementHandle::find_by_element_type_name(&w, "Text")
+                .filter_map(|t| {
+                    let n: usize = t.accessible_label()?.strip_prefix("message ")?.split(' ').next()?.parse().ok()?;
+                    let y = t.absolute_position().y;
+                    (y >= 0.0).then_some((y, n))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(y, n)| (n, y.round()))
+                .unwrap()
+        };
+        let (ups, downs) = (std::rc::Rc::new(std::cell::Cell::new(0)), std::rc::Rc::new(std::cell::Cell::new(0)));
+        { let u = ups.clone(); w.on_window_up(move || u.set(u.get() + 1)); }
+        { let d = downs.clone(); w.on_window_down(move || d.set(d.get() + 1)); }
+        w.set_has_above(true);
+        show(1800..2000);
+        settle();
+        assert!(ElementHandle::find_by_element_type_name(&w, "Text").count() > 0, "build with SLINT_EMIT_DEBUG_INFO=1 to run window tests");
+        let scroll = |dy: f32| {
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(600.0, 300.0), delta_x: 0.0, delta_y: dy });
+            settle();
+        };
+        // Up towards the top of the drawn rows: asks for the ones above.
+        for _ in 0..200 {
+            if ups.get() > 0 { break; }
+            scroll(120.0);
+        }
+        assert!(ups.get() > 0, "never asked for the rows above");
+        let before = first_seen();
+        // They come in above: the same message stays where it was.
+        show(1740..2000);
+        settle();
+        assert_eq!(first_seen(), before, "rows coming in above moved the view");
+        // The newest go, counted from the top: still the same.
+        w.set_anchor_top(true);
+        w.set_has_newer(true);
+        show(1740..1940);
+        settle();
+        assert_eq!(first_seen(), before, "rows going at the bottom moved the view");
+        assert!(!w.get_stick_bottom(), "not at the end while newer rows aren't drawn");
+        // Down towards the bottom of the drawn rows: asks for the newer ones.
+        w.set_has_above(false);
+        for _ in 0..400 {
+            if downs.get() > 0 { break; }
+            scroll(-120.0);
+        }
+        assert!(downs.get() > 0, "never asked for the newer rows");
+        let before = first_seen();
+        w.set_anchor_top(true);
+        show(1740..2000);
+        settle();
+        assert_eq!(first_seen(), before, "rows coming in below moved the view");
+        show(1800..2000);
+        settle();
+        assert_eq!(first_seen(), before, "rows going at the top moved the view");
+    }
 
     #[test]
     fn avatars_are_cut_round_with_a_soft_edge() {

@@ -823,7 +823,9 @@ impl Relay {
 
 /// Whether the program at `peer`, connected to our listener at `here`, runs
 /// as this user. On Linux the kernel's socket table (`/proc/net/tcp`) says
-/// whose each socket is. Elsewhere (and when it can't be read) yes: Android
+/// whose each socket is; on Windows its connection table says which
+/// program, and that program's owner is asked. Elsewhere (and when Linux's
+/// table can't be read) yes: Android
 /// hides other apps' command lines, and the secret is all they'd need.
 fn same_user(here: std::net::SocketAddr, peer: std::net::SocketAddr) -> bool {
     #[cfg(all(target_os = "linux", not(target_os = "android")))]
@@ -833,10 +835,41 @@ fn same_user(here: std::net::SocketAddr, peer: std::net::SocketAddr) -> bool {
         let Ok(table) = std::fs::read_to_string("/proc/net/tcp") else { return true };
         socket_owner(&table, peer.port(), here.port()).is_none_or(|uid| uid == me)
     }
-    #[cfg(not(all(target_os = "linux", not(target_os = "android"))))]
+    // Windows: its table of connections says which program each is, and
+    // that program has to be this user's.
+    #[cfg(windows)]
+    {
+        windows_socket_owner(peer.port(), here.port()).is_none_or(crate::vault::windows_process_is_mine)
+    }
+    #[cfg(not(any(windows, all(target_os = "linux", not(target_os = "android")))))]
     {
         let _ = (here, peer);
         true
+    }
+}
+
+/// The program (process id) whose connection goes from local port `from`
+/// to local port `to`, from Windows' table of IPv4 connections.
+#[cfg(windows)]
+fn windows_socket_owner(from: u16, to: u16) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS};
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    let mut len = 0u32;
+    // SAFETY: the first call only asks for the size; the buffer is that big
+    // (in u32s, aligned for the table) and only rows Windows wrote are read.
+    unsafe {
+        GetExtendedTcpTable(std::ptr::null_mut(), &mut len, 0, u32::from(AF_INET), TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        // Room for a few more made meanwhile.
+        len += 16 * std::mem::size_of::<MIB_TCPROW_OWNER_PID>() as u32;
+        let mut buf = vec![0u32; (len as usize).div_ceil(4)];
+        if GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut len, 0, u32::from(AF_INET), TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0 {
+            return None;
+        }
+        let table = &*(buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize);
+        // Ports are in network order, in the low 16 bits.
+        let port = |p: u32| u16::from_be(p as u16);
+        rows.iter().find(|r| port(r.dwLocalPort) == from && port(r.dwRemotePort) == to).map(|r| r.dwOwningPid)
     }
 }
 

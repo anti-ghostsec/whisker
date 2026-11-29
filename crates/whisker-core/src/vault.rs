@@ -510,37 +510,67 @@ fn windows_owner_only(path: &Path, dir: bool) {
 fn windows_user_sid() -> Option<&'static str> {
     static SID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     SID.get_or_init(|| {
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
-        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-        use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        // SAFETY: the buffer is sized by Windows' first answer and aligned
-        // for TOKEN_USER (u64s); the handle and string are freed once.
-        unsafe {
-            let mut token: HANDLE = std::ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return None;
-            }
-            let mut len = 0u32;
-            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
-            let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
-            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) != 0;
-            CloseHandle(token);
-            if !ok {
-                return None;
-            }
-            let user = &*(buf.as_ptr() as *const TOKEN_USER);
-            let mut text: *mut u16 = std::ptr::null_mut();
-            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
-                return None;
-            }
-            let n = (0..).take_while(|&i| *text.add(i) != 0).count();
-            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-            LocalFree(text.cast());
-            Some(sid)
-        }
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: the pseudo-handle of this process needs no closing.
+        unsafe { process_user_sid(GetCurrentProcess()) }
     })
     .as_deref()
+}
+
+/// Whether the process `pid` runs as this user. `false` when that can't be
+/// told (another user's process can't be opened to ask).
+#[cfg(windows)]
+pub(crate) fn windows_process_is_mine(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let Some(me) = windows_user_sid() else { return false };
+    // SAFETY: the handle is checked and closed once.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let sid = process_user_sid(h);
+        CloseHandle(h);
+        sid.as_deref() == Some(me)
+    }
+}
+
+/// The SID (as text) of the user the process `process` runs as.
+///
+/// # Safety
+/// `process` must be a valid process handle with query rights.
+#[cfg(windows)]
+unsafe fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    // SAFETY: the buffer is sized by Windows' first answer and aligned
+    // for TOKEN_USER (u64s); the handle and string are freed once.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) != 0;
+        CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+            return None;
+        }
+        let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        Some(sid)
+    }
 }
 
 fn derive(

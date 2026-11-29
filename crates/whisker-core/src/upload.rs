@@ -118,8 +118,44 @@ pub struct Prepared {
 #[derive(Clone)]
 pub struct OnDisk {
     pub path: std::path::PathBuf,
+    /// How it's read to be sent.
+    pub how: std::sync::Arc<Reading>,
     /// Where a cleaned copy was made, removed once it's sent.
     pub keep: Option<std::sync::Arc<crate::stores::Scratch>>,
+}
+
+/// How an [`OnDisk`] file is read.
+pub enum Reading {
+    /// As it is.
+    Plain,
+    /// An MP4 cleaned on the way: no copy is made.
+    Clean(std::sync::Arc<crate::mp4clean::Plan>),
+    /// A cleaned copy, encrypted with a key that's only in memory.
+    Sealed(crate::sealed::Key),
+}
+
+impl OnDisk {
+    fn plain(path: &std::path::Path) -> OnDisk {
+        OnDisk { path: path.to_owned(), how: std::sync::Arc::new(Reading::Plain), keep: None }
+    }
+
+    /// The file as it's sent, front to back.
+    pub fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        Ok(match &*self.how {
+            Reading::Plain => Box::new(std::fs::File::open(&self.path)?),
+            Reading::Clean(plan) => Box::new(plan.clone().reader(std::fs::File::open(&self.path)?)),
+            Reading::Sealed(key) => Box::new(crate::sealed::Reader::open(&self.path, key)?),
+        })
+    }
+
+    /// Its length as it's sent (cleaning and sealing keep the length).
+    pub fn len(&self) -> std::io::Result<u64> {
+        Ok(std::fs::metadata(&self.path)?.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len().is_ok_and(|n| n == 0)
+    }
 }
 
 impl std::fmt::Debug for OnDisk {
@@ -198,8 +234,11 @@ pub fn prepare(
 }
 
 /// Like [`prepare`], for a big file (not a picture) at `path` that's sent
-/// from disk: its metadata is removed into a copy on disk, and its name
-/// hashed by reading it, without holding it in memory.
+/// from disk without holding it in memory. An MP4 (or MOV, M4A, 3GP) is
+/// cleaned as it's read, with no copy made; anything else is cleaned by
+/// ffmpeg into a copy that's encrypted as it's written (the phone's own
+/// tools, which need a plain file, write it in Whisker's private storage).
+/// Its name is hashed by reading it the way it's sent.
 pub fn prepare_file(
     path: &std::path::Path,
     name: &str,
@@ -208,23 +247,31 @@ pub fn prepare_file(
 ) -> Prepared {
     let mime = mime_guess::from_path(name).first_or_octet_stream();
     let (mut size, mut thumb, mut duration, mut unclean) = (None, None, None, None);
-    let mut on_disk = OnDisk { path: path.to_owned(), keep: None };
+    let mut on_disk = OnDisk::plain(path);
     if opts.strip_metadata && let Some(kind) = carries_metadata(name, &mime) {
         unclean = Some(format!("Whisker can't remove the metadata (author, camera, place, history) that {kind} files can carry"));
     }
     let av = matches!(mime.type_(), mime_guess::mime::VIDEO | mime_guess::mime::AUDIO);
     if av && opts.strip_metadata {
-        match strip_av_file(path, name, mime.type_() == mime_guess::mime::VIDEO) {
-            Some((clean, dir)) => on_disk = OnDisk { path: clean, keep: Some(std::sync::Arc::new(dir)) },
-            None => {
-                unclean = Some(if media_tools().is_some() {
-                    "this phone couldn't remove its metadata (it can for MP4, 3GP and WebM files)".to_owned()
-                } else if crate::timeline::ffmpeg_available() {
-                    "ffmpeg couldn't read it to remove its metadata".to_owned()
-                } else {
-                    "removing a video's or sound's metadata needs ffmpeg, which isn't installed".to_owned()
-                });
-            }
+        let video = mime.type_() == mime_guess::mime::VIDEO;
+        let in_place = av_ext(name)
+            .filter(|e| crate::mp4clean::handles(e))
+            .and_then(|_| std::fs::File::open(path).ok())
+            .and_then(|mut f| crate::mp4clean::plan(&mut f, video));
+        match in_place {
+            Some(plan) => on_disk.how = std::sync::Arc::new(Reading::Clean(std::sync::Arc::new(plan))),
+            None => match strip_av_file(path, name, video) {
+                Some(clean) => on_disk = clean,
+                None => {
+                    unclean = Some(if media_tools().is_some() {
+                        "this phone couldn't remove its metadata (it can for MP4, 3GP and WebM files)".to_owned()
+                    } else if crate::timeline::ffmpeg_available() {
+                        "ffmpeg couldn't read it to remove its metadata".to_owned()
+                    } else {
+                        "removing a video's or sound's metadata needs ffmpeg, which isn't installed".to_owned()
+                    });
+                }
+            },
         }
     }
     if let Some(p) = poster {
@@ -232,18 +279,18 @@ pub fn prepare_file(
         duration = p.duration;
         thumb = Some(Thumb { data: p.jpeg, mime: mime_guess::mime::IMAGE_JPEG, size: p.size });
     }
-    let name = match opts.hash_names.then(|| file_digest(&on_disk.path)).flatten() {
+    let name = match opts.hash_names.then(|| file_digest(&on_disk)).flatten() {
         Some(digest) => named_by(&digest, &mime, name),
         None => name.to_owned(),
     };
     Prepared { name, mime, data: Vec::new(), size, duration, thumb, unclean, on_disk: Some(on_disk) }
 }
 
-/// The SHA-256 of the file at `path`, read a piece at a time.
-fn file_digest(path: &std::path::Path) -> Option<Vec<u8>> {
+/// The SHA-256 of a file as it's sent, read a piece at a time.
+fn file_digest(file: &OnDisk) -> Option<Vec<u8>> {
     use sha2::Digest;
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = file.open().ok()?;
     let mut sha = sha2::Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
@@ -677,40 +724,39 @@ pub(crate) fn media_tools() -> Option<&'static MediaTools> {
 /// without re-encoding (or the phone's own tools, see [`MediaTools`]).
 /// `None` without either, or when it can't.
 fn strip_av(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
+    let ext = av_ext(name);
+    // An MP4: cleaned here, in memory, with nothing written anywhere.
+    if let Some(plan) = ext.as_deref().filter(|e| crate::mp4clean::handles(e)).and_then(|_| crate::mp4clean::plan(&mut std::io::Cursor::new(data), video)) {
+        return plan.apply(data).ok();
+    }
     if let Some(tools) = media_tools() {
         return (tools.strip)(data, name, video).filter(|d| !d.is_empty());
     }
-    let ext = av_ext(name)?;
-    // In RAM (Linux) and private: never the shared temp folder.
-    let dir = crate::stores::scratch()?;
-    let (src, out) = (
-        dir.path().join(format!("in.{ext}")),
-        dir.path().join(format!("out.{ext}")),
-    );
-    let result = (|| {
-        std::fs::write(&src, data).ok()?;
-        crate::vault::owner_only(&src, false);
-        ffmpeg_strip(&src, &out, video)
-            .then(|| std::fs::read(&out).ok())
-            .flatten()
-            .filter(|d| !d.is_empty())
-    })();
-    drop(dir);
-    result
+    // ffmpeg reads it from memory and gives it back the same way: nothing
+    // is written to the disk (on Windows Whisker's private folder is on it).
+    let mut out = Vec::new();
+    (ffmpeg_strip(Input::Memory(data), &ext?, video, &mut out) && !out.is_empty()).then_some(out)
 }
 
-/// [`strip_av`] for a big file at `src`, into a copy in a private folder on
-/// disk (not in RAM: it's as big as the file), which is removed when the
-/// folder is dropped.
-fn strip_av_file(src: &std::path::Path, name: &str, video: bool) -> Option<(std::path::PathBuf, crate::stores::Scratch)> {
+/// [`strip_av`] for a big file at `src`. ffmpeg's copy is encrypted as it
+/// comes, with a key only in memory, into a private folder (on disk: it's
+/// as big as the file). The phone's tools write a plain file, in Whisker's
+/// own storage, which other apps can't read. Removed when sent.
+fn strip_av_file(src: &std::path::Path, name: &str, video: bool) -> Option<OnDisk> {
     let ext = av_ext(name)?;
     let dir = crate::stores::disk_scratch()?;
     let out = dir.path().join(format!("out.{ext}"));
-    let ok = match media_tools() {
-        Some(tools) => (tools.strip_file)(src, &out, video),
-        None => ffmpeg_strip(src, &out, video),
+    let how = match media_tools() {
+        Some(tools) => (tools.strip_file)(src, &out, video).then_some(Reading::Plain)?,
+        None => {
+            let mut w = crate::sealed::Writer::create(&out).ok()?;
+            if !ffmpeg_strip(Input::File(src), &ext, video, &mut w) {
+                return None;
+            }
+            Reading::Sealed(w.finish().ok()?)
+        }
     };
-    (ok && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0)).then_some((out, dir))
+    std::fs::metadata(&out).is_ok_and(|m| m.len() > 0).then(|| OnDisk { path: out, how: std::sync::Arc::new(how), keep: Some(std::sync::Arc::new(dir)) })
 }
 
 /// A file name's extension, when it's a plain one ffmpeg can be told.
@@ -722,10 +768,47 @@ fn av_ext(name: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-/// Copies `src`'s picture, sound and subtitle tracks to `out` with ffmpeg,
-/// leaving the metadata behind.
-fn ffmpeg_strip(src: &std::path::Path, out: &std::path::Path, video: bool) -> bool {
+/// What ffmpeg reads.
+enum Input<'a> {
+    File(&'a std::path::Path),
+    /// Fed to it through a pipe.
+    Memory(&'a [u8]),
+}
+
+/// The ffmpeg format that writes a file named `.ext` to a pipe, and
+/// whether it's an MP4 kind (which needs to be written in fragments
+/// there, as it can't go back to fill in its index).
+fn pipe_format(ext: &str) -> Option<(&'static str, bool)> {
+    Some(match ext {
+        "mp4" | "m4v" => ("mp4", true),
+        "mov" | "qt" => ("mov", true),
+        "m4a" => ("ipod", true),
+        "3gp" | "3gpp" => ("3gp", true),
+        "3g2" => ("3g2", true),
+        "mkv" | "mka" => ("matroska", false),
+        "webm" => ("webm", false),
+        "mp3" => ("mp3", false),
+        "ogg" | "oga" | "ogv" => ("ogg", false),
+        "opus" => ("opus", false),
+        "flac" => ("flac", false),
+        "wav" => ("wav", false),
+        "aac" => ("adts", false),
+        "ts" | "mts" | "m2ts" => ("mpegts", false),
+        "avi" => ("avi", false),
+        "wmv" | "wma" | "asf" => ("asf", false),
+        "flv" => ("flv", false),
+        "mpg" | "mpeg" => ("mpeg", false),
+        _ => return None,
+    })
+}
+
+/// Copies the input's picture, sound and subtitle tracks into `out` (as a
+/// `.ext` file) with ffmpeg, leaving the metadata behind. What it writes
+/// comes through a pipe, never a file.
+fn ffmpeg_strip(input: Input<'_>, ext: &str, video: bool, out: &mut dyn std::io::Write) -> bool {
+    use std::io::{Read, Write};
     use std::process::Stdio;
+    let Some((format, mp4)) = pipe_format(ext) else { return false };
     // Pictures, sound and subtitles only: data tracks (phones keep
     // location and sensor readings there) and attachments are left out.
     let maps: &[&str] = if video {
@@ -733,11 +816,14 @@ fn ffmpeg_strip(src: &std::path::Path, out: &std::path::Path, video: bool) -> bo
     } else {
         &["-map", "0:a"]
     };
-    crate::tool("ffmpeg")
+    let mut cmd = crate::tool("ffmpeg");
+    cmd.args(["-v", "error", "-nostdin", "-y"]);
+    match input {
         // Only the file itself: a playlist can't make ffmpeg fetch anything.
-        .args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i"])
-        .arg(src)
-        .args(maps)
+        Input::File(path) => cmd.args(["-protocol_whitelist", "file", "-i"]).arg(path),
+        Input::Memory(_) => cmd.args(["-protocol_whitelist", "pipe", "-i", "pipe:0"]),
+    };
+    cmd.args(maps)
         .args([
             "-map_metadata",
             "-1",
@@ -758,13 +844,42 @@ fn ffmpeg_strip(src: &std::path::Path, out: &std::path::Path, video: bool) -> bo
             "+bitexact",
             "-flags:a",
             "+bitexact",
-        ])
-        .arg(out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        ]);
+    if mp4 {
+        cmd.args(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
+    }
+    cmd.args(["-f", format, "pipe:1"])
+        .stdin(if matches!(input, Input::Memory(_)) { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let stdin = child.stdin.take();
+    let mut stdout = child.stdout.take().expect("piped");
+    let copied = std::thread::scope(|s| {
+        if let (Some(mut pipe), Input::Memory(data)) = (stdin, &input) {
+            // ffmpeg may stop reading early (a broken file): that's fine.
+            s.spawn(move || {
+                let _ = pipe.write_all(data);
+            });
+        }
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => return true,
+                Ok(n) => {
+                    if out.write_all(&buf[..n]).is_err() {
+                        return false;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return false,
+            }
+        }
+    });
+    if !copied {
+        let _ = child.kill();
+    }
+    child.wait().is_ok_and(|s| s.success()) && copied && out.flush().is_ok()
 }
 
 /// The first 32 hex digits of the SHA-256 of `data`, with an extension for
@@ -874,8 +989,8 @@ pub async fn upload(
     };
     let (source, len) = match &file.on_disk {
         Some(disk) => {
-            let len = std::fs::metadata(&disk.path).context("can't read that file")?.len();
-            (put_from_disk(&client, &disk.path, len, &file.mime, encrypt, sent).await?, len)
+            let len = disk.len().context("can't read that file")?;
+            (put_from_disk(&client, disk, len, &file.mime, encrypt, sent).await?, len)
         }
         None => (put(&file.data, &file.mime, Some(sent)).await?, file.data.len() as u64),
     };
@@ -959,7 +1074,7 @@ const PIECE: usize = 256 * 1024;
 /// the connection fails.
 async fn put_from_disk(
     client: &matrix_sdk::Client,
-    path: &std::path::Path,
+    path: &OnDisk,
     len: u64,
     mime: &Mime,
     encrypt: bool,
@@ -988,7 +1103,7 @@ enum Put {
 
 async fn put_once(
     client: &matrix_sdk::Client,
-    path: &std::path::Path,
+    path: &OnDisk,
     len: u64,
     mime: &Mime,
     encrypt: bool,
@@ -999,7 +1114,7 @@ async fn put_once(
     let fail = |e: anyhow::Error| Put::Fail(e);
     let token = client.access_token().ok_or_else(|| fail(anyhow::anyhow!("this account isn't signed in")))?;
     let url = client.homeserver().join("_matrix/media/v3/upload").map_err(|e| fail(e.into()))?;
-    let file = std::fs::File::open(path).context("can't read that file").map_err(fail)?;
+    let file = path.open().context("can't read that file").map_err(fail)?;
     // Read (and encrypted) on a thread of its own, a few pieces ahead of
     // the connection; the keys come once the last piece is read.
     let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(8);
@@ -1479,7 +1594,6 @@ mod tests {
     /// still plays.
     #[test]
     fn strips_video_metadata() {
-        use std::process::Command;
         let dir = std::env::temp_dir().join(format!("whisker-vid-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         crate::stores::set_scratch_root(&dir);
@@ -1529,19 +1643,71 @@ mod tests {
                 String::from_utf8_lossy(s)
             );
         }
-        // The same for a big one cleaned from disk to disk.
+        // A big one is cleaned as it's read: no copy is made at all.
         let big = prepare_file(&video, "holiday.mp4", &UploadOptions::default(), None);
         let disk = big.on_disk.as_ref().expect("sent from disk");
-        assert_ne!(disk.path, video);
-        let cleaned = std::fs::read(&disk.path).unwrap();
-        for s in [&b"SECRET-TITLE"[..], b"+48.8582", b"SECRET-PHONE", b"Lavf"] {
-            assert!(!contains(&cleaned, s), "{} left in on disk", String::from_utf8_lossy(s));
-        }
+        assert_eq!(disk.path, video, "no copy");
+        assert!(matches!(&*disk.how, Reading::Clean(_)));
+        let mut cleaned = Vec::new();
+        std::io::Read::read_to_end(&mut disk.open().unwrap(), &mut cleaned).unwrap();
+        assert_eq!(cleaned, p.data, "the same as one cleaned in memory");
         assert!(big.unclean.is_none() && big.data.is_empty());
         assert!(big.name.ends_with(".mp4") && !big.name.contains("holiday"));
+        drop(big);
+
+        // A QuickTime file with an extra (timecode) track: the track and
+        // its data go, and what's left still plays.
+        let mov = dir.join("clip.mov");
+        let made = crate::tool("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&video)
+            .args(["-c", "copy", "-timecode", "01:02:03:04", "-metadata", "location=+48.8582+002.2945/"])
+            .arg(&mov)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()));
+        let src = std::fs::read(&mov).unwrap();
+        assert!(contains(&src, b"tmcd"));
+        let q = prepare("holiday.mov", src, &UploadOptions::default(), None);
+        assert!(q.unclean.is_none() && !contains(&q.data, b"+48.8582"));
+        let back = dir.join("back.mov");
+        std::fs::write(&back, &q.data).unwrap();
+        let probe = crate::tool("ffprobe").args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).arg(&back).output().unwrap();
+        let kinds = String::from_utf8_lossy(&probe.stdout).to_string();
+        assert!(kinds.contains("video") && kinds.contains("audio") && !kinds.contains("data"), "{kinds}");
+        let decoded = crate::tool("ffmpeg").args(["-v", "error", "-i"]).arg(&back).args(["-f", "null", "-"]).output().unwrap();
+        assert!(decoded.status.success() && decoded.stderr.is_empty(), "{}", String::from_utf8_lossy(&decoded.stderr));
+
+        // Anything else goes through ffmpeg, by pipes: in memory for a
+        // small one, into a copy encrypted as it's written for a big one.
+        let mkv = dir.join("clip.mkv");
+        let made = crate::tool("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(&video)
+            .args(["-c", "copy", "-metadata", "title=SECRET-TITLE", "-metadata", "location=+48.8582+002.2945/"])
+            .arg(&mkv)
+            .status();
+        assert!(made.is_ok_and(|s| s.success()));
+        let src = std::fs::read(&mkv).unwrap();
+        assert!(contains(&src, b"SECRET-TITLE"));
+        let small = prepare("holiday.mkv", src, &UploadOptions::default(), None);
+        assert!(small.unclean.is_none());
+        assert!(!contains(&small.data, b"SECRET-TITLE") && !contains(&small.data, b"+48.8582"));
+        let big = prepare_file(&mkv, "holiday.mkv", &UploadOptions::default(), None);
+        assert!(big.unclean.is_none());
+        let disk = big.on_disk.as_ref().unwrap();
+        assert!(matches!(&*disk.how, Reading::Sealed(_)));
+        let raw = std::fs::read(&disk.path).unwrap();
+        let mut sent = Vec::new();
+        std::io::Read::read_to_end(&mut disk.open().unwrap(), &mut sent).unwrap();
+        assert_eq!(raw.len(), sent.len());
+        assert!(!contains(&raw, b"webm") && !contains(&raw, b"matroska"), "the copy on disk is encrypted");
+        assert!(contains(&sent, b"matroska") && !contains(&sent, b"SECRET-TITLE"));
         let copy = disk.path.clone();
         drop(big);
-        assert!(!copy.exists(), "the cleaned copy is removed");
+        assert!(!copy.exists(), "the encrypted copy is removed");
+        let back = dir.join("back.mkv");
+        std::fs::write(&back, &sent).unwrap();
+        assert!(crate::timeline::probe_video(&back).is_some(), "still a video");
         let clean = dir.join("clean.mp4");
         std::fs::write(&clean, &p.data).unwrap();
         let info = crate::timeline::probe_video(&clean).expect("still a video");

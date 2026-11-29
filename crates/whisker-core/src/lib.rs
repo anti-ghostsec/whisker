@@ -14,12 +14,14 @@ pub mod link_preview;
 pub mod media_fetch;
 pub mod moves;
 pub mod moderation;
+pub mod mp4clean;
 pub mod notices;
 pub mod polls;
 pub mod profile;
 pub mod rooms;
 pub mod signup;
 pub mod safe_web;
+pub mod sealed;
 pub mod stores;
 pub mod timeline;
 pub mod tls;
@@ -40,8 +42,31 @@ pub use profile::{AccountId, AccountKind};
 /// Keeps secrets in memory out of crash files: no core dump is written
 /// (it would hold vault keys and access tokens), and on Linux other
 /// programs of the same user can't attach to Whisker or read its memory.
+/// On Windows a crash isn't reported (Windows Error Reporting keeps a copy
+/// of the program's memory to send to Microsoft), and any report made
+/// anyway leaves out the memory where messages and keys are.
 /// Called first thing at startup.
 pub fn harden_process() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
+        use windows_sys::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerAddExcludedApplication, WerSetFlags};
+        // SAFETY: plain calls about this process; the name is NUL-terminated
+        // and outlives the call.
+        unsafe {
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            if WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) != 0 {
+                tracing::warn!("couldn't keep memory out of crash reports");
+            }
+            if let Some(name) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_owned())) {
+                let wide: Vec<u16> = name.encode_wide().chain(Some(0)).collect();
+                if WerAddExcludedApplication(wide.as_ptr(), 0) != 0 {
+                    tracing::warn!("couldn't turn off crash reports");
+                }
+            }
+        }
+    }
     #[cfg(unix)]
     {
         let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };

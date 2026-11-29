@@ -1725,13 +1725,11 @@ async fn upload_bytes(
         let is_video = |p: &Path| mime_guess::from_path(p).first().is_some_and(|m| m.type_() == mime_guess::mime::VIDEO);
         let poster = match path {
             Some(p) => Some(p).filter(|p| is_video(p)).and_then(|p| video_poster(&p)),
-            // Only bytes (shared from another app): a private copy to look at.
-            None if is_video(Path::new(&name)) => crate::stores::scratch().and_then(|dir| {
-                let ext = Path::new(&name).extension()?.to_str()?.to_ascii_lowercase();
-                let copy = dir.path().join(format!("video.{ext}"));
-                std::fs::write(&copy, &data).ok()?;
-                video_poster(&copy)
-            }),
+            // Only bytes (shared from another app): read from memory.
+            None if is_video(Path::new(&name)) => {
+                let ext = Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+                poster_from_memory(&data, ext.as_deref())
+            }
             None => None,
         };
         crate::upload::prepare(&name, data, &opts2, poster)
@@ -2000,6 +1998,25 @@ pub fn video_poster(path: impl AsRef<std::ffi::OsStr>) -> Option<Poster> {
     None
 }
 
+/// A frame from early in a video held in memory (named `.ext`), as a
+/// JPEG. ffmpeg reads it over a private address on this computer (a
+/// [`crate::files::Relay`]), so the video is never written out: on Windows
+/// Whisker's private folder is on the disk. Phones, whose decoder needs a
+/// file, use Whisker's own storage, which other apps can't read. Called
+/// off the async threads (it waits for ffmpeg).
+pub fn poster_from_memory(data: &[u8], ext: Option<&str>) -> Option<Poster> {
+    if crate::upload::media_tools().is_some() {
+        let dir = crate::stores::scratch()?;
+        let copy = dir.write(&ext.map_or("video".to_owned(), |e| format!("video.{e}")), data).ok()?;
+        return video_poster(&copy);
+    }
+    let rt = tokio::runtime::Handle::try_current().ok()?;
+    let relay = rt.block_on(crate::files::Relay::serve(crate::files::RemoteFile::in_memory(data.to_vec()))).ok()?;
+    let poster = video_poster(&relay.url);
+    drop(relay);
+    poster
+}
+
 /// Uploads `data` as a file called `name` (its extension sets the type)
 /// and posts it.
 pub async fn send_bytes(
@@ -2123,11 +2140,16 @@ mod tests {
             return;
         }
         let p = video_poster(&video).expect("a poster");
+        let bytes = std::fs::read(&video).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(&p.jpeg[..2], [0xFF, 0xD8]);
         assert_eq!(p.size, (640, 360));
         assert_eq!(p.video_size, (1280, 720));
         assert!(p.duration.is_some_and(|d| d.as_secs_f64() > 1.5));
+        // The same from memory, with nothing written out.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let from_memory = rt.block_on(rt.spawn_blocking(move || poster_from_memory(&bytes, Some("mp4")))).unwrap().expect("a poster from memory");
+        assert_eq!((from_memory.size, from_memory.video_size), (p.size, p.video_size));
     }
 
     #[test]

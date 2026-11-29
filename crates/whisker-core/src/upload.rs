@@ -108,6 +108,24 @@ pub struct Prepared {
     /// file isn't sent then (see [`crate::timeline`]): sending it as it is
     /// would quietly send what the setting promises to remove.
     pub unclean: Option<String>,
+    /// A big file that's sent straight from disk instead of `data` (which
+    /// is empty then): see [`prepare_file`].
+    pub on_disk: Option<OnDisk>,
+}
+
+/// A file sent from disk a piece at a time, so a big one isn't held in
+/// memory (where a 2 GB video was, a few times over, and the app ran out).
+#[derive(Clone)]
+pub struct OnDisk {
+    pub path: std::path::PathBuf,
+    /// Where a cleaned copy was made, removed once it's sent.
+    pub keep: Option<std::sync::Arc<crate::stores::Scratch>>,
+}
+
+impl std::fmt::Debug for OnDisk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OnDisk").field("path", &self.path).finish()
+    }
 }
 
 /// Makes `data` (called `name`) ready to send. Slow for big pictures: run it
@@ -175,7 +193,73 @@ pub fn prepare(
         duration,
         thumb,
         unclean,
+        on_disk: None,
     }
+}
+
+/// Like [`prepare`], for a big file (not a picture) at `path` that's sent
+/// from disk: its metadata is removed into a copy on disk, and its name
+/// hashed by reading it, without holding it in memory.
+pub fn prepare_file(
+    path: &std::path::Path,
+    name: &str,
+    opts: &UploadOptions,
+    poster: Option<crate::timeline::Poster>,
+) -> Prepared {
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let (mut size, mut thumb, mut duration, mut unclean) = (None, None, None, None);
+    let mut on_disk = OnDisk { path: path.to_owned(), keep: None };
+    if opts.strip_metadata && let Some(kind) = carries_metadata(name, &mime) {
+        unclean = Some(format!("Whisker can't remove the metadata (author, camera, place, history) that {kind} files can carry"));
+    }
+    let av = matches!(mime.type_(), mime_guess::mime::VIDEO | mime_guess::mime::AUDIO);
+    if av && opts.strip_metadata {
+        match strip_av_file(path, name, mime.type_() == mime_guess::mime::VIDEO) {
+            Some((clean, dir)) => on_disk = OnDisk { path: clean, keep: Some(std::sync::Arc::new(dir)) },
+            None => {
+                unclean = Some(if media_tools().is_some() {
+                    "this phone couldn't remove its metadata (it can for MP4, 3GP and WebM files)".to_owned()
+                } else if crate::timeline::ffmpeg_available() {
+                    "ffmpeg couldn't read it to remove its metadata".to_owned()
+                } else {
+                    "removing a video's or sound's metadata needs ffmpeg, which isn't installed".to_owned()
+                });
+            }
+        }
+    }
+    if let Some(p) = poster {
+        size = Some(p.video_size);
+        duration = p.duration;
+        thumb = Some(Thumb { data: p.jpeg, mime: mime_guess::mime::IMAGE_JPEG, size: p.size });
+    }
+    let name = match opts.hash_names.then(|| file_digest(&on_disk.path)).flatten() {
+        Some(digest) => named_by(&digest, &mime, name),
+        None => name.to_owned(),
+    };
+    Prepared { name, mime, data: Vec::new(), size, duration, thumb, unclean, on_disk: Some(on_disk) }
+}
+
+/// The SHA-256 of the file at `path`, read a piece at a time.
+fn file_digest(path: &std::path::Path) -> Option<Vec<u8>> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut sha = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => return Some(sha.finalize().to_vec()),
+            Ok(n) => sha.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Whether the first bytes of a file say it's a picture [`prepare`] reads
+/// (and cleans), so it's sent from memory.
+pub fn is_picture(head: &[u8]) -> bool {
+    picture_format(head).is_some()
 }
 
 /// Kinds of file that can carry personal metadata Whisker can't take out
@@ -573,6 +657,8 @@ pub struct MediaTools {
     /// A video (or, `false`, sound) file called `name` without its metadata
     /// ([`strip_av`]); `None` when it can't.
     pub strip: fn(&[u8], &str, bool) -> Option<Vec<u8>>,
+    /// The same from one file to another, for big ones: `true` when done.
+    pub strip_file: fn(&std::path::Path, &std::path::Path, bool) -> bool,
 }
 
 static MEDIA_TOOLS: std::sync::OnceLock<MediaTools> = std::sync::OnceLock::new();
@@ -591,15 +677,10 @@ pub(crate) fn media_tools() -> Option<&'static MediaTools> {
 /// without re-encoding (or the phone's own tools, see [`MediaTools`]).
 /// `None` without either, or when it can't.
 fn strip_av(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
-    use std::process::Stdio;
     if let Some(tools) = media_tools() {
         return (tools.strip)(data, name, video).filter(|d| !d.is_empty());
     }
-    let ext = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|e| (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))?
-        .to_ascii_lowercase();
+    let ext = av_ext(name)?;
     // In RAM (Linux) and private: never the shared temp folder.
     let dir = crate::stores::scratch()?;
     let (src, out) = (
@@ -609,47 +690,8 @@ fn strip_av(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
     let result = (|| {
         std::fs::write(&src, data).ok()?;
         crate::vault::owner_only(&src, false);
-        // Pictures, sound and subtitles only: data tracks (phones keep
-        // location and sensor readings there) and attachments are left out.
-        let maps: &[&str] = if video {
-            &["-map", "0:v", "-map", "0:a?", "-map", "0:s?"]
-        } else {
-            &["-map", "0:a"]
-        };
-        let ok = crate::tool("ffmpeg")
-            // Only the file itself: a playlist can't make ffmpeg fetch anything.
-            .args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i"])
-            .arg(&src)
-            .args(maps)
-            .args([
-                "-map_metadata",
-                "-1",
-                // Each stream's own tags too (a phone's creation time, its name).
-                "-map_metadata:s:v",
-                "-1",
-                "-map_metadata:s:a",
-                "-1",
-                "-map_metadata:s:s",
-                "-1",
-                "-map_chapters",
-                "-1",
-                "-c",
-                "copy",
-                "-fflags",
-                "+bitexact",
-                "-flags:v",
-                "+bitexact",
-                "-flags:a",
-                "+bitexact",
-            ])
-            .arg(&out)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .ok()?
-            .success();
-        ok.then(|| std::fs::read(&out).ok())
+        ffmpeg_strip(&src, &out, video)
+            .then(|| std::fs::read(&out).ok())
             .flatten()
             .filter(|d| !d.is_empty())
     })();
@@ -657,11 +699,84 @@ fn strip_av(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
     result
 }
 
+/// [`strip_av`] for a big file at `src`, into a copy in a private folder on
+/// disk (not in RAM: it's as big as the file), which is removed when the
+/// folder is dropped.
+fn strip_av_file(src: &std::path::Path, name: &str, video: bool) -> Option<(std::path::PathBuf, crate::stores::Scratch)> {
+    let ext = av_ext(name)?;
+    let dir = crate::stores::disk_scratch()?;
+    let out = dir.path().join(format!("out.{ext}"));
+    let ok = match media_tools() {
+        Some(tools) => (tools.strip_file)(src, &out, video),
+        None => ffmpeg_strip(src, &out, video),
+    };
+    (ok && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0)).then_some((out, dir))
+}
+
+/// A file name's extension, when it's a plain one ffmpeg can be told.
+fn av_ext(name: &str) -> Option<String> {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// Copies `src`'s picture, sound and subtitle tracks to `out` with ffmpeg,
+/// leaving the metadata behind.
+fn ffmpeg_strip(src: &std::path::Path, out: &std::path::Path, video: bool) -> bool {
+    use std::process::Stdio;
+    // Pictures, sound and subtitles only: data tracks (phones keep
+    // location and sensor readings there) and attachments are left out.
+    let maps: &[&str] = if video {
+        &["-map", "0:v", "-map", "0:a?", "-map", "0:s?"]
+    } else {
+        &["-map", "0:a"]
+    };
+    crate::tool("ffmpeg")
+        // Only the file itself: a playlist can't make ffmpeg fetch anything.
+        .args(["-v", "error", "-nostdin", "-y", "-protocol_whitelist", "file", "-i"])
+        .arg(src)
+        .args(maps)
+        .args([
+            "-map_metadata",
+            "-1",
+            // Each stream's own tags too (a phone's creation time, its name).
+            "-map_metadata:s:v",
+            "-1",
+            "-map_metadata:s:a",
+            "-1",
+            "-map_metadata:s:s",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-c",
+            "copy",
+            "-fflags",
+            "+bitexact",
+            "-flags:v",
+            "+bitexact",
+            "-flags:a",
+            "+bitexact",
+        ])
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// The first 32 hex digits of the SHA-256 of `data`, with an extension for
 /// its type.
 fn hashed_name(data: &[u8], mime: &Mime, original: &str) -> String {
     use sha2::Digest;
-    let hex: String = sha2::Sha256::digest(data)
+    named_by(&sha2::Sha256::digest(data), mime, original)
+}
+
+/// The name [`hashed_name`] gives a file whose SHA-256 is `digest`.
+fn named_by(digest: &[u8], mime: &Mime, original: &str) -> String {
+    let hex: String = digest
         .iter()
         .take(16)
         .map(|b| format!("{b:02x}"))
@@ -757,7 +872,17 @@ pub async fn upload(
         )),
         None => None,
     };
-    let source = put(&file.data, &file.mime, Some(sent)).await?;
+    let (source, len) = match &file.on_disk {
+        Some(disk) => {
+            let len = std::fs::metadata(&disk.path).context("can't read that file")?.len();
+            (put_from_disk(&client, &disk.path, len, &file.mime, encrypt, sent).await?, len)
+        }
+        None => (put(&file.data, &file.mime, Some(sent)).await?, file.data.len() as u64),
+    };
+    // A cleaned copy is overwritten and removed off the async threads.
+    if let Some(keep) = file.on_disk.and_then(|d| d.keep) {
+        tokio::task::spawn_blocking(move || drop(keep));
+    }
     let thumb_info = thumb.map(|(src, t)| {
         let mut info = ThumbnailInfo::new();
         info.width = Some(UInt::from(t.size.0));
@@ -766,7 +891,7 @@ pub async fn upload(
         info.mimetype = Some(t.mime.essence_str().to_owned());
         (src, Box::new(info))
     });
-    let bytes = UInt::try_from(file.data.len() as u64).ok();
+    let bytes = UInt::try_from(len).ok();
     let mime = Some(file.mime.essence_str().to_owned());
     let (w, h) = (
         file.size.map(|s| UInt::from(s.0)),
@@ -823,6 +948,141 @@ pub async fn upload(
             )
         }
     })
+}
+
+/// Bytes read from disk at a time for a file sent from there.
+const PIECE: usize = 256 * 1024;
+
+/// Uploads the `len` bytes of the file at `path` a piece at a time,
+/// encrypting them on the way when `encrypt`, through the account's own
+/// connection (and proxy). Tried again from the start, with new keys, if
+/// the connection fails.
+async fn put_from_disk(
+    client: &matrix_sdk::Client,
+    path: &std::path::Path,
+    len: u64,
+    mime: &Mime,
+    encrypt: bool,
+    sent: eyeball::SharedObservable<matrix_sdk::TransmissionProgress>,
+) -> Result<MediaSource> {
+    let mut tries = 0;
+    loop {
+        sent.set(matrix_sdk::TransmissionProgress::default());
+        match put_once(client, path, len, mime, encrypt, sent.clone()).await {
+            Ok(s) => return Ok(s),
+            Err(Put::Again(e)) if tries < 3 => {
+                tries += 1;
+                tracing::warn!("upload failed, trying again ({tries}): {e:#}");
+                tokio::time::sleep(Duration::from_secs(5 * tries)).await;
+            }
+            Err(Put::Again(e) | Put::Fail(e)) => return Err(e),
+        }
+    }
+}
+
+enum Put {
+    /// The connection failed, or the server was busy: worth another go.
+    Again(anyhow::Error),
+    Fail(anyhow::Error),
+}
+
+async fn put_once(
+    client: &matrix_sdk::Client,
+    path: &std::path::Path,
+    len: u64,
+    mime: &Mime,
+    encrypt: bool,
+    sent: eyeball::SharedObservable<matrix_sdk::TransmissionProgress>,
+) -> Result<MediaSource, Put> {
+    use futures_util::StreamExt;
+    use std::io::Read;
+    let fail = |e: anyhow::Error| Put::Fail(e);
+    let token = client.access_token().ok_or_else(|| fail(anyhow::anyhow!("this account isn't signed in")))?;
+    let url = client.homeserver().join("_matrix/media/v3/upload").map_err(|e| fail(e.into()))?;
+    let file = std::fs::File::open(path).context("can't read that file").map_err(fail)?;
+    // Read (and encrypted) on a thread of its own, a few pieces ahead of
+    // the connection; the keys come once the last piece is read.
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<bytes::Bytes>>(8);
+    let (keys_tx, keys_rx) = tokio::sync::oneshot::channel();
+    tokio::task::spawn_blocking(move || {
+        fn pump(r: &mut impl Read, tx: &tokio::sync::mpsc::Sender<std::io::Result<bytes::Bytes>>) -> bool {
+            loop {
+                let mut buf = vec![0u8; PIECE];
+                match r.read(&mut buf) {
+                    Ok(0) => return true,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        // The upload stopped: so does the reading.
+                        if tx.blocking_send(Ok(buf.into())).is_err() {
+                            return false;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        let _ = tx.blocking_send(Err(e));
+                        return false;
+                    }
+                }
+            }
+        }
+        let mut file = file;
+        if encrypt {
+            let mut enc = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut file);
+            if pump(&mut enc, &tx) {
+                let _ = keys_tx.send(enc.finish());
+            }
+        } else {
+            pump(&mut file, &tx);
+        }
+    });
+    sent.update(|p| p.total = len as usize);
+    let progress = sent.clone();
+    let body = tokio_stream_of(rx).map(move |piece| {
+        if let Ok(b) = &piece {
+            progress.update(|p| p.current += b.len());
+        }
+        piece
+    });
+    let kind = if encrypt { "application/octet-stream".to_owned() } else { mime.essence_str().to_owned() };
+    let res = client
+        .http_client()
+        .post(url)
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, kind)
+        .header(reqwest::header::CONTENT_LENGTH, len)
+        .timeout(upload_time(len as usize))
+        .body(reqwest::Body::wrap_stream(body))
+        .send()
+        .await
+        .map_err(|e| Put::Again(anyhow::Error::new(e).context("the upload was cut off")))?;
+    let status = res.status();
+    let text = res.text().await.map_err(|e| Put::Again(e.into()))?;
+    if !status.is_success() {
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let why = v.get("error").and_then(|e| e.as_str()).unwrap_or(status.canonical_reason().unwrap_or("refused")).to_owned();
+        let e = anyhow::anyhow!("the server didn't take it: {why}");
+        return Err(if status.is_server_error() || status.as_u16() == 429 { Put::Again(e) } else { Put::Fail(e) });
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| fail(e.into()))?;
+    let uri: matrix_sdk::ruma::OwnedMxcUri = v
+        .get("content_uri")
+        .and_then(|u| u.as_str())
+        .ok_or_else(|| fail(anyhow::anyhow!("the server didn't say where it put the file")))?
+        .into();
+    if !encrypt {
+        return Ok(MediaSource::Plain(uri));
+    }
+    let keys = keys_rx.await.map_err(|_| fail(anyhow::anyhow!("the file couldn't be read to the end")))?;
+    Ok(MediaSource::Encrypted(Box::new(matrix_sdk::ruma::events::room::EncryptedFile::new(
+        uri,
+        keys.encryption_info,
+        keys.hashes,
+    ))))
+}
+
+/// The pieces sent down `rx`, as a stream.
+fn tokio_stream_of<T: Send + 'static>(rx: tokio::sync::mpsc::Receiver<T>) -> impl futures_util::Stream<Item = T> + Send + 'static {
+    futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|t| (t, rx)) })
 }
 
 /// Posts an uploaded file's message.
@@ -1165,6 +1425,56 @@ mod tests {
         assert!(matches!(f.source, MediaSource::Encrypted(_)));
     }
 
+    /// A big file is sent from disk a piece at a time: encrypted, what the
+    /// server gets opens with the message's keys to the file as it was; in
+    /// the clear, it's the file itself, with its type and length.
+    #[tokio::test]
+    async fn a_file_sent_from_disk_arrives_whole() {
+        use std::io::Read;
+        use wiremock::matchers::{method, path_regex};
+        let dir = std::env::temp_dir().join(format!("whisker-disk-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.bin");
+        // A few pieces and a bit, so the last one is short.
+        let original: Vec<u8> = (0..(PIECE * 3 + 1234)).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&path, &original).unwrap();
+        let mock = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let room = mock.sync_joined_room(&client, matrix_sdk::ruma::room_id!("!r:localhost")).await;
+        mock.mock_room_state_encryption().plain().mount().await;
+        wiremock::Mock::given(method("POST"))
+            .and(path_regex("/upload$"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"content_uri": "mxc://localhost/big"})))
+            .mount(mock.server())
+            .await;
+        let opts = UploadOptions { hash_names: false, strip_metadata: false, ..Default::default() };
+        let shown = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        let message = upload(&room, prepare_file(&path, "big.bin", &opts, None), true, move |p| seen.lock().unwrap().push(p)).await.unwrap();
+        let MessageType::File(f) = message else { panic!("not a file message") };
+        let MediaSource::Encrypted(keys) = f.source.clone() else { panic!("not encrypted") };
+        assert_eq!(f.info.as_ref().and_then(|i| i.size), UInt::new(original.len() as u64));
+        let requests = mock.server().received_requests().await.unwrap();
+        let up = requests.iter().rfind(|r| r.url.path().ends_with("/upload")).unwrap();
+        assert_eq!(up.headers.get("content-length").unwrap().to_str().unwrap(), original.len().to_string());
+        assert!(up.headers.get("authorization").is_some());
+        assert_ne!(up.body, original);
+        let mut sealed = std::io::Cursor::new(up.body.clone());
+        let mut opened = Vec::new();
+        matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut sealed, (*keys).into()).unwrap().read_to_end(&mut opened).unwrap();
+        assert_eq!(opened, original);
+        assert_eq!(shown.lock().unwrap().last(), Some(&100));
+
+        let plain = upload(&room, prepare_file(&path, "big.bin", &opts, None), false, |_| ()).await.unwrap();
+        let MessageType::File(f) = plain else { panic!("not a file message") };
+        assert!(matches!(f.source, MediaSource::Plain(_)));
+        let requests = mock.server().received_requests().await.unwrap();
+        let up = requests.iter().rfind(|r| r.url.path().ends_with("/upload")).unwrap();
+        assert_eq!(up.body, original);
+        assert_eq!(up.headers.get("content-type").unwrap(), "application/octet-stream");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A phone-like video's title, location and dates are gone; the video
     /// still plays.
     #[test]
@@ -1219,6 +1529,19 @@ mod tests {
                 String::from_utf8_lossy(s)
             );
         }
+        // The same for a big one cleaned from disk to disk.
+        let big = prepare_file(&video, "holiday.mp4", &UploadOptions::default(), None);
+        let disk = big.on_disk.as_ref().expect("sent from disk");
+        assert_ne!(disk.path, video);
+        let cleaned = std::fs::read(&disk.path).unwrap();
+        for s in [&b"SECRET-TITLE"[..], b"+48.8582", b"SECRET-PHONE", b"Lavf"] {
+            assert!(!contains(&cleaned, s), "{} left in on disk", String::from_utf8_lossy(s));
+        }
+        assert!(big.unclean.is_none() && big.data.is_empty());
+        assert!(big.name.ends_with(".mp4") && !big.name.contains("holiday"));
+        let copy = disk.path.clone();
+        drop(big);
+        assert!(!copy.exists(), "the cleaned copy is removed");
         let clean = dir.join("clean.mp4");
         std::fs::write(&clean, &p.data).unwrap();
         let info = crate::timeline::probe_video(&clean).expect("still a video");

@@ -298,6 +298,31 @@ static SCRATCH_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// Linux in RAM. Called once, by the account manager.
 pub fn set_scratch_root(data_dir: &Path) {
     SCRATCH_ROOT.get_or_init(|| runtime_root(data_dir).join("scratch"));
+    DISK_SCRATCH_ROOT.get_or_init(|| {
+        let root = data_dir.join("big-scratch");
+        // Left by a run that was stopped midway.
+        if root.is_dir() {
+            shred_dir(&root);
+        }
+        root
+    });
+}
+
+static DISK_SCRATCH_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// A [`Scratch`] folder on disk, for a file too big to keep in RAM (a
+/// cleaned copy of a big video being sent). Removed, overwritten, when
+/// dropped, or at the next start if Whisker was stopped first.
+pub fn disk_scratch() -> Option<Scratch> {
+    let root = DISK_SCRATCH_ROOT.get()?;
+    make_private_dir(root).ok()?;
+    let dir = root.join(&crate::vault::random_secret()[..16]);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&dir).ok()?;
+    crate::vault::owner_only(&dir, true);
+    Some(Scratch(dir))
 }
 
 /// A folder only this user can open, with a random name, for a file that

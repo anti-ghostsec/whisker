@@ -280,6 +280,50 @@ pub fn scrub_mp4(data: &mut [u8]) {
     scrub_boxes(data, 0);
 }
 
+/// [`scrub_mp4`] for a big MP4 file on disk: each top-level box but the
+/// media itself is read, scrubbed and written back in place, so the file
+/// is never held in memory whole. `false` if it couldn't be.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn scrub_mp4_file(path: &std::path::Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(path) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let mut at = 0u64;
+    while len - at >= 8 {
+        let mut head = [0u8; 16];
+        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut head[..8]).is_err() {
+            return false;
+        }
+        let size = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
+            0 => len - at,
+            1 => {
+                if f.read_exact(&mut head[8..]).is_err() {
+                    return false;
+                }
+                u64::from_be_bytes(head[8..].try_into().unwrap())
+            }
+            n => u64::from(n),
+        };
+        if size < 8 || size > len - at {
+            return false;
+        }
+        // The pictures and sound are left alone; what describes them is small.
+        if &head[4..8] != b"mdat" && &head[4..8] != b"free" && size <= 64 << 20 {
+            let mut b = vec![0u8; size as usize];
+            if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut b).is_err() {
+                return false;
+            }
+            let before = b.clone();
+            scrub_boxes(&mut b, 0);
+            if b != before && (f.seek(SeekFrom::Start(at)).is_err() || f.write_all(&b).is_err()) {
+                return false;
+            }
+        }
+        at += size;
+    }
+    f.sync_all().is_ok()
+}
+
 fn scrub_boxes(data: &mut [u8], depth: u32) {
     let mut at = 0usize;
     while data.len() - at >= 8 {
@@ -322,6 +366,26 @@ mod tests {
         b.extend_from_slice(kind);
         b.extend_from_slice(body);
         b
+    }
+
+    #[test]
+    fn a_big_mp4_on_disk_is_scrubbed_like_one_in_memory() {
+        let mut mvhd = vec![0, 0, 0, 0];
+        mvhd.extend_from_slice(&[0xAA; 8]);
+        mvhd.extend_from_slice(&[7; 8]);
+        let moov = mp4_box(b"moov", &[mp4_box(b"mvhd", &mvhd), mp4_box(b"udta", b"Pixel 9 Android 15")].concat());
+        let file = [mp4_box(b"ftyp", b"isom"), mp4_box(b"mdat", &[0x55; 4096]), moov, mp4_box(b"meta", b"me")].concat();
+        let mut expected = file.clone();
+        super::scrub_mp4(&mut expected);
+        let dir = std::env::temp_dir().join(format!("whisker-scrub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("v.mp4");
+        std::fs::write(&path, &file).unwrap();
+        assert!(super::scrub_mp4_file(&path));
+        let got = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, expected);
+        assert_ne!(got, file);
     }
 
     #[test]

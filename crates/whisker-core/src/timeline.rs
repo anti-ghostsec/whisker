@@ -1615,8 +1615,8 @@ pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>
     }
 }
 
-/// Most bytes we'll upload in one go, whatever the server allows: the
-/// file is held (and encrypted) in memory.
+/// Most bytes we'll upload in one go, whatever the server allows. (Files
+/// over [`FROM_DISK`] are sent from disk, not held in memory.)
 pub const MAX_UPLOAD: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The biggest upload `room`'s server takes (and we do).
@@ -1629,6 +1629,19 @@ async fn upload_limit(room: &Room) -> u64 {
 
 fn too_big(limit: u64) -> anyhow::Error {
     anyhow::anyhow!("that file is over {} MB, the most this server takes", limit / 1_048_576)
+}
+
+/// Files bigger than this (that aren't pictures) are sent straight from
+/// disk instead of being read into memory first.
+const FROM_DISK: u64 = 64 * 1024 * 1024;
+
+/// Whether the file at `path` starts the way a picture Whisker cleans does.
+async fn starts_as_picture(path: &Path) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut head = vec![0u8; 64];
+    let Ok(mut f) = tokio::fs::File::open(path).await else { return false };
+    let n = f.read(&mut head).await.unwrap_or(0);
+    crate::upload::is_picture(&head[..n])
 }
 
 /// Uploads a file from disk (prepared as `opts` say: see [`crate::upload`])
@@ -1647,11 +1660,24 @@ pub async fn upload_file(
     if meta.len() > limit {
         return Err(too_big(limit));
     }
-    let data = tokio::fs::read(path).await?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".into());
+    if meta.len() > FROM_DISK && !starts_as_picture(path).await {
+        let (path, opts2, name2) = (path.to_owned(), opts.clone(), name.clone());
+        let prepared = tokio::task::spawn_blocking(move || {
+            let is_video = mime_guess::from_path(&path).first().is_some_and(|m| m.type_() == mime_guess::mime::VIDEO);
+            let poster = is_video.then(|| video_poster(&path)).flatten();
+            crate::upload::prepare_file(&path, &name2, &opts2, poster)
+        })
+        .await?;
+        if let Some(why) = &prepared.unclean {
+            bail!("not sent: {why}. To send it as it is, turn off \"Remove metadata\" in Settings → Uploads");
+        }
+        return crate::upload::upload(room, prepared, opts.always_encrypt, progress).await;
+    }
+    let data = tokio::fs::read(path).await?;
     upload_bytes(room, &name, data, Some(path.to_owned()), opts, progress).await
 }
 
@@ -1998,6 +2024,7 @@ pub async fn send_voice(
         duration: Some(duration),
         thumb: None,
         unclean: None,
+        on_disk: None,
     };
     let MessageType::Audio(mut audio) = crate::upload::upload(room, prepared, opts.always_encrypt, |_| ()).await? else {
         bail!("the recording wasn't taken as sound");

@@ -15,7 +15,7 @@ const POSTER_GIVE_UP: Duration = Duration::from_secs(5);
 
 /// Hands these to the upload code, in place of ffmpeg.
 pub fn install() {
-    whisker_core::upload::set_media_tools(whisker_core::upload::MediaTools { poster, strip });
+    whisker_core::upload::set_media_tools(whisker_core::upload::MediaTools { poster, strip, strip_file });
 }
 
 /// A still from early in the video at `path` (a second in, skipping fade-ins;
@@ -99,12 +99,7 @@ fn decode_still(codec: &MediaCodec, ex: &Extractor, format: &mut MediaFormat, in
 /// muxer can't write (it writes MP4, 3GP and WebM) or when it fails.
 fn strip(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    let format = match ext.as_str() {
-        "mp4" | "m4v" | "mov" | "m4a" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4,
-        "3gp" | "3gpp" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_THREE_GPP,
-        "webm" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_WEBM,
-        _ => return None,
-    };
+    let format = muxer_format(&ext)?;
     // Private, and wiped when done.
     let dir = whisker_core::stores::scratch()?;
     let (src, dst) = (dir.path().join(format!("in.{ext}")), dir.path().join(format!("out.{ext}")));
@@ -119,6 +114,25 @@ fn strip(data: &[u8], name: &str, video: bool) -> Option<Vec<u8>> {
         crate::voice::scrub_mp4(&mut out);
     }
     (read && !out.is_empty()).then_some(out)
+}
+
+/// [`strip`] from the file `src` to `dst` (named for its type), for a big
+/// file that isn't held in memory.
+fn strip_file(src: &Path, dst: &Path, video: bool) -> bool {
+    let Some(format) = dst.extension().and_then(|e| e.to_str()).and_then(|e| muxer_format(&e.to_ascii_lowercase())) else { return false };
+    if !remux(src, dst, format, video) {
+        return false;
+    }
+    format == ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_WEBM || crate::voice::scrub_mp4_file(dst)
+}
+
+fn muxer_format(ext: &str) -> Option<ffi::OutputFormat> {
+    Some(match ext {
+        "mp4" | "m4v" | "mov" | "m4a" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4,
+        "3gp" | "3gpp" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_THREE_GPP,
+        "webm" => ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_WEBM,
+        _ => return None,
+    })
 }
 
 /// Copies `src`'s picture (when `video`) and sound tracks into `dst`.

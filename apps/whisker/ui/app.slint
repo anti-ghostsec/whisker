@@ -538,6 +538,9 @@ export global Player {
     in-out property <length> volume-x;
     in-out property <length> volume-y;
     in-out property <int> volume-ask;
+    // Closes the sound level (the chat scrolled, so it would be left
+    // behind where the speaker was).
+    in-out property <int> volume-close;
     // Counts touches of the level, to keep the controls up.
     in-out property <int> volume-touch;
     callback toggle-subtitles();
@@ -674,8 +677,15 @@ component VideoBar inherits Rectangle {
         if !root.tight: Clock { seconds: Player.duration; }
         Rectangle {
             width: 18px;
-            // Repeat: lit while videos start over at the end.
-            Text { text: "⟳"; color: Player.looping ? Theme.accent : #ffffff90; font-size: 15px; font-weight: 700; }
+            // Repeat: lit while videos start over at the end. Drawn, not a
+            // character: phones' fonts don't have one, and it showed nothing.
+            Path {
+                width: 16px; height: 16px;
+                viewbox-width: 16; viewbox-height: 16;
+                stroke: Player.looping ? Theme.accent : #ffffff90;
+                stroke-width: 1.8px;
+                commands: "M 13.5 8 A 5.5 5.5 0 1 1 11.4 3.7 M 9.2 1.6 L 12 4 L 8.8 5.6";
+            }
             TouchArea { mouse-cursor: pointer; clicked => { Player.toggle-loop(); } }
         }
         if Player.has-subtitles: Rectangle {
@@ -3099,6 +3109,8 @@ export component AppWindow inherits Window {
                             scrolled => {
                                 // Reading counts as use for auto-lock.
                                 root.activity();
+                                // The sound level stays with its video: it closes as the chat moves.
+                                Player.volume-close += 1;
                                 if Prefs.touch && abs(self.content-y - self.blur-from) > 24px { root.blur-request += 1; }
                                 // The bottom of what's drawn isn't the end while newer rows aren't drawn.
                                 root.stick-bottom = !root.has-newer && self.content-y <= self.visible-height - self.content-height + 40px;
@@ -5202,6 +5214,10 @@ export component AppWindow inherits Window {
     // the speaker that opened it, with Mute below the slider.
     property <int> volume-asked: Player.volume-ask;
     changed volume-asked => { volume-popup.show(); }
+    property <int> volume-closed: Player.volume-close;
+    changed volume-closed => { volume-popup.close(); }
+    property <bool> player-large: Player.large;
+    changed player-large => { volume-popup.close(); }
     volume-popup := PopupWindow {
         x: Player.volume-x - 22px;
         y: Player.volume-y - 186px;

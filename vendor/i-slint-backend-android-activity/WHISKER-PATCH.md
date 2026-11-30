@@ -115,5 +115,6 @@ Slint sizes a TextInput by its text without the word the keyboard is still
 composing. Some keyboards mark a whole paste from another app as that word,
 so the message box shrank to one line with the paste still showing, and the
 cursor went to the paste's start. `callback_update_text` now commits a
-"word" that runs over a line break or past 64 characters instead of showing
-it as one being composed.
+"word" with a space or line break in it, or longer than 64 characters,
+instead of showing it as one being composed (a short paste was held that
+way too, and broke scrolling and taps in the box as well).

@@ -757,13 +757,17 @@ fn callback_update_text<'local>(
     i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
             adaptor.show_cursor_handles.set(false);
-            // Whisker: a "word" being composed that runs over lines or goes on and on
-            // (some keyboards mark a whole paste from another app that way) is taken
-            // as written. Slint sizes the text box by the text without the word being
-            // composed, so the message box shrank to a line with the paste still in
-            // it, and the cursor went to the paste's start.
+            // Whisker: only a single word is shown as being composed. A "word" with
+            // spaces or line breaks in it, or one that goes on and on (keyboards mark
+            // a whole paste from another app that way, even a short one), is taken as
+            // written. Slint sizes and scrolls the text box by the text without the
+            // word being composed, and taps can't place the cursor inside it, so with
+            // a paste held that way the box shrank to a line, wouldn't scroll, took no
+            // taps, and the cursor went to the paste's start.
             let composing = text.get(preedit_start..preedit_end).unwrap_or_default();
-            let word = !composing.is_empty() && !composing.contains('\n') && composing.chars().count() <= 64;
+            let word = !composing.is_empty()
+                && !composing.chars().any(char::is_whitespace)
+                && composing.chars().count() <= 64;
             let event = if word {
                 // Whisker: Slint shows the word being composed at its cursor, so the
                 // cursor goes where the word starts. Upstream kept the keyboard's cursor,

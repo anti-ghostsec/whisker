@@ -304,7 +304,6 @@ component GeneralPage inherits VerticalLayout {
     callback set-change-voice(bool);
     callback check-relay();
     callback set-large-videos(bool);
-    callback set-autocorrect(bool);
     callback set-spell-check(bool);
     callback set-link-posters(bool);
     callback set-ask-file-servers(bool);
@@ -625,25 +624,9 @@ component GeneralPage inherits VerticalLayout {
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                Text { text: "Fix common typos as I type"; color: Theme.text; }
-                Text {
-                    text: "\"teh\" becomes \"the\", \"dont\" becomes \"don't\", a lone \"i\" becomes \"I\". Press Backspace straight after a fix to keep what you typed.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
-                }
-            }
-            Switch {
-                checked: Prefs.autocorrect;
-                toggled => { root.set-autocorrect(self.checked); }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
                 Text { text: "Underline spelling mistakes"; color: Theme.text; }
                 Text {
-                    text: "A red line goes under words that aren't in the dictionary once you stop typing. Right-click one for suggestions, or to add it to your dictionary (kept in your vault).";
+                    text: "A red line goes under words that aren't in the dictionary once you stop typing. Right-click one (on a computer) for suggestions, or to add it to your dictionary (kept in your vault).";
                     font-size: 11px; color: Theme.muted; wrap: word-wrap;
                 }
             }
@@ -1765,7 +1748,6 @@ export component SettingsPage inherits Rectangle {
     callback check-relay();
     callback set-large-videos(bool);
     callback set-clear-command(string);
-    callback set-autocorrect(bool);
     callback set-spell-check(bool);
     callback set-link-posters(bool);
     callback set-ask-file-servers(bool);
@@ -1888,7 +1870,6 @@ export component SettingsPage inherits Rectangle {
                             check-relay => { root.check-relay(); }
                             set-large-videos(b) => { root.set-large-videos(b); }
                             set-clear-command(t) => { root.set-clear-command(t); }
-                            set-autocorrect(b) => { root.set-autocorrect(b); }
                             set-spell-check(b) => { root.set-spell-check(b); }
                             set-link-posters(b) => { root.set-link-posters(b); }
                             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }

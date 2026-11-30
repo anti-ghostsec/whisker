@@ -240,6 +240,14 @@ class SlintInputView extends View {
             mHasPreedit = composingStart != composingEnd;
             rememberSent(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
             SlintAndroidJavaHelper.updateText(mText, mCursorPosition, mAnchorPosition, composingStart, composingEnd);
+            // Whisker: the keyboard is told where its own edit left the
+            // cursor and the word it's composing, as Android's own text boxes
+            // do after every edit. It wasn't (only Slint's own changes were
+            // reported), so the keyboard worked from where it guessed things
+            // were: its suggestions were for the wrong piece of the word or
+            // none at all, and it learned little of what was typed.
+            getContext().getSystemService(InputMethodManager.class).updateSelection(SlintInputView.this,
+                    mCursorPosition, mAnchorPosition, composingStart, composingEnd);
         }
 
         public void updateSelection() {

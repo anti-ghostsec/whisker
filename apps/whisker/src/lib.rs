@@ -24,7 +24,6 @@ mod settings;
 pub mod share;
 mod spaces;
 mod spell;
-#[cfg(not(target_os = "android"))]
 mod spell_marks;
 mod typeset;
 mod ui;
@@ -208,13 +207,6 @@ struct State {
     /// picked to send them.
     sharing: Vec<share::Shared>,
     share_account: Option<AccountId>,
-    /// The last typo fixed in the composer: (draft after the fix, draft
-    /// before it, the word typed), so Backspace can undo it.
-    autocorrected: Option<(String, String, String)>,
-    /// The composer's text as of the last keystroke (UI thread's view).
-    typed: String,
-    /// Words put back with Backspace: not fixed again this session.
-    no_fix: HashSet<String>,
     /// The rooms each space lists (from the server), with when they were fetched.
     space_rooms: HashMap<RoomKey, (Instant, Vec<timeline::SpaceRoom>)>,
     /// Rooms whose undecryptable messages are about to be fetched again.
@@ -7173,7 +7165,6 @@ impl Ctl {
         let _ = st.save(self.mgr.data_dir());
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_spell_check(on);
-            #[cfg(not(target_os = "android"))]
             spell_marks::set_on(&u, on);
         }
     }
@@ -7199,57 +7190,6 @@ impl Ctl {
                 self.status(format!("Couldn't save the word: {e:#}"));
             }
         }
-    }
-
-    fn set_autocorrect(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.autocorrect = on;
-        let _ = st.save(self.mgr.data_dir());
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_autocorrect(on);
-        }
-    }
-
-    /// Runs on the UI thread for every keystroke in the composer, so it sees
-    /// them in order. Returns the draft to show instead of `text`: a typo
-    /// just finished, fixed; or, on Backspace straight after a fix, the word
-    /// as typed (and that word isn't fixed again).
-    fn fix_typing(&self, text: &str) -> Option<String> {
-        let mut st = self.st.lock().unwrap();
-        let prev = std::mem::replace(&mut st.typed, text.to_owned());
-        if let Some((after, before, word)) = st.autocorrected.take()
-            && after.char_indices().last().is_some_and(|(i, _)| after[..i] == *text)
-        {
-            st.no_fix.insert(word.to_lowercase());
-            st.typed = before.clone();
-            return Some(before);
-        }
-        drop(st);
-        let new = self.autocorrect(&prev, text)?;
-        let mut st = self.st.lock().unwrap();
-        st.autocorrected = Some((new.clone(), prev.clone(), last_word(&prev).to_owned()));
-        st.typed = new.clone();
-        Some(new)
-    }
-
-    /// The draft with a just-finished typo fixed, if `text` is `prev` with
-    /// one word-ending character typed at the end.
-    fn autocorrect(&self, prev: &str, text: &str) -> Option<String> {
-        if !self.settings.lock().unwrap().autocorrect {
-            return None;
-        }
-        let end = text.strip_prefix(prev)?;
-        let mut cs = end.chars();
-        let (c, None) = (cs.next()?, cs.next()) else { return None };
-        if !autocorrect::ends_word(c) || prev.matches('`').count() % 2 == 1 {
-            return None;
-        }
-        let word = last_word(prev);
-        if self.st.lock().unwrap().no_fix.contains(&word.to_lowercase()) {
-            return None;
-        }
-        let fixed = autocorrect::fix(word)?;
-        Some(format!("{}{fixed}{c}", &prev[..prev.len() - word.len()]))
     }
 
     fn set_large_videos(&self, on: bool) {
@@ -9440,9 +9380,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_large_videos(prefs.large_videos);
     ui::LARGE_VIDEOS.store(prefs.large_videos, std::sync::atomic::Ordering::Relaxed);
     ui.set_voice_available(voice::available());
-    ui.global::<Prefs>().set_autocorrect(prefs.autocorrect);
     ui.global::<Prefs>().set_spell_check(prefs.spell_check);
-    #[cfg(not(target_os = "android"))]
     spell_marks::set_on(&ui, prefs.spell_check);
     ui.global::<Prefs>().set_link_posters(prefs.link_posters);
     ui.global::<Prefs>()
@@ -9864,10 +9802,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         let c = ctl.clone();
         ui.on_voice_send(move || c.voice_send());
         let c = ctl.clone();
-        ui.on_set_autocorrect(move |b| c.set_autocorrect(b));
-        let c = ctl.clone();
         ui.on_set_spell_check(move |b| c.set_spell_check(b));
-        #[cfg(not(target_os = "android"))]
         {
             let weak = ui.as_weak();
             ui.on_spell_refresh(move || {
@@ -9924,15 +9859,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     {
         let c = ctl.clone();
-        let weak = ui.as_weak();
         ui.on_draft_edited(move |t| {
-            let mut text = t.to_string();
-            if let (Some(new), Some(u)) = (c.fix_typing(&text), weak.upgrade()) {
-                u.set_draft(s(&new));
-                u.set_cursor_at(new.len() as i32);
-                u.set_cursor_request(u.get_cursor_request() + 1);
-                text = new;
-            }
+            let text = t.to_string();
             let c2 = c.clone();
             c.spawn(async move { c2.draft_edited(text).await });
         });
@@ -10384,6 +10312,55 @@ mod tests {
     /// On a phone, Go to from Room info: the chat isn't drawn while the
     /// panel is open, and comes back scrolled to the message, which stays
     /// in view while what's above it grows.
+    #[test]
+    fn the_message_box_keeps_its_size_when_deleting() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{Key, WindowEvent};
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let composer = || {
+            ElementHandle::find_by_element_type_name(&w, "TextInput")
+                .find(|t| t.accessible_description().as_deref() == Some("composer"))
+                .expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the composer is drawn")
+        };
+        w.set_focus_request(w.get_focus_request() + 1);
+        settle();
+        for (i, line) in ["one two three four five six seven", "", "eight nine ten eleven twelve", "thirteen fourteen fifteen", "", "sixteen seventeen eighteen nineteen twenty"].iter().enumerate() {
+            if i > 0 {
+                w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+                w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Return.into() });
+                w.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Return.into() });
+                w.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+            }
+            for ch in line.chars() {
+                w.window().dispatch_event(WindowEvent::KeyPressed { text: ch.to_string().into() });
+                w.window().dispatch_event(WindowEvent::KeyReleased { text: ch.to_string().into() });
+            }
+            settle();
+        }
+        settle();
+        let flick = |c: &ElementHandle| c.size().height;
+        let h1 = flick(&composer());
+        w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Backspace.into() });
+        w.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Backspace.into() });
+        settle();
+        let h2 = flick(&composer());
+        assert!(h2 + 1.0 >= h1, "the box shrank on a backspace ({h1} → {h2})");
+    }
+
     #[test]
     fn go_to_from_the_room_panel_on_a_phone() {
         use i_slint_backend_testing::ElementHandle;

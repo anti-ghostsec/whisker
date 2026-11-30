@@ -61,3 +61,11 @@ Flickable left the handle where it was, drawn over whatever was there now.
   `set_handles` (Java), which moves the handles only: the text and
   selection the keyboard has are left alone, so the typing fixes above
   aren't disturbed.
+
+## The keyboard hears about its own edits
+
+After every edit the keyboard makes, `SlintEditable.update` reports the
+cursor and the word being composed back to it (`updateSelection`), as
+Android's own text boxes do. Upstream only reported changes made on Slint's
+side, so the keyboard guessed where its edits had left things, and its
+suggestions suffered.

@@ -2781,7 +2781,6 @@ export component AppWindow inherits Window {
     callback call-hangup();
     callback call-mute();
     callback set-large-videos(bool);
-    callback set-autocorrect(bool);
     callback set-spell-check(bool);
     // Spell check: red lines under misspelled words in the composer, and
     // for the word right-clicked, suggestions (set just before the menu opens).
@@ -4395,7 +4394,6 @@ export component AppWindow inherits Window {
             set-change-voice(b) => { root.set-change-voice(b); }
             check-relay => { root.check-relay(); }
             set-large-videos(b) => { root.set-large-videos(b); }
-            set-autocorrect(b) => { root.set-autocorrect(b); }
             set-spell-check(b) => { root.set-spell-check(b); }
             set-link-posters(b) => { root.set-link-posters(b); }
             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }

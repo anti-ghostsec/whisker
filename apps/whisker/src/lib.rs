@@ -10591,6 +10591,35 @@ mod tests {
             ui::with(|m| m.messages.set_row_data(n, item(n, &short(n))));
             draw();
         }
+        // The New line comes and goes under a long message (with a day
+        // divider on the next one), after the room is drawn.
+        for day in ["", "Today"] {
+            ui::with(|m| {
+                m.messages.set_vec(
+                    (0..20)
+                        .map(|i| {
+                            let mut it = if i == 15 { item(i, long) } else { item(i, &short(i)) };
+                            if i == 16 {
+                                it.day = day.into();
+                            }
+                            it
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+            w.set_last_read_id("".into());
+            w.set_stick_bottom(true);
+            draw();
+            for (step, id) in [("line", "$e15"), ("gone", ""), ("again", "$e15")] {
+                w.set_last_read_id(id.into());
+                w.set_last_read_seen(false);
+                draw();
+                let a = find(long).expect("the long message is drawn");
+                let b = find(&short(16)).expect("the next message is drawn");
+                eprintln!("{day:?} {step}: {a:?} {b:?}");
+                assert!(a.0 + a.1 <= b.0 + 1.0, "{day:?} {step}: the next message covers the long one: {a:?} {b:?}");
+            }
+        }
         // Far out of view when it grows (as a message decrypted or edited
         // well up the room does), then scrolled to.
         ui::with(|m| m.messages.set_vec((0..200).map(|i| item(i, &short(i))).collect::<Vec<_>>()));

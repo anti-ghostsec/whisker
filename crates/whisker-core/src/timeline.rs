@@ -119,6 +119,14 @@ pub struct HistoryItem {
     pub dev_only: bool,
     /// A poll: `body` is its question.
     pub poll: Option<Box<crate::polls::Poll>>,
+    /// An `m.notice`: by Matrix convention a bot's or a server's words,
+    /// shown quieter than people's.
+    pub bot: bool,
+}
+
+/// Whether an event is an `m.notice` message.
+pub fn is_bot_notice(raw: &matrix_sdk::ruma::serde::Raw<AnySyncTimelineEvent>) -> bool {
+    raw.get_field::<serde_json::Value>("content").ok().flatten().is_some_and(|c| c["msgtype"] == "m.notice")
 }
 
 /// Element's warning shield on an encrypted message, in its lax mode: no
@@ -740,6 +748,7 @@ pub async fn history_within(room: &Room, from: Option<String>, limit: u32, reque
             out.insert(
                 0,
                 HistoryItem {
+                    bot: false,
                     event_id: id,
                     sender: room.own_user_id().to_owned(),
                     sender_name: None,
@@ -817,9 +826,58 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
     let mut reactions = Vec::new();
     let mut gone = Vec::new();
     let mut votes = Vec::new();
+    // A secure room's own events, oldest first: the room secrets handed
+    // out open the sealed messages after them.
+    let mut taken = Vec::with_capacity(msgs.chunk.len());
+    for ev in msgs.chunk.iter().rev() {
+        taken.push(crate::secure::take(room, ev.raw(), ev.encryption_info().map(|i| &**i)).await);
+    }
+    taken.reverse();
     // Newest first: an edit is seen before the message it changes.
-    for ev in &msgs.chunk {
-        match poll_event(room, ev.raw(), &mut profiles).await {
+    for (ev, taken) in msgs.chunk.iter().zip(taken) {
+        let opened;
+        let raw = match taken {
+            crate::secure::Taken::Plain => ev.raw(),
+            crate::secure::Taken::Opened(r) => {
+                opened = r;
+                &opened
+            }
+            crate::secure::Taken::Used => continue,
+            t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed) => {
+                let body = if matches!(t, crate::secure::Taken::Waiting) { crate::secure::WAITING } else { crate::secure::UNSEALED };
+                let (Ok(Some(event_id)), Ok(Some(sender)), Ok(Some(ts))) =
+                    (ev.raw().get_field::<OwnedEventId>("event_id"), ev.raw().get_field::<OwnedUserId>("sender"), ev.raw().get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"))
+                else {
+                    continue;
+                };
+                if !profiles.contains_key(&sender) {
+                    profiles.insert(sender.clone(), member_profile(room, &sender).await);
+                }
+                let (sender_name, sender_avatar) = profiles[&sender].clone();
+                out.push(HistoryItem {
+                    bot: false,
+                    edited: false,
+                    body: body.to_owned(),
+                    event_id,
+                    sender,
+                    sender_name,
+                    sender_avatar,
+                    ts,
+                    reply_to: None,
+                    media: None,
+                    notice: false,
+                    member: None,
+                    thread: None,
+                    pills: Vec::new(),
+                    shield: shield(ev.encryption_info().map(|i| &**i)),
+                    details: Vec::new(),
+                    dev_only: false,
+                    poll: None,
+                });
+                continue;
+            }
+        };
+        match poll_event(room, raw, &mut profiles).await {
             Some(PollEvent::Start(item)) => {
                 let mut item = *item;
                 item.shield = shield(ev.encryption_info().map(|i| &**i));
@@ -832,17 +890,17 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
             }
             None => {}
         }
-        let m = match ev.raw().deserialize() {
+        let m = match raw.deserialize() {
             Ok(AnySyncTimelineEvent::MessageLike(m)) if m.is_redacted() => {
                 gone.push(m.event_id().to_owned());
                 continue;
             }
             Ok(AnySyncTimelineEvent::MessageLike(m)) => m,
             Ok(AnySyncTimelineEvent::State(_)) => {
-                let Some(st) = state_event(ev.raw()) else { continue };
+                let Some(st) = state_event(raw) else { continue };
                 created |= matches!(st, AnySyncStateEvent::RoomCreate(_));
                 at_start |= created;
-                if let Some(item) = state_notice(room, ev.raw(), &st, &mut profiles).await {
+                if let Some(item) = state_notice(room, raw, &st, &mut profiles).await {
                     out.push(item);
                 }
                 continue;
@@ -850,7 +908,7 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
             // Doesn't read as the event it says it is: other apps show
             // nothing, so it can hide text.
             Err(_) => {
-                if let Some(item) = hidden_item(room, ev.raw(), &mut profiles).await {
+                if let Some(item) = hidden_item(room, raw, &mut profiles).await {
                     out.push(item);
                 }
                 continue;
@@ -875,7 +933,7 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
                 (m.event_id, m.sender, m.origin_server_ts, Parsed::New { body, is_text: false, reply_to: None, media: None, thread: None, pills: Vec::new() })
             }
             _ => {
-                if let Some(item) = hidden_item(room, ev.raw(), &mut profiles).await {
+                if let Some(item) = hidden_item(room, raw, &mut profiles).await {
                     out.push(item);
                 }
                 continue;
@@ -895,6 +953,7 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
         let (sender_name, sender_avatar) = profiles[&sender].clone();
         let edited = edits.remove(&(event_id.clone(), sender.clone()));
         out.push(HistoryItem {
+            bot: is_bot_notice(raw),
             edited: edited.is_some(),
             body: edited.unwrap_or(body),
             event_id,
@@ -961,6 +1020,7 @@ pub async fn hidden_item(
     }
     let (sender_name, sender_avatar) = profiles[&sender].clone();
     Some(HistoryItem {
+        bot: false,
         event_id,
         sender,
         sender_name,
@@ -1010,6 +1070,7 @@ pub async fn poll_event(
     }
     let (sender_name, sender_avatar) = profiles[&sender].clone();
     Some(PollEvent::Start(Box::new(HistoryItem {
+        bot: false,
         event_id,
         sender,
         sender_name,
@@ -1069,6 +1130,7 @@ pub async fn state_notice(
     let (sender_name, sender_avatar) = profiles.get(ev.sender()).cloned().unwrap_or_default();
     let who = sender_name.clone().unwrap_or_else(|| ev.sender().localpart().to_owned());
     Some(HistoryItem {
+        bot: false,
         event_id: ev.event_id().to_owned(),
         sender: ev.sender().to_owned(),
         sender_name,
@@ -1121,6 +1183,7 @@ pub async fn notice_item(
         _ => None,
     };
     Some(HistoryItem {
+        bot: false,
         event_id: ev.event_id().to_owned(),
         sender: ev.sender().to_owned(),
         sender_name,
@@ -1145,7 +1208,15 @@ pub async fn notice_item(
 /// a message that isn't among the loaded ones.
 pub async fn message_text(room: &Room, id: &EventId) -> Result<(String, String)> {
     let ev = room.event(id, None).await?;
-    let (sender, body) = match ev.raw().deserialize()? {
+    let raw = match crate::secure::opened(room, &ev).await {
+        Ok(r) => r,
+        Err(e) => {
+            let sender = ev.raw().get_field::<OwnedUserId>("sender").ok().flatten().ok_or(e)?;
+            let name = member_profile(room, &sender).await.0.unwrap_or_else(|| sender.localpart().to_owned());
+            return Ok((name, crate::secure::WAITING.to_owned()));
+        }
+    };
+    let (sender, body) = match raw.deserialize()? {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m))) => {
             let (Parsed::New { body, .. } | Parsed::Edit { body, .. }) = parse(&m.content);
             (m.sender, body)
@@ -1218,18 +1289,23 @@ pub async fn send_text(room: &Room, text: &str, reply_to: Option<&EventId>, ment
     let txn = matrix_sdk::ruma::TransactionId::new();
     let mut tries = 0;
     let sent = loop {
-        match room.send(content.clone()).with_transaction_id(txn.clone()).with_request_config(config).await {
+        match crate::secure::send_content(room, content.clone(), Some(&txn), Some(config)).await {
             Ok(sent) => break sent,
-            Err(e) if tries < 3 && is_network_error(&e) => {
+            Err(e) if tries < 3 && e.downcast_ref::<matrix_sdk::Error>().is_some_and(is_network_error) => {
                 tries += 1;
                 tracing::debug!("sending broke off ({e}); trying again");
                 tokio::time::sleep(std::time::Duration::from_secs(2 * tries)).await;
             }
-            Err(e) => return Err(network_error(e)),
+            Err(e) => {
+                return Err(match e.downcast::<matrix_sdk::Error>() {
+                    Ok(e) => network_error(e),
+                    Err(e) => e,
+                });
+            }
         }
     };
     tracing::debug!(room = %room.room_id(), ms = started.elapsed().as_millis() as u64, "message sent (incl. encryption setup)");
-    Ok(sent.response.event_id)
+    Ok(sent)
 }
 
 /// How messages are sent: given time for a slow server or connection
@@ -1253,8 +1329,7 @@ pub async fn send_hidden(room: &Room, text: &str, media: Option<MessageType>, th
             "m.in_reply_to": { "event_id": latest },
         });
     }
-    let res = room.send_raw(HIDDEN_TYPE, content).with_request_config(send_config()).await?;
-    Ok(res.response.event_id)
+    crate::secure::send(room, HIDDEN_TYPE, content, None, Some(send_config())).await
 }
 
 /// A hidden event's content: `{"body": text}`, or a file message's fields.
@@ -1483,15 +1558,19 @@ pub async fn send_in_thread(room: &Room, root: &EventId, latest: &EventId, text:
     use matrix_sdk::ruma::events::relation::Thread;
     let mut content: RoomMessageEventContent = text_content(text, text).into();
     content.relates_to = Some(Relation::Thread(Thread::plain(root.to_owned(), latest.to_owned())));
-    let config = send_config();
-    Ok(room.send(content).with_request_config(config).await?.response.event_id)
+    crate::secure::send_content(room, content, None, Some(send_config())).await
 }
 
 /// Replaces the text of one of our own messages.
 pub async fn edit_text(room: &Room, target: &EventId, text: &str) -> Result<()> {
     let new = text_content(text, text);
+    if crate::secure::known_kind(room).await.is_ok_and(|k| k.pq) {
+        // The SDK can't read the sealed message to check it: made here.
+        check_own_message(room, target).await?;
+        return send_replacement(room, target, serde_json::to_value(&new)?).await;
+    }
     let content = room.make_edit_event(target, EditedContent::RoomMessage(new)).await.map_err(|e| anyhow!("couldn't edit: {e}"))?;
-    room.send(content).await?;
+    crate::secure::send_content(room, content, None, Some(send_config())).await?;
     Ok(())
 }
 
@@ -1500,13 +1579,66 @@ pub async fn edit_text(room: &Room, target: &EventId, text: &str) -> Result<()> 
 pub async fn edit_caption(room: &Room, target: &EventId, caption: &str) -> Result<()> {
     use matrix_sdk::ruma::events::room::message::FormattedBody;
     let caption = caption.trim();
+    if crate::secure::known_kind(room).await.is_ok_and(|k| k.pq) {
+        let mut new = check_own_message(room, target).await?;
+        let Some(obj) = new.as_object_mut() else { bail!("couldn't edit: that message doesn't read") };
+        obj.remove("m.relates_to");
+        obj.remove("m.new_content");
+        obj.remove("m.mentions");
+        // The file's name stays; the caption is the body beside it.
+        let name = obj.get("filename").or_else(|| obj.get("body")).and_then(|v| v.as_str()).unwrap_or("file").to_owned();
+        obj.remove("format");
+        obj.remove("formatted_body");
+        if caption.is_empty() {
+            obj.insert("body".into(), name.into());
+            obj.remove("filename");
+        } else {
+            obj.insert("body".into(), caption.into());
+            obj.insert("filename".into(), name.into());
+            if let Some(f) = FormattedBody::markdown(caption) {
+                obj.insert("format".into(), "org.matrix.custom.html".into());
+                obj.insert("formatted_body".into(), f.body.into());
+            }
+        }
+        return send_replacement(room, target, new).await;
+    }
     let edit = EditedContent::MediaCaption {
         caption: (!caption.is_empty()).then(|| caption.to_owned()),
         formatted_caption: FormattedBody::markdown(caption),
         mentions: None,
     };
     let content = room.make_edit_event(target, edit).await.map_err(|e| anyhow!("couldn't edit: {e}"))?;
-    room.send(content).await?;
+    crate::secure::send_content(room, content, None, Some(send_config())).await?;
+    Ok(())
+}
+
+/// The content of one of our own messages, read through a secure room's
+/// seal (for an edit, which only its sender may make).
+async fn check_own_message(room: &Room, target: &EventId) -> Result<serde_json::Value> {
+    let ev = room.event(target, None).await.map_err(|e| anyhow!("couldn't edit: {e}"))?;
+    let raw = crate::secure::opened(room, &ev).await.map_err(|e| anyhow!("couldn't edit: {e:#}"))?;
+    let v: serde_json::Value = serde_json::from_str(raw.json().get())?;
+    if v["sender"].as_str() != Some(room.own_user_id().as_str()) {
+        bail!("couldn't edit: only your own messages can be changed");
+    }
+    if v["type"] != "m.room.message" {
+        bail!("couldn't edit: that isn't a message");
+    }
+    Ok(v["content"].clone())
+}
+
+/// Sends `new` (a message's content) as the replacement of `target`.
+async fn send_replacement(room: &Room, target: &EventId, new: serde_json::Value) -> Result<()> {
+    let mut content = new.clone();
+    if let Some(body) = new["body"].as_str() {
+        content["body"] = format!("* {body}").into();
+    }
+    if let Some(f) = new["formatted_body"].as_str() {
+        content["formatted_body"] = format!("* {f}").into();
+    }
+    content["m.new_content"] = new;
+    content["m.relates_to"] = serde_json::json!({ "rel_type": "m.replace", "event_id": target });
+    crate::secure::send(room, "m.room.message", content, None, Some(send_config())).await?;
     Ok(())
 }
 
@@ -1521,11 +1653,10 @@ pub async fn react(room: &Room, target: &EventId, key: &str) -> Result<OwnedEven
         if let Some(n) = name {
             content["shortcode"] = n.into();
         }
-        return Ok(room.send_raw("m.reaction", content).with_request_config(send_config()).await?.response.event_id);
+        return crate::secure::send(room, "m.reaction", content, None, Some(send_config())).await;
     }
     let content = ReactionEventContent::new(Annotation::new(target.to_owned(), key.to_owned()));
-    let config = send_config();
-    Ok(room.send(content).with_request_config(config).await?.response.event_id)
+    crate::secure::send_content(room, content, None, Some(send_config())).await
 }
 
 /// Posts a copy of a message from `from` into `to`. A plain file is
@@ -1545,7 +1676,8 @@ pub async fn forward(
         Some(body) => RoomMessageEventContent::text_plain(body),
         None => {
             let ev = from.event(event_id, None).await.context("couldn't fetch that message")?;
-            let mut content = match ev.raw().deserialize().context("couldn't read that message")? {
+            let raw = crate::secure::opened(from, &ev).await?;
+            let mut content = match raw.deserialize().context("couldn't read that message")? {
                 AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m))) => m.content,
                 AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(_)) => {
                     bail!("this message can't be forwarded: this device doesn't have its key")
@@ -1572,8 +1704,7 @@ pub async fn forward(
             content
         }
     };
-    let config = send_config();
-    Ok(to.send(content).with_request_config(config).await?.response.event_id)
+    crate::secure::send_content(to, content, None, Some(send_config())).await
 }
 
 /// Deletes (redacts) up to `limit` of a room's newest messages, reactions

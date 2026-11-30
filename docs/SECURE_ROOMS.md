@@ -1,0 +1,162 @@
+# Secure rooms (experimental)
+
+Two options when creating a private, encrypted room. Both are fixed when the
+room is made and can't be turned off later, so nobody can quietly downgrade a
+room.
+
+- **Hide the room's name, topic and picture** from servers (MSC4362,
+  "encrypted state events"). Element can read these rooms with its labs
+  option turned on; other apps show a room with no name.
+- **Post-quantum lock** (Whisker only). Every message gets a second lock,
+  ML-KEM-768 (FIPS 203), under the usual Megolm encryption. Apps other than
+  Whisker can't read these rooms at all. When they join, they're shown a
+  notice that says so.
+
+## What each protects against
+
+Megolm room keys reach each device inside Olm envelopes made with
+Curve25519. Someone who records those envelopes now could open them once a
+large quantum computer exists ("harvest now, decrypt later"). That would give
+them the room keys and every message. The messages themselves are AES-256,
+which quantum computers don't break.
+
+The post-quantum lock stops that recorded traffic from being read later. To
+read a message, an attacker has to break Megolm/Olm *and* ML-KEM. If either
+one holds, the message stays locked, so a room with the lock is never weaker
+than one without.
+
+What it doesn't protect against:
+
+- **An active quantum attacker** who forges signatures while the room is in
+  use (Ed25519 signs device keys and Megolm sessions). That needs a quantum
+  computer during the conversation, not later. Signal's PQXDH has the same
+  limit.
+- **Membership and power levels.** Servers have to read these to decide who
+  may join, post or kick, so they stay readable. The same goes for when
+  messages are sent, their sizes, and who sends them.
+- **A member's own device.** Anyone who can read the room can copy what they
+  read.
+
+## Post-quantum lock
+
+### Keys
+
+Each Whisker device, for each account, has its own ML-KEM-768 key pair
+(RustCrypto `ml-kem`; Whisker doesn't implement the primitive itself).
+
+- **Where the private half lives.** Only its 64-byte seed is kept, inside
+  the vault, never on a server and never in key backup.
+- **How the public half is announced.** It goes out in each secure room as a
+  Megolm-encrypted `org.whisker.pq.device` event: `{device_id, key}`.
+  Receivers accept a key only when the SDK says the event really came from
+  that user's device (its `EncryptionInfo` names that sender and device,
+  with no verification problem). The device must also be cross-signed by
+  its owner, and the owner's cross-signing identity must be one you verified
+  or the first one Whisker saw for them: an identity that changed without
+  being verified gets no secrets. This ties the key to the device the
+  same way the device's own Matrix keys are tied to it, so a server can't
+  swap in its own key.
+- **When it's announced.** On joining or creating the room, and again when
+  someone new joins (members who joined later can't see older events).
+
+### Room secrets (epochs)
+
+A secure room's messages are locked with a room secret: 32 random bytes,
+with a random id. Each secret is called an epoch.
+
+**Handing a secret out.** The sender sends an `org.whisker.pq.keys` event
+(Megolm-encrypted). For each recipient device it holds:
+
+- `kem`: an ML-KEM encapsulation to that device's key;
+- `wrapped`: the secret under XChaCha20-Poly1305. The key is
+  HKDF-SHA256 of the shared secret, with info
+  `"whisker pq v1 wrap" | room | epoch | sender | recipient`.
+
+A big room needs several of these events, because each event must stay
+under the server's size limit.
+
+**When a new epoch starts.** Before sending, Whisker compares the devices
+that should be able to read with those the current epoch went to. If anyone
+left or was removed, or anyone new appeared (a new member or a new device),
+it starts a new epoch.
+
+- People who leave can't read what comes after.
+- People who join, and new devices, can't read what came before.
+- Two people may start an epoch at the same moment. Both stay valid,
+  because every epoch has its own id.
+
+**Where secrets are kept.** Every epoch's secret stays in the vault, so
+older messages can still be read. None go to the server-side key backup,
+which is protected only by Curve25519 math. Someone who breaks the backup
+therefore still meets the post-quantum lock.
+
+### Messages
+
+Every event Whisker sends in a secure room is wrapped: messages, files,
+replies, edits, reactions, polls, stickers, voice, hidden messages and call
+signalling. A wrapped event looks like this:
+
+```
+type: org.whisker.pq.message
+content: { v: 1, epoch, nonce, ct, m.relates_to? }
+```
+
+`ct` is XChaCha20-Poly1305 over `{type, content}` (the real event). The key
+is HKDF-SHA256 of the epoch's secret, with info `"whisker pq v1 msg" | room`.
+The AAD is `room | sender | epoch`. When unwrapping, Whisker checks that the
+event's actual sender matches the AAD.
+
+`m.relates_to` (threads, replies, edits, reactions) is copied outside the
+lock so servers can group them. It was already readable under plain Megolm,
+so this reveals nothing new.
+
+A file's own key is inside `ct`, so the file is covered by the lock too.
+
+**When something can't be read.** A message whose epoch hasn't reached this
+device shows as "waiting for its post-quantum key", and it's read again
+when the key arrives. Nothing is ever sent unwrapped in a secure room. If
+there's no epoch to use, the send fails.
+
+**When something arrives unwrapped.** A message, sticker or poll that comes
+without the lock (sent from another app, or put in by a server) shows only
+a warning in its place. Unwrapped reactions, votes and call signalling are
+dropped. A wrapped message is opened only when Megolm says it really came
+from the sender it names, so nobody can replay someone else's.
+
+### The room itself
+
+- The `m.room.create` content says `"org.whisker.secure": {"v": 1, "pq": true}`.
+  This content can't be changed after the room is made.
+- At creation, Whisker sends one ordinary encrypted notice saying the room
+  needs Whisker. Other apps can read that notice, so someone opening the
+  room in another app learns why it looks empty.
+- Room info shows how many devices in the room can't read it.
+
+## Hidden name, topic and picture
+
+- The `m.room.encryption` content has
+  `"io.element.msc4362.encrypt_state_events": true`, and the create content
+  has `"org.whisker.secure": {..., "state": true}`.
+- matrix-sdk (`experimental-encrypted-state-events`) encrypts state as it's
+  sent and decrypts it as it syncs.
+- The name and topic are left out of the createRoom request. If they were
+  in it, the server would make them in plaintext. They're sent as encrypted
+  state once the room exists.
+- The picture is an encrypted file, and its key is in the encrypted state.
+- Create, member, join-rule and power-level events stay readable, because
+  servers need them.
+
+## Not done yet
+
+- Room pictures: in a room with a hidden name, setting a picture is refused
+  for now. The picture file itself would be stored in plaintext on the
+  server; only its address would be hidden.
+- Devices must be cross-signed by their owner to receive a room's secrets.
+  A device its owner hasn't verified can't read the room.
+
+- A new device of yours doesn't get your old epochs, so it can't read the
+  room's earlier messages. A later version can pass them between your own
+  cross-signed devices, under ML-KEM.
+- The post-quantum lock covers events only, not the room's state.
+- No outside review yet. Get the design and code checked by someone who
+  knows cryptography before relying on it.

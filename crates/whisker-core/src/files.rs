@@ -1077,8 +1077,7 @@ pub async fn send_linked(room: &Room, mxc: &MxcUri, file: &LinkedFile, details: 
     if let Some(r) = reply_to {
         content.relates_to = Some(Relation::Reply(Reply::new(InReplyTo::new(r.to_owned()))));
     }
-    let config = crate::timeline::send_config();
-    Ok(room.send(content).with_request_config(config).await?.response.event_id)
+    crate::secure::send_content(room, content, None, Some(crate::timeline::send_config())).await
 }
 
 /// Re-posts the file of message `event` in `from` into `to`: a plain file as
@@ -1095,7 +1094,8 @@ pub async fn share_file_of(
 ) -> Result<Option<OwnedEventId>> {
     use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent};
     let ev = from.event(event, None).await.context("couldn't fetch that message")?;
-    let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m)))) = ev.raw().deserialize() else {
+    let raw = crate::secure::opened(from, &ev).await?;
+    let Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m)))) = raw.deserialize() else {
         return Ok(None);
     };
     if !matches!(m.content.msgtype, MessageType::Image(_) | MessageType::Video(_) | MessageType::Audio(_) | MessageType::File(_)) {
@@ -1109,8 +1109,7 @@ pub async fn share_file_of(
     if let Some(r) = reply_to {
         content.relates_to = Some(Relation::Reply(Reply::new(InReplyTo::new(r.to_owned()))));
     }
-    let config = crate::timeline::send_config();
-    Ok(Some(to.send(content).with_request_config(config).await?.response.event_id))
+    Ok(Some(crate::secure::send_content(to, content, None, Some(crate::timeline::send_config())).await?))
 }
 
 /// Whether a message's file (or its preview picture) is encrypted, so

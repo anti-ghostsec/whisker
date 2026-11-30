@@ -26,7 +26,10 @@ ctr = "0.10.1"
 eyeball = "0.8.8"
 # Same version matrix-sdk-sqlite uses, for consistent snapshots of its databases.
 rusqlite = { version = "0.40.2", default-features = false }
-matrix-sdk.workspace = true
+matrix-sdk = { workspace = true, features = ["experimental-encrypted-state-events"] }
+# Secure rooms' post-quantum lock (FIPS 203 ML-KEM-768) and key derivation.
+ml-kem = { version = "0.3.2", features = ["getrandom", "zeroize"] }
+hkdf = "0.12.4"
 # Its media decryptor, which matrix-sdk doesn't re-export.
 matrix-sdk-base = { version = "0.19.1", default-features = false, features = ["e2e-encryption"] }
 reqwest.workspace = true

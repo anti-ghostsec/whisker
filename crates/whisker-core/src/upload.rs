@@ -1213,12 +1213,7 @@ pub async fn post(room: &Room, message: MessageType) -> Result<OwnedEventId> {
         .timeout(Duration::from_secs(90))
         .retry_limit(6)
         .max_retry_time(Duration::from_secs(120));
-    Ok(room
-        .send(RoomMessageEventContent::new(message))
-        .with_request_config(config)
-        .await?
-        .response
-        .event_id)
+    crate::secure::send_content(room, RoomMessageEventContent::new(message), None, Some(config)).await
 }
 
 /// Posts an uploaded file's message as a reply to `reply_to` (shown as
@@ -1250,12 +1245,7 @@ pub async fn post_reply(
         .timeout(Duration::from_secs(90))
         .retry_limit(6)
         .max_retry_time(Duration::from_secs(120));
-    Ok(room
-        .send(content)
-        .with_request_config(config)
-        .await?
-        .response
-        .event_id)
+    crate::secure::send_content(room, content, None, Some(config)).await
 }
 
 /// Puts a caption on an uploaded file's message, the way the spec (and

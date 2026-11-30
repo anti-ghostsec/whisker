@@ -140,7 +140,7 @@ pub fn event(said: &Said) -> (&'static str, Value) {
 /// Says `said` in `room` (encrypted when the room is).
 pub async fn send(room: &Room, said: &Said) -> Result<()> {
     let (kind, content) = event(said);
-    room.send_raw(kind, content).await?;
+    crate::secure::send(room, kind, serde_json::to_value(&content)?, None, None).await?;
     Ok(())
 }
 

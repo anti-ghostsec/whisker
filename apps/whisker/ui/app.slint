@@ -206,6 +206,10 @@ export struct MessageItem {
     id: string,
     // A room event ("Alice joined"), drawn as a small grey line.
     notice: bool,
+    // An m.notice (a bot's or server's message): drawn smaller and dimmer,
+    // or folded to `bot-line` (its first line) when notices are collapsed.
+    bot: bool,
+    bot-line: string,
     // Developer mode: what a room event changed, the first few lines, and
     // how many more there are.
     details: string,
@@ -402,6 +406,8 @@ export struct RoomDetails {
     encrypted: bool,
     join-rule: string,
     history: string,
+    /// What a secure room hides and locks (empty for other rooms).
+    secure: string,
     members: string,
     can-edit: bool,
     can-set-avatar: bool,
@@ -450,6 +456,8 @@ export struct EmojiItem {
 component Blocks inherits VerticalLayout {
     in property <[Block]> blocks;
     in property <bool> faint;
+    // A notice: smaller and dimmer.
+    in property <bool> quiet;
     // Exact width the text gets. Passed down so wrapped text measures its
     // height at the width it will really have.
     in property <length> avail;
@@ -475,7 +483,8 @@ component Blocks inherits VerticalLayout {
             StyledText {
                 width: b.kind == 1 ? root.avail - 11px : root.avail;
                 text: b.rich;
-                default-color: b.kind == 1 || root.faint ? Theme.muted : Theme.text;
+                default-color: b.kind == 1 || root.faint || root.quiet ? Theme.muted : Theme.text;
+                default-font-size: root.quiet ? 12px : 14px;
                 link-color: Theme.accent;
                 link-clicked(l) => { root.link(l); }
                 // Selectable with the mouse, like the rest of the text (a
@@ -500,8 +509,9 @@ component Blocks inherits VerticalLayout {
             accessible-description: "sel|" + root.key + "|" + (i + 1);
             single-line: false;
             wrap: word-wrap;
-            color: root.faint ? Theme.muted : Theme.text;
+            color: root.faint || root.quiet ? Theme.muted : Theme.text;
             font-italic: root.faint;
+            font-size: root.quiet ? 12px : 14px;
             selection-background-color: Theme.accent.transparentize(0.55);
             changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
             changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
@@ -642,89 +652,94 @@ component SeekTrack inherits Rectangle {
     TouchArea { mouse-cursor: pointer; clicked => { Player.seek(self.mouse-x / max(1px, self.width)); } }
 }
 
-// A vertical sound level slider: drag (or tap) along it; the level is
+// A sound level slider, across: drag (or tap) along it; the level is
 // passed on when it's let go.
 component VolumeSlider inherits Rectangle {
     in-out property <int> value;
     callback committed(int);
     // Any touch on it (to keep it open).
     callback touched();
-    width: 36px;
-    height: 130px;
-    property <length> pad: 12px;
-    property <length> track: self.height - 2 * self.pad;
-    function at(y: length) {
-        root.value = round(max(0, min(100, (1 - (y - root.pad) / root.track) * 100)));
+    in property <color> track-color: #ffffff40;
+    height: 24px;
+    min-width: 60px;
+    property <length> pad: 8px;
+    property <length> track: self.width - 2 * self.pad;
+    function at(x: length) {
+        root.value = round(max(0, min(100, (x - root.pad) / max(1px, root.track) * 100)));
     }
     Rectangle {
-        x: (parent.width - 4px) / 2;
-        y: root.pad;
-        width: 4px;
-        height: root.track;
+        x: root.pad;
+        y: (parent.height - 4px) / 2;
+        width: root.track;
+        height: 4px;
         border-radius: 2px;
-        background: #ffffff40;
+        background: root.track-color;
         Rectangle {
-            y: parent.height * (1 - root.value / 100);
-            height: parent.height * root.value / 100;
+            x: 0;
+            width: parent.width * root.value / 100;
             border-radius: 2px;
             background: Theme.accent;
         }
     }
     Rectangle {
-        width: 16px;
-        height: 16px;
-        border-radius: 8px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
         background: white;
-        x: (parent.width - self.width) / 2;
-        y: root.pad + root.track * (1 - root.value / 100) - self.height / 2;
+        border-width: 1px;
+        border-color: #00000040;
+        y: (parent.height - self.height) / 2;
+        x: root.pad + root.track * root.value / 100 - self.width / 2;
     }
     TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => {
             root.touched();
             if e.kind == PointerEventKind.down {
-                root.at(self.mouse-y);
+                root.at(self.mouse-x);
             } else if e.kind == PointerEventKind.up {
                 root.committed(root.value);
             }
         }
         moved => {
-            if self.pressed { root.at(self.mouse-y); root.touched(); }
+            if self.pressed { root.at(self.mouse-x); root.touched(); }
+        }
+    }
+}
+
+// The sound level of whatever's playing, in place of the controls it was
+// opened from (a speaker button): mute, the level, and close. Drawn where
+// the controls are, not as a popup (those came up far above the video in
+// the scrolled chat on phones).
+component VolumeStrip inherits Rectangle {
+    // Over a video (white on black), or in a message (the theme's colours).
+    in property <bool> on-video: true;
+    callback done();
+    property <color> ink: root.on-video ? white : Theme.text;
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 44px;
+            Text { text: Player.muted ? "Unmute" : "Mute"; color: Player.muted ? Theme.accent : root.ink; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { Player.volume-touch += 1; Player.mute(); } }
+        }
+        VolumeSlider {
+            horizontal-stretch: 1;
+            track-color: root.on-video ? #ffffff40 : Theme.border;
+            value: Player.muted ? 0 : Player.volume;
+            committed(v) => { Player.set-volume(v); }
+            touched => { Player.volume-touch += 1; }
+        }
+        Text { width: 30px; text: Player.muted ? "off" : Player.volume + "%"; color: root.ink; font-size: 10px; horizontal-alignment: right; vertical-alignment: center; }
+        Rectangle {
+            width: 22px;
+            Text { text: "✕"; color: root.ink; font-size: 12px; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.done(); } }
         }
     }
 }
 
 // Play/pause, time, seek bar, length, repeat, subtitles, sound and size, over a playing video.
-// The sound level of whatever's playing, opened from a speaker button and
-// shown just above it (a popup of that button, so it's where the button
-// is: worked out from the window instead, it came up far above the video
-// inside the scrolled chat). It closes when the chat scrolls.
-component VolumeLevel inherits Rectangle {
-        Rectangle {
-            border-radius: 10px;
-            background: #000000d0;
-            VerticalLayout {
-                padding-top: 6px;
-                padding-bottom: 6px;
-                alignment: center;
-                Text { text: Player.muted ? "off" : Player.volume + "%"; color: white; font-size: 10px; horizontal-alignment: center; }
-                HorizontalLayout {
-                    alignment: center;
-                    VolumeSlider {
-                        value: Player.muted ? 0 : Player.volume;
-                        committed(v) => { Player.set-volume(v); }
-                        touched => { Player.volume-touch += 1; }
-                    }
-                }
-                Rectangle {
-                    height: 22px;
-                    Text { text: Player.muted ? "Unmute" : "Mute"; color: Player.muted ? Theme.accent : white; font-size: 10px; font-weight: 600; }
-                    TouchArea { mouse-cursor: pointer; clicked => { Player.volume-touch += 1; Player.mute(); } }
-                }
-            }
-        }
-}
-
 component VideoBar inherits Rectangle {
     in property <string> id;
     // Narrow (upright phone videos): the seek bar gets a row of its own,
@@ -737,6 +752,12 @@ component VideoBar inherits Rectangle {
     background: #000000a0;
     // Clicks on the bar itself don't pause.
     TouchArea {}
+    // The sound level shows in place of the controls (see VolumeStrip).
+    property <bool> sound-open;
+    property <int> closer: Player.volume-close;
+    changed closer => { root.sound-open = false; }
+    property <bool> large: Player.large;
+    changed large => { root.sound-open = false; }
     // Lets the controls hide again a few seconds after the level was last touched.
     property <int> idle;
     property <int> touches: Player.volume-touch;
@@ -746,7 +767,7 @@ component VideoBar inherits Rectangle {
         running: Player.bar-hold;
         triggered => {
             root.idle += 1;
-            if root.idle >= 4 { Player.bar-hold = false; }
+            if root.idle >= 4 { Player.bar-hold = false; root.sound-open = false; }
         }
     }
     if root.stacked: SeekTrack { x: 10px; y: 2px; width: parent.width - 20px; height: 24px; }
@@ -854,24 +875,12 @@ component VideoBar inherits Rectangle {
                 stroke-width: 1.5px;
                 commands: Player.muted ? "M 10.5 4.5 L 15 9.5 M 15 4.5 L 10.5 9.5" : "M 10.5 4.5 Q 12.5 7 10.5 9.5 M 12.5 2.5 Q 16 7 12.5 11.5";
             }
-            level := PopupWindow {
-                x: (parent.width - 44px) / 2;
-                y: -186px;
-                width: 44px;
-                height: 180px;
-                close-policy: close-on-click-outside;
-                VolumeLevel {}
-            }
-            property <int> closer: Player.volume-close;
-            changed closer => { level.close(); }
-            property <bool> large: Player.large;
-            changed large => { level.close(); }
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     root.idle = 0;
                     Player.bar-hold = true;
-                    level.show();
+                    root.sound-open = true;
                 }
             }
         }
@@ -889,6 +898,13 @@ component VideoBar inherits Rectangle {
             }
             TouchArea { mouse-cursor: pointer; clicked => { Player.set-large(!Player.large); } }
         }
+    }
+    if root.sound-open: Rectangle {
+        y: root.height - 30px;
+        height: 30px;
+        background: #000000e0;
+        TouchArea {}
+        VolumeStrip { x: 8px; width: parent.width - 16px; done => { root.sound-open = false; } }
     }
 }
 
@@ -909,6 +925,13 @@ component MessageRow inherits Rectangle {
     callback show-readers([Reader]);
     // Phones: held down, for the big menu that slides up (see MessageSheet).
     callback hold(MessageItem);
+    // The sound level shows in place of the playing file's progress.
+    property <bool> sound-open;
+    property <int> sound-closer: Player.volume-close;
+    changed sound-closer => { root.sound-open = false; }
+    // A folded notice opened (by its id: rows are reused for others).
+    property <string> open-id;
+    property <bool> folded: root.item.bot && Prefs.collapse-notices && root.open-id != root.item.id;
     // Held long enough: the menu is up, and the tap that ends it is dropped
     // (until the next press).
     property <bool> held;
@@ -1201,8 +1224,10 @@ component MessageRow inherits Rectangle {
                                     spacing: 4px;
                                     Text { text: root.item.media-name; color: Theme.text; overflow: elide; font-weight: 600; }
                                     if !root.sounding: Text { text: root.item.media-info; color: Theme.muted; font-size: 11px; }
+                                    // The sound level, in place of the line below.
+                                    if root.sounding && root.sound-open: VolumeStrip { height: 24px; on-video: false; done => { root.sound-open = false; } }
                                     // Where it's got to: tap the line to jump there.
-                                    if root.sounding: HorizontalLayout {
+                                    if root.sounding && !root.sound-open: HorizontalLayout {
                                         spacing: 8px;
                                         Rectangle {
                                             horizontal-stretch: 1;
@@ -1231,23 +1256,11 @@ component MessageRow inherits Rectangle {
                                         Rectangle {
                                             width: 22px;
                                             Text { text: Player.muted ? "🔇" : "🔊"; font-size: 13px; }
-                                            sound-level := PopupWindow {
-                x: (parent.width - 44px) / 2;
-                y: -186px;
-                width: 44px;
-                height: 180px;
-                close-policy: close-on-click-outside;
-                VolumeLevel {}
-            }
-            property <int> closer: Player.volume-close;
-            changed closer => { sound-level.close(); }
-            property <bool> large: Player.large;
-            changed large => { sound-level.close(); }
                                             TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
                                                     if !root.held {
-                                                        sound-level.show();
+                                                        root.sound-open = true;
                                                     }
                                                 }
                                                 pointer-event(e) => { root.press(e); }
@@ -1262,7 +1275,17 @@ component MessageRow inherits Rectangle {
                             spacing: 4px;
                             for pic in root.item.big-emoji: Image { source: pic; width: 40px; height: 40px; }
                         }
-                        if (root.item.media == 0 || root.item.caption) && root.item.big-emoji.length == 0: Blocks { key: root.list + "|" + root.item.id; avail: root.width - 32px - 36px - 12px; blocks: root.item.blocks; faint: root.item.faint; link(l) => { root.go(l); } selected(t) => { root.selection = t; } styled(on) => { root.styled-selection = on; } press(e) => { root.press(e); }
+                        // A notice, folded: its first line, a click opens it.
+                        if root.folded: Rectangle {
+                            height: 18px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "▸"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
+                                Text { text: root.item.bot-line; font-size: 12px; color: fold-ta.has-hover ? Theme.text : Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                            }
+                            fold-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-id = root.item.id; } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
+                        }
+                        if !root.folded && (root.item.media == 0 || root.item.caption) && root.item.big-emoji.length == 0: Blocks { key: root.list + "|" + root.item.id; avail: root.width - 32px - 36px - 12px; blocks: root.item.blocks; faint: root.item.faint; quiet: root.item.bot; link(l) => { root.go(l); } selected(t) => { root.selection = t; } styled(on) => { root.styled-selection = on; } press(e) => { root.press(e); }
                             // A tap on text with links: its one link opens, or the menu with them all.
                             tapped => { if !root.held { if root.item.links.length == 1 { root.link(root.item.links[0]); } else if root.item.links.length > 1 { root.held = true; root.hold(root.item); } } } }
                         if root.item.emotes.length > 0: HorizontalLayout {
@@ -2512,6 +2535,8 @@ export component AppWindow inherits Window {
     in-out property <bool> create-open;
     in-out property <bool> create-public: false;
     in-out property <bool> create-encrypted: true;
+    in-out property <bool> create-hide-state: false;
+    in-out property <bool> create-pq: false;
     in-out property <bool> info-editing;
     in-out property <string> create-error;
     in property <bool> profile-loading;
@@ -2640,7 +2665,7 @@ export component AppWindow inherits Window {
     callback card-action(string, AgentForm);
     callback filter-models(string);
     callback filter-image-models(string);
-    callback create-room(string, string, bool, string, bool, string);
+    callback create-room(string, string, bool, string, bool, string, bool, bool);
 
     callback to-background();
     // Closes what's on top (Back on Android); false when nothing is.
@@ -2692,6 +2717,7 @@ export component AppWindow inherits Window {
     }
     callback set-show-events(bool);
     callback set-show-hidden(bool);
+    callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
@@ -4025,6 +4051,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.room-details.history != "" && !root.info-editing: Text { text: root.room-details.history; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                                if root.room-details.secure != "" && !root.info-editing: Text { text: root.room-details.secure; font-size: 11px; color: Theme.accent; wrap: word-wrap; }
                                 if root.pinned.length > 0 && !root.info-editing: VerticalLayout {
                                     spacing: 4px;
                                     Text { text: "PINNED (RULES USUALLY LIVE HERE)"; font-size: 10px; font-weight: 800; color: Theme.muted; }
@@ -4242,6 +4269,7 @@ export component AppWindow inherits Window {
             set-auto-lock(i) => { root.set-auto-lock(i); }
             set-show-events(b) => { root.set-show-events(b); }
             set-show-hidden(b) => { root.set-show-hidden(b); }
+            set-collapse-notices(b) => { root.set-collapse-notices(b); }
             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
             set-typst(b) => { root.set-typst(b); }
             set-forward-as-is(b) => { root.set-forward-as-is(b); }
@@ -5210,7 +5238,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 4px;
                 Tab { text: "Private (invite only)"; active: !root.create-public; clicked => { root.create-public = false; root.create-encrypted = true; } }
-                Tab { text: "Public"; active: root.create-public; clicked => { root.create-public = true; root.create-encrypted = false; } }
+                Tab { text: "Public"; active: root.create-public; clicked => { root.create-public = true; root.create-encrypted = false; root.create-hide-state = false; root.create-pq = false; } }
             }
             if root.create-public: Text {
                 text: "Anyone can find and join it, and it's listed in your server's room directory.";
@@ -5227,6 +5255,28 @@ export component AppWindow inherits Window {
                 }
                 Switch { checked <=> root.create-encrypted; }
             }
+            // Secure room options: only for a private, encrypted room, and
+            // fixed for good once it's made.
+            if !root.create-public && root.create-encrypted: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Hide the name and topic from servers"; color: Theme.text; }
+                    Text { text: "Encrypted like the messages. Element shows them only with its labs option on; other apps show a room with no name. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                }
+                Switch { checked <=> root.create-hide-state; }
+            }
+            if !root.create-public && root.create-encrypted: HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "Post-quantum lock (experimental)"; color: Theme.text; }
+                    Text { text: "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                }
+                Switch { checked <=> root.create-pq; }
+            }
             cinvite := Input { placeholder: "Invite (optional): @friend:server, @other:server"; }
             if root.create-error != "": Text { text: root.create-error; color: Theme.danger; wrap: char-wrap; }
             HorizontalLayout {
@@ -5237,7 +5287,7 @@ export component AppWindow inherits Window {
                     text: root.busy ? "Creating…" : "Create";
                     primary: true;
                     enabled: cname.text != "" && !root.busy;
-                    clicked => { root.create-room(cname.text, ctopic.text, root.create-public, calias.text, root.create-encrypted, cinvite.text); }
+                    clicked => { root.create-room(cname.text, ctopic.text, root.create-public, calias.text, root.create-encrypted, cinvite.text, root.create-hide-state, root.create-pq); }
                 }
             }
         }

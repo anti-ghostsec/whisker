@@ -54,6 +54,9 @@ pub struct AppSettings {
     /// don't read as messages): they can carry text no one else sees.
     #[serde(default)]
     pub show_hidden: bool,
+    /// Fold bot and server notices (m.notice) to their first line.
+    #[serde(default)]
+    pub collapse_notices: bool,
     /// Android: let screenshots, screen recording and the recent-apps
     /// picture show Whisker (off: the screen stays blank in all of them).
     #[serde(default)]

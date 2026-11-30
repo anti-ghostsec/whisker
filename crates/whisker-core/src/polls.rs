@@ -185,8 +185,7 @@ pub async fn send_poll(room: &Room, question: &str, answers: &[String], disclose
         },
         "m.text": [{"body": text}],
     });
-    let res = room.send_raw("org.matrix.msc3381.poll.start", content).with_request_config(crate::timeline::send_config()).await?;
-    Ok(res.response.event_id)
+    crate::secure::send(room, "org.matrix.msc3381.poll.start", serde_json::to_value(&content)?, None, Some(crate::timeline::send_config())).await
 }
 
 /// Votes `answers` (none: takes the vote back) in the poll `poll`.
@@ -196,8 +195,7 @@ pub async fn vote(room: &Room, poll: &OwnedEventId, answers: &[String]) -> Resul
         "org.matrix.msc3381.poll.response": {"answers": answers},
         "m.selections": answers,
     });
-    let res = room.send_raw("org.matrix.msc3381.poll.response", content).with_request_config(crate::timeline::send_config()).await?;
-    Ok(res.response.event_id)
+    crate::secure::send(room, "org.matrix.msc3381.poll.response", serde_json::to_value(&content)?, None, Some(crate::timeline::send_config())).await
 }
 
 /// Ends the poll `poll` (only its sender's end counts).
@@ -209,8 +207,7 @@ pub async fn end(room: &Room, poll: &OwnedEventId) -> Result<OwnedEventId> {
         "org.matrix.msc1767.text": text,
         "m.text": [{"body": text}],
     });
-    let res = room.send_raw("org.matrix.msc3381.poll.end", content).with_request_config(crate::timeline::send_config()).await?;
-    Ok(res.response.event_id)
+    crate::secure::send(room, "org.matrix.msc3381.poll.end", serde_json::to_value(&content)?, None, Some(crate::timeline::send_config())).await
 }
 
 #[cfg(test)]

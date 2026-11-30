@@ -16,7 +16,7 @@ use matrix_sdk::ruma::api::client::filter::{FilterDefinition, LazyLoadOptions};
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
 use matrix_sdk::ruma::events::room::message::OriginalSyncRoomMessageEvent;
 use matrix_sdk::ruma::events::room::redaction::OriginalSyncRoomRedactionEvent;
-use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomId, UInt, UserId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, UInt, UserId};
 use matrix_sdk::{Client, LoopCtrl, Room};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -1167,32 +1167,19 @@ impl AccountManager {
     async fn go_live(&self, vault: &str, record: AccountRecord, client: Client) {
         let account = record.id;
         self.start_address_checks();
+        self.load_secure_keys(vault, account, &client).await;
 
         let (tx, latest) = (self.events.clone(), self.latest.clone());
-        client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| {
+client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| {
             let (tx, latest) = (tx.clone(), latest.clone());
             async move {
-                if let matrix_sdk::ruma::events::room::message::MessageType::VerificationRequest(r) = &ev.content.msgtype {
-                    if room.own_user_id() == r.to && ev.sender != r.to {
-                        let _ = tx.send(ClientEvent::Verification {
-                            account,
-                            user: ev.sender.clone(),
-                            flow_id: ev.event_id.to_string(),
-                            state: crate::verify::VerifyState::Incoming { self_verification: false },
-                        });
-                    }
+                // A room with the lock: what's sealed comes through the raw
+                // handler below, opened; unsealed messages aren't shown as
+                // such, except the creator's notice for other apps.
+                if crate::secure::kind(&room).await.pq && !crate::secure::is_notice_for_others(&ev.content) {
                     return;
                 }
-                match timeline::parse(&ev.content) {
-                    timeline::Parsed::Edit { target, body } => {
-                        let _ = tx.send(ClientEvent::Edited { account, room_id: room.room_id().to_owned(), target, sender: ev.sender.clone(), body });
-                    }
-                    timeline::Parsed::New { body, is_text, reply_to, media, thread, pills } => {
-                        let is_notice = matches!(ev.content.msgtype, matrix_sdk::ruma::events::room::message::MessageType::Notice(_));
-                        let m = Msg { body, is_text, is_notice, reply_to, media, thread, pills, shield: timeline::shield(info.as_ref()), poll: None };
-                        publish(&tx, &latest, account, &room, ev.event_id, &ev.sender, m, ev.origin_server_ts).await;
-                    }
-                }
+                on_message(&tx, &latest, account, &room, ev, info.as_ref()).await
             }
         });
         // Stickers: shown like pictures.
@@ -1200,10 +1187,10 @@ impl AccountManager {
         client.add_event_handler(move |ev: matrix_sdk::ruma::events::sticker::OriginalSyncStickerEvent, room: Room, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| {
             let (tx, latest) = (tx.clone(), latest.clone());
             async move {
-                if let timeline::Parsed::New { body, is_text, reply_to, media, thread, pills } = timeline::parse_sticker(&ev.content) {
-                    let m = Msg { body, is_text, is_notice: false, reply_to, media, thread, pills, shield: timeline::shield(info.as_ref()), poll: None };
-                    publish(&tx, &latest, account, &room, ev.event_id, &ev.sender, m, ev.origin_server_ts).await;
+                if crate::secure::kind(&room).await.pq {
+                    return;
                 }
+                on_sticker(&tx, &latest, account, &room, ev, info.as_ref()).await
             }
         });
         // Someone wants to verify with us (to-device: usually our own other sessions).
@@ -1250,6 +1237,9 @@ impl AccountManager {
         client.add_event_handler(move |ev: matrix_sdk::ruma::events::reaction::OriginalSyncReactionEvent, room: Room| {
             let tx = tx.clone();
             async move {
+                if crate::secure::kind(&room).await.pq {
+                    return;
+                }
                 let reaction = timeline::Reaction { event_id: ev.event_id, target: ev.content.relates_to.event_id, key: ev.content.relates_to.key, sender: ev.sender };
                 let _ = tx.send(ClientEvent::Reaction { account, room_id: room.room_id().to_owned(), reaction });
             }
@@ -1288,6 +1278,32 @@ impl AccountManager {
         client.add_event_handler(move |raw: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>, room: Room, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| {
             let (tx, latest) = (tx.clone(), latest.clone());
             async move {
+                // A secure room's own events: keys learned, sealed ones
+                // opened and then handled as what they are.
+                let raw = match crate::secure::take(&room, &raw, info.as_ref()).await {
+                    crate::secure::Taken::Plain => raw,
+                    crate::secure::Taken::Used => return,
+                    t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed) => {
+                        let body = if matches!(t, crate::secure::Taken::Waiting) { crate::secure::WAITING } else { crate::secure::UNSEALED };
+                        let (Ok(Some(id)), Ok(Some(sender)), Ok(Some(ts))) = (raw.get_field::<OwnedEventId>("event_id"), raw.get_field::<OwnedUserId>("sender"), raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts")) else { return };
+                        let m = Msg { body: body.into(), is_text: false, is_notice: false, reply_to: None, media: None, thread: None, pills: Vec::new(), shield: None, poll: None };
+                        publish(&tx, &latest, account, &room, id, &sender, m, ts).await;
+                        return;
+                    }
+                    crate::secure::Taken::Opened(inner) => {
+                        use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent as M, AnySyncTimelineEvent as T, SyncMessageLikeEvent as S};
+                        match inner.deserialize() {
+                            Ok(T::MessageLike(M::RoomMessage(S::Original(ev)))) => return on_message(&tx, &latest, account, &room, ev, info.as_ref()).await,
+                            Ok(T::MessageLike(M::Sticker(S::Original(ev)))) => return on_sticker(&tx, &latest, account, &room, ev, info.as_ref()).await,
+                            Ok(T::MessageLike(M::Reaction(S::Original(ev)))) => {
+                                let reaction = timeline::Reaction { event_id: ev.event_id, target: ev.content.relates_to.event_id, key: ev.content.relates_to.key, sender: ev.sender };
+                                let _ = tx.send(ClientEvent::Reaction { account, room_id: room.room_id().to_owned(), reaction });
+                                return;
+                            }
+                            _ => inner,
+                        }
+                    }
+                };
                 // Calls: for whatever is ringing or talking, never shown.
                 if let Some((sender, said, ts)) = call_event(&raw) {
                     let _ = tx.send(ClientEvent::Call { account, room_id: room.room_id().to_owned(), sender, said, ts });
@@ -1376,6 +1392,17 @@ impl AccountManager {
                                     matches!(ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>(), Ok(SyncRoomMemberEvent::Original(m))
                                         if m.state_key == me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted))
                                 });
+                                if joined {
+                                    // Those who came while we were away haven't
+                                    // seen this device's post-quantum key.
+                                    crate::secure::joined(&room);
+                                    let room = room.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = crate::secure::announce(&room).await {
+                                            tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
+                                        }
+                                    });
+                                }
                                 if joined || update.timeline.limited {
                                     let _ = tx.send(ClientEvent::Gap { account, room_id: room_id.clone(), joined });
                                 }
@@ -1740,6 +1767,7 @@ impl AccountManager {
         if let Some(vault) = vault {
             self.mutate_profile(&vault, |p| {
                 p.accounts.retain(|a| a.id != id);
+                p.extras.remove(&format!("secure_keys:{id}"));
             })
             .await?;
             // Close the gap it leaves.
@@ -1764,6 +1792,9 @@ impl AccountManager {
         let (running, legacy) = (self.run_dir(id), self.legacy_store_dir(id));
         if let Some(name) = self.run_names.lock().unwrap().remove(&id) {
             stores::let_go(&name);
+        }
+        if let Some(live) = &live {
+            crate::secure::forget(&live.client);
         }
         tokio::spawn(async move {
             if let Some(live) = live {
@@ -1975,6 +2006,41 @@ impl AccountManager {
         self.inner.read().await.live.get(&id).map(|a| a.client.clone())
     }
 
+    /// This device's keys for secure rooms (docs/SECURE_ROOMS.md), kept in
+    /// the vault: loaded, and saved whenever they change (one save at a
+    /// time, the newest winning).
+    async fn load_secure_keys(&self, vault: &str, account: AccountId, client: &Client) {
+        let key = format!("secure_keys:{account}");
+        let saved: Option<String> = self.extra(vault, &key).await;
+        let (save_tx, mut save_rx) = tokio::sync::watch::channel(None::<zeroize::Zeroizing<String>>);
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            while save_rx.changed().await.is_ok() {
+                let Some(json) = save_rx.borrow_and_update().clone() else { continue };
+                // The vault it's in now (an account can be moved to another).
+                let vault = {
+                    let inner = mgr.inner.read().await;
+                    inner.vaults.iter().find(|(_, v)| v.profile.accounts.iter().any(|a| a.id == account)).map(|(k, _)| k.clone())
+                };
+                let Some(vault) = vault else { break };
+                if let Err(e) = mgr.set_extra(&vault, &key, &*json).await {
+                    tracing::warn!("couldn't save the secure rooms' keys: {e:#}");
+                }
+            }
+        });
+        let tx = self.events.clone();
+        crate::secure::install(
+            client,
+            saved.as_deref(),
+            move |json| {
+                let _ = save_tx.send(Some(zeroize::Zeroizing::new(json.to_owned())));
+            },
+            move |room| {
+                let _ = tx.send(ClientEvent::RoomKeys { account, rooms: vec![room.to_owned()] });
+            },
+        );
+    }
+
     /// Reads typed data another crate keeps in a vault (see [`Profile::extras`]).
     pub async fn extra<T: serde::de::DeserializeOwned>(&self, vault: &str, key: &str) -> Option<T> {
         let inner = self.inner.read().await;
@@ -2003,6 +2069,38 @@ struct Msg {
     poll: Option<Box<crate::polls::Poll>>,
 }
 
+/// A message, as it comes in (or opened from a secure room's seal).
+async fn on_message(tx: &broadcast::Sender<ClientEvent>, latest: &std::sync::Mutex<Latest>, account: AccountId, room: &Room, ev: OriginalSyncRoomMessageEvent, info: Option<&matrix_sdk::deserialized_responses::EncryptionInfo>) {
+    if let matrix_sdk::ruma::events::room::message::MessageType::VerificationRequest(r) = &ev.content.msgtype {
+        if room.own_user_id() == r.to && ev.sender != r.to {
+            let _ = tx.send(ClientEvent::Verification {
+                account,
+                user: ev.sender.clone(),
+                flow_id: ev.event_id.to_string(),
+                state: crate::verify::VerifyState::Incoming { self_verification: false },
+            });
+        }
+        return;
+    }
+    match timeline::parse(&ev.content) {
+        timeline::Parsed::Edit { target, body } => {
+            let _ = tx.send(ClientEvent::Edited { account, room_id: room.room_id().to_owned(), target, sender: ev.sender.clone(), body });
+        }
+        timeline::Parsed::New { body, is_text, reply_to, media, thread, pills } => {
+            let is_notice = matches!(ev.content.msgtype, matrix_sdk::ruma::events::room::message::MessageType::Notice(_));
+            let m = Msg { body, is_text, is_notice, reply_to, media, thread, pills, shield: timeline::shield(info), poll: None };
+            publish(tx, latest, account, room, ev.event_id, &ev.sender, m, ev.origin_server_ts).await;
+        }
+    }
+}
+
+async fn on_sticker(tx: &broadcast::Sender<ClientEvent>, latest: &std::sync::Mutex<Latest>, account: AccountId, room: &Room, ev: matrix_sdk::ruma::events::sticker::OriginalSyncStickerEvent, info: Option<&matrix_sdk::deserialized_responses::EncryptionInfo>) {
+    if let timeline::Parsed::New { body, is_text, reply_to, media, thread, pills } = timeline::parse_sticker(&ev.content) {
+        let m = Msg { body, is_text, is_notice: false, reply_to, media, thread, pills, shield: timeline::shield(info), poll: None };
+        publish(tx, latest, account, room, ev.event_id, &ev.sender, m, ev.origin_server_ts).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn publish(
     tx: &broadcast::Sender<ClientEvent>,
@@ -2017,6 +2115,7 @@ async fn publish(
     let Msg { body, is_text, is_notice, reply_to, media, thread, pills, shield, poll } = msg;
     let (sender_name, sender_avatar) = timeline::member_profile(room, sender).await;
     let item = HistoryItem {
+        bot: is_notice,
         event_id: event_id.clone(),
         sender: sender.to_owned(),
         sender_name: sender_name.clone(),

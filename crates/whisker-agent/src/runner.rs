@@ -817,7 +817,7 @@ impl AgentRunner {
             // Its unfinished text is half a thought; a short note says why
             // there's no answer.
             if can_reply {
-                room.send(agent_message(OUT_OF_STEPS)).await?;
+                whisker_core::secure::send_content(room, agent_message(OUT_OF_STEPS), None, None).await?;
                 return Ok((true, None));
             }
             return Ok((false, None));
@@ -837,7 +837,7 @@ impl AgentRunner {
         };
         let shown = reply::cap(shown.trim(), self.cfg.reply_chars);
         if can_reply && !shown.is_empty() && shown != "NO_REPLY" {
-            room.send(agent_message(&shown)).await?;
+            whisker_core::secure::send_content(room, agent_message(&shown), None, None).await?;
             return Ok((true, state));
         }
         Ok((false, state))
@@ -849,7 +849,7 @@ impl AgentRunner {
         let Some(audit) = &self.cfg.audit_room else { return };
         let Some(client) = self.mgr.client(self.cfg.account).await else { return };
         if let Some(r) = client.get_room(audit) {
-            let _ = r.send(RoomMessageEventContent::notice_plain(line)).await;
+            let _ = whisker_core::secure::send_content(&r, RoomMessageEventContent::notice_plain(line), None, None).await;
         }
     }
 }
@@ -912,7 +912,8 @@ async fn fetch_picture(room: &Room, id: &OwnedEventId, source: &MediaSource) -> 
 /// Where to fetch the picture in message `id`, if it is one.
 async fn picture_of(room: &Room, id: &OwnedEventId) -> Option<MediaSource> {
     let ev = room.event(id, None).await.ok()?;
-    let content: RoomMessageEventContent = ev.raw().get_field("content").ok().flatten()?;
+    let raw = whisker_core::secure::opened(room, &ev).await.ok()?;
+    let content: RoomMessageEventContent = raw.get_field("content").ok().flatten()?;
     match timeline::parse(&content) {
         timeline::Parsed::New { media: Some(m), .. } if m.kind == MediaKind::Image => Some(m.source),
         _ => None,
@@ -1112,7 +1113,7 @@ impl Invites {
                 _ => inviter.localpart().to_owned(),
             };
             let text = reply::hide_state(&card.fill(&card.first_mes, &who)).0;
-            if let Err(e) = room.send(agent_message(text.trim())).await {
+            if let Err(e) = whisker_core::secure::send_content(&room, agent_message(text.trim()), None, None).await {
                 tracing::warn!("agent {me} could not greet in {}: {e}", room.room_id());
             }
         }

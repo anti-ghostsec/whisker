@@ -592,6 +592,8 @@ impl Models {
             first: r.first,
             day: s(&r.day),
             faint: local || whisker_core::timeline::is_undecryptable(&r.item.body),
+            bot: r.item.bot,
+            bot_line: if r.item.bot { s(r.item.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(200).collect::<String>()) } else { s("") },
             edited: r.item.edited,
             reply_name: s(reply_name),
             reply_text: s(reply_text),

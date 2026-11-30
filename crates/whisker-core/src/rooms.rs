@@ -8,7 +8,7 @@ use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
 use matrix_sdk::ruma::events::room::history_visibility::HistoryVisibility;
 use matrix_sdk::ruma::events::room::join_rules::JoinRule;
 use matrix_sdk::ruma::events::room::power_levels::UserPowerLevel;
-use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, EmptyStateKey, InitialStateEvent, SyncMessageLikeEvent};
+use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent};
 use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomId, OwnedUserId, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use serde::Deserialize;
@@ -141,7 +141,13 @@ pub struct NewRoom {
     pub alias: String,
     pub encrypted: bool,
     pub invite: Vec<OwnedUserId>,
+    /// Secure room options (docs/SECURE_ROOMS.md), fixed for good.
+    pub secure: crate::secure::Kind,
 }
+
+/// The notice a post-quantum room starts with: other apps can read it, and
+/// learn why the rest of the room looks empty.
+pub const SECURE_NOTICE: &str = "🔒 This is a Whisker secure room. Its messages have a post-quantum lock that only Whisker can open, so other apps show nothing here. Open it in Whisker to read and send.";
 
 pub fn parse_users(s: &str) -> Result<Vec<OwnedUserId>> {
     s.split([',', ' ', '\n'])
@@ -152,13 +158,54 @@ pub fn parse_users(s: &str) -> Result<Vec<OwnedUserId>> {
 }
 
 pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
+    let secure = r.secure;
+    let (name, topic) = (r.name.trim().to_owned(), r.topic.trim().to_owned());
+    let req = create_request(r)?;
+    let room = client.create_room(req).await.map_err(|e| anyhow!("couldn't create the room: {e}"))?;
+    if !secure.any() {
+        return Ok(room);
+    }
+    crate::secure::note_kind(&room, secure);
+    if secure.hidden_state {
+        wait_for_hidden_state(&room).await?;
+        room.set_name(name).await.context("the room was made, but its hidden name couldn't be set; set it again in the room's settings")?;
+        if !topic.is_empty() {
+            room.set_room_topic(&topic).await.context("the room was made, but its hidden topic couldn't be set; set it again in the room's settings")?;
+        }
+    }
+    if secure.pq {
+        // Plain Megolm on purpose: readable by other apps, so they know.
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        let _ = room.send(RoomMessageEventContent::notice_plain(SECURE_NOTICE)).with_request_config(timeline::send_config()).await;
+        if let Err(e) = crate::secure::announce(&room).await {
+            tracing::warn!("couldn't announce this device's post-quantum key: {e:#}");
+        }
+    }
+    Ok(room)
+}
+
+/// The request that makes a room.
+fn create_request(r: NewRoom) -> Result<CreateRequest> {
     if r.name.trim().is_empty() {
         bail!("give the room a name");
     }
+    let secure = r.secure;
+    if secure.any() && (r.public || !r.encrypted) {
+        bail!("a secure room must be private and encrypted");
+    }
+    let (name, topic) = (r.name.trim().to_owned(), r.topic.trim().to_owned());
     let mut req = CreateRequest::new();
-    req.name = Some(r.name.trim().to_owned());
-    req.topic = Some(r.topic.trim().to_owned()).filter(|t| !t.is_empty());
+    // A hidden name and topic are sent encrypted once the room exists: in
+    // the request, the server would make them in plain text.
+    if !secure.hidden_state {
+        req.name = Some(name.clone());
+        req.topic = Some(topic.clone()).filter(|t| !t.is_empty());
+    }
     req.invite = r.invite;
+    if secure.any() {
+        let content = serde_json::json!({ crate::secure::CREATE_KEY: secure.creation() });
+        req.creation_content = Some(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&content)?));
+    }
     if r.public {
         req.preset = Some(RoomPreset::PublicChat);
         req.visibility = Visibility::Public;
@@ -170,9 +217,26 @@ pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
         req.preset = Some(RoomPreset::PrivateChat);
     }
     if r.encrypted {
-        req.initial_state = vec![InitialStateEvent::new(EmptyStateKey, RoomEncryptionEventContent::with_recommended_defaults()).to_raw_any()];
+        let mut content = serde_json::to_value(RoomEncryptionEventContent::with_recommended_defaults())?;
+        if secure.hidden_state {
+            content["io.element.msc4362.encrypt_state_events"] = true.into();
+        }
+        let ev = serde_json::json!({ "type": "m.room.encryption", "state_key": "", "content": content });
+        req.initial_state = vec![matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&ev)?)];
     }
-    client.create_room(req).await.map_err(|e| anyhow!("couldn't create the room: {e}"))
+    Ok(req)
+}
+
+/// Waits (a little) until the SDK knows a room's state is encrypted: what's
+/// set before then would go out in plain text, so it's refused instead.
+async fn wait_for_hidden_state(room: &Room) -> Result<()> {
+    for _ in 0..40 {
+        if room.encryption_state().is_state_encrypted() {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    bail!("the server hasn't confirmed that this room's name and topic are hidden, so they weren't set; set them in the room's settings in a moment")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -184,6 +248,8 @@ pub struct RoomDetails {
     pub encrypted: bool,
     pub join_rule: String,
     pub history: String,
+    /// What a secure room hides and locks, and who can't read it.
+    pub secure: String,
     pub members: u64,
     pub can_edit: bool,
     /// May change the room's picture.
@@ -191,6 +257,25 @@ pub struct RoomDetails {
     pub can_invite: bool,
     /// Text of pinned messages (where rooms usually keep their rules).
     pub pinned: Vec<(String, String)>,
+}
+
+/// For room info: what a secure room hides and locks.
+async fn secure_note(room: &Room) -> String {
+    let k = crate::secure::kind(room).await;
+    let mut parts = Vec::new();
+    if k.hidden_state {
+        parts.push("🔒 The name and topic are hidden from servers.".to_owned());
+    }
+    if k.pq {
+        let who = match crate::secure::unreadable_devices(room).await {
+            Ok(0) => " Every device here can read it.".to_owned(),
+            Ok(1) => " 1 device here can't read it (not Whisker, not vouched for by its owner, or its key isn't in yet).".to_owned(),
+            Ok(n) => format!(" {n} devices here can't read it (not Whisker, not vouched for by their owners, or their keys aren't in yet)."),
+            Err(_) => String::new(),
+        };
+        parts.push(format!("🔒 Post-quantum lock (experimental): only Whisker reads this room.{who}"));
+    }
+    parts.join("\n")
 }
 
 pub async fn details(room: &Room) -> RoomDetails {
@@ -221,7 +306,7 @@ pub async fn details(room: &Room) -> RoomDetails {
     // alongside the description (which may need the server).
     let pins = room.pinned_event_ids().unwrap_or_default().into_iter().rev().take(5).map(|id| async move {
         let ev = tokio::time::timeout(std::time::Duration::from_secs(5), room.load_or_fetch_event(&id, None)).await.ok()?.ok()?;
-        match ev.raw().deserialize() {
+        match crate::secure::opened(room, &ev).await.ok()?.deserialize() {
             Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m)))) => {
                 let who = timeline::member_profile(room, &m.sender).await.0.unwrap_or_else(|| m.sender.localpart().to_owned());
                 Some((who, timeline::message_body(&m.content.msgtype).0))
@@ -229,7 +314,7 @@ pub async fn details(room: &Room) -> RoomDetails {
             _ => None,
         }
     });
-    let (pinned, topic) = tokio::join!(futures_util::future::join_all(pins), topic(room));
+    let (pinned, topic, secure) = tokio::join!(futures_util::future::join_all(pins), topic(room), secure_note(room));
     let pinned: Vec<(String, String)> = pinned.into_iter().flatten().collect();
     RoomDetails {
         name: timeline::room_name(room).await,
@@ -242,6 +327,7 @@ pub async fn details(room: &Room) -> RoomDetails {
         encrypted: room.encryption_state().is_encrypted(),
         join_rule: join_rule.into(),
         history: history.into(),
+        secure,
         members: room.joined_members_count(),
         can_edit,
         can_set_avatar,
@@ -427,6 +513,9 @@ pub async fn invite(room: &Room, users: &str) -> Result<usize> {
 }
 
 pub async fn edit(room: &Room, name: &str, topic: &str) -> Result<()> {
+    if crate::secure::known_kind(room).await.context("couldn't check how this room was made")?.hidden_state {
+        wait_for_hidden_state(room).await?;
+    }
     let current = timeline::room_name(room).await;
     if !name.trim().is_empty() && name.trim() != current {
         room.set_name(name.trim().to_owned()).await?;
@@ -500,6 +589,11 @@ pub async fn set_avatar_data(client: &Client, data: Vec<u8>) -> Result<()> {
 
 /// Uploads a picture and makes it the room's icon; `None` removes it.
 pub async fn set_room_avatar(room: &Room, image: Option<&std::path::Path>) -> Result<()> {
+    // The picture file itself would be readable on the server (only its
+    // address is hidden): not until it can be sent encrypted too.
+    if image.is_some() && crate::secure::known_kind(room).await.context("couldn't check how this room was made")?.hidden_state {
+        bail!("rooms with a hidden name can't have a picture yet: the picture itself would be readable on the server");
+    }
     match image {
         Some(p) => {
             let data = tokio::fs::read(p).await.context("can't read that file")?;
@@ -702,6 +796,7 @@ async fn preview_messages(client: &Client, room_id: &matrix_sdk::ruma::RoomId) -
                     let (sender_name, sender_avatar) = people.get(&m.sender).cloned().unwrap_or_default();
                     let edited = edits.remove(&(m.event_id.clone(), m.sender.clone()));
                     out.push(timeline::HistoryItem {
+                        bot: false,
                         edited: edited.is_some(),
                         body: edited.unwrap_or(body),
                         event_id: m.event_id,
@@ -750,5 +845,40 @@ mod avatar_tests {
         assert!(!out.windows(6).any(|w| w == b"SECRET"));
         let back = image::load_from_memory(&out).unwrap();
         assert_eq!((back.width(), back.height()), (40, 30));
+    }
+}
+
+#[cfg(test)]
+mod secure_room_tests {
+    use super::*;
+
+    fn new(secure: crate::secure::Kind) -> NewRoom {
+        NewRoom { name: "Leak planning".into(), topic: "Thursday".into(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure }
+    }
+
+    /// A hidden name and topic never reach the server in plain text, and
+    /// the room says for good what it is.
+    #[test]
+    fn secure_rooms_are_made_as_they_say() {
+        let k = crate::secure::Kind { pq: true, hidden_state: true };
+        let req = create_request(new(k)).unwrap();
+        assert!(req.name.is_none() && req.topic.is_none(), "name or topic in plain text");
+        let create: serde_json::Value = serde_json::from_str(req.creation_content.as_ref().unwrap().json().get()).unwrap();
+        assert_eq!(create[crate::secure::CREATE_KEY]["pq"], true);
+        assert_eq!(create[crate::secure::CREATE_KEY]["state"], true);
+        let enc: serde_json::Value = serde_json::from_str(req.initial_state[0].json().get()).unwrap();
+        assert_eq!(enc["type"], "m.room.encryption");
+        assert_eq!(enc["content"]["io.element.msc4362.encrypt_state_events"], true);
+        assert_eq!(enc["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+        // Only the lock: the name and topic go as usual.
+        let req = create_request(new(crate::secure::Kind { pq: true, hidden_state: false })).unwrap();
+        assert_eq!(req.name.as_deref(), Some("Leak planning"));
+        let enc: serde_json::Value = serde_json::from_str(req.initial_state[0].json().get()).unwrap();
+        assert!(enc["content"].get("io.element.msc4362.encrypt_state_events").is_none());
+        // Never public or unencrypted.
+        assert!(create_request(NewRoom { public: true, ..new(k) }).is_err());
+        assert!(create_request(NewRoom { encrypted: false, ..new(k) }).is_err());
+        // An ordinary room says nothing of it.
+        assert!(create_request(new(Default::default())).unwrap().creation_content.is_none());
     }
 }

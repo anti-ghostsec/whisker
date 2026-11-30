@@ -1,0 +1,496 @@
+//! The post-quantum lock of secure rooms (see docs/SECURE_ROOMS.md): each
+//! device's ML-KEM-768 key, the room secrets ("epochs") handed out under it,
+//! and messages sealed with them. This part only does the cryptography and
+//! keeps the keys; [`crate::secure`] moves them through the room.
+//!
+//! The primitives are vetted libraries: ML-KEM-768 (FIPS 203) from
+//! RustCrypto's `ml-kem`, HKDF-SHA256, and XChaCha20-Poly1305. Every message
+//! sealed here also goes through Megolm, so reading it needs both broken.
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use ml_kem::kem::{Decapsulate, Encapsulate, KeyExport, TryKeyInit};
+use ml_kem::ml_kem_768::{DecapsulationKey, EncapsulationKey};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use zeroize::Zeroizing;
+
+/// Version of what's below, in every event.
+pub const VERSION: u64 = 1;
+/// Type of a sealed event.
+pub const MESSAGE_TYPE: &str = "org.whisker.pq.message";
+/// Type of the event handing out an epoch.
+pub const KEYS_TYPE: &str = "org.whisker.pq.keys";
+/// Type of the event announcing a device's key.
+pub const DEVICE_TYPE: &str = "org.whisker.pq.device";
+
+/// Encoded public key size (ML-KEM-768).
+pub const PUBLIC_KEY_LEN: usize = 1184;
+/// Encapsulation size (ML-KEM-768).
+pub const KEM_LEN: usize = 1088;
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).expect("the system's random numbers");
+    b
+}
+
+fn hkdf(ikm: &[u8], info: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    let mut joined = Vec::new();
+    for (i, part) in info.iter().enumerate() {
+        if i > 0 {
+            joined.push(0x1f);
+        }
+        joined.extend_from_slice(part);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(b"whisker pq v1"), ikm).expand(&joined, out.as_mut()).expect("32 bytes is a valid HKDF length");
+    out
+}
+
+/// `user|device`, how devices are named here.
+pub fn device_name(user: &str, device: &str) -> String {
+    format!("{user}|{device}")
+}
+
+/// This device's ML-KEM key: only its 64-byte seed is kept.
+pub struct DeviceKey {
+    seed: Zeroizing<[u8; 64]>,
+}
+
+impl DeviceKey {
+    pub fn generate() -> DeviceKey {
+        DeviceKey { seed: Zeroizing::new(random()) }
+    }
+
+    fn dk(&self) -> DecapsulationKey {
+        DecapsulationKey::from_seed((*self.seed).into())
+    }
+
+    /// The public half, to announce.
+    pub fn public(&self) -> Vec<u8> {
+        self.dk().encapsulation_key().to_bytes().to_vec()
+    }
+}
+
+/// An epoch's secret and who it is for.
+pub struct Secret(Zeroizing<[u8; 32]>);
+
+impl Secret {
+    pub fn generate() -> Secret {
+        Secret(Zeroizing::new(random()))
+    }
+}
+
+/// One device's copy of an epoch, as sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Copy {
+    pub user: String,
+    pub device: String,
+    pub kem: String,
+    pub wrapped: String,
+}
+
+fn wrap_info<'a>(room: &'a str, epoch: &'a str, sender: &'a str, recipient: &'a str) -> [&'a [u8]; 5] {
+    [b"wrap", room.as_bytes(), epoch.as_bytes(), sender.as_bytes(), recipient.as_bytes()]
+}
+
+/// Locks `secret` to a device's public key.
+pub fn wrap(room: &str, epoch: &str, sender: &str, user: &str, device: &str, public: &[u8], secret: &Secret) -> Result<Copy> {
+    let ek = EncapsulationKey::new_from_slice(public).map_err(|_| anyhow!("not an ML-KEM-768 key"))?;
+    let (ct, shared) = ek.encapsulate();
+    let recipient = device_name(user, device);
+    let key = hkdf(shared.as_slice(), &wrap_info(room, epoch, sender, &recipient));
+    let nonce: [u8; 24] = random();
+    let sealed = XChaCha20Poly1305::new(&Key::from(*key))
+        .encrypt(&XNonce::from(nonce), Payload { msg: secret.0.as_slice(), aad: recipient.as_bytes() })
+        .map_err(|_| anyhow!("couldn't lock the room secret"))?;
+    let mut wrapped = nonce.to_vec();
+    wrapped.extend_from_slice(&sealed);
+    Ok(Copy { user: user.to_owned(), device: device.to_owned(), kem: B64.encode(ct.as_slice()), wrapped: B64.encode(wrapped) })
+}
+
+/// Opens this device's copy of an epoch.
+pub fn unwrap(key: &DeviceKey, room: &str, epoch: &str, sender: &str, copy: &Copy) -> Result<Secret> {
+    let ct = B64.decode(&copy.kem).context("a broken copy")?;
+    if ct.len() != KEM_LEN {
+        bail!("a broken copy");
+    }
+    let shared = key.dk().decapsulate_slice(&ct).map_err(|_| anyhow!("a broken copy"))?;
+    let recipient = device_name(&copy.user, &copy.device);
+    let k = hkdf(shared.as_slice(), &wrap_info(room, epoch, sender, &recipient));
+    let wrapped = B64.decode(&copy.wrapped).context("a broken copy")?;
+    if wrapped.len() < 24 {
+        bail!("a broken copy");
+    }
+    let (nonce, sealed) = wrapped.split_at(24);
+    let plain = Zeroizing::new(
+        XChaCha20Poly1305::new(&Key::from(*k))
+            .decrypt(&XNonce::from(<[u8; 24]>::try_from(nonce).expect("24 bytes")), Payload { msg: sealed, aad: recipient.as_bytes() })
+            .map_err(|_| anyhow!("this copy of the room secret isn't for this device"))?,
+    );
+    let secret: [u8; 32] = plain.as_slice().try_into().map_err(|_| anyhow!("a broken copy"))?;
+    Ok(Secret(Zeroizing::new(secret)))
+}
+
+/// A sealed event's content (without `m.relates_to`, added outside).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Sealed {
+    pub v: u64,
+    pub epoch: String,
+    pub nonce: String,
+    pub ct: String,
+}
+
+fn message_key(secret: &Secret, room: &str) -> Zeroizing<[u8; 32]> {
+    hkdf(secret.0.as_slice(), &[b"msg", room.as_bytes()])
+}
+
+fn message_aad(room: &str, sender: &str, epoch: &str) -> Vec<u8> {
+    [room.as_bytes(), sender.as_bytes(), epoch.as_bytes()].join(&0x1f)
+}
+
+/// Seals an event (`{type, content}`) sent by `sender`.
+pub fn seal(room: &str, sender: &str, epoch: &str, secret: &Secret, event: &serde_json::Value) -> Result<Sealed> {
+    let plain = Zeroizing::new(serde_json::to_vec(event)?);
+    let nonce: [u8; 24] = random();
+    let ct = XChaCha20Poly1305::new(&Key::from(*message_key(secret, room)))
+        .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: &message_aad(room, sender, epoch) })
+        .map_err(|_| anyhow!("couldn't seal the message"))?;
+    Ok(Sealed { v: VERSION, epoch: epoch.to_owned(), nonce: B64.encode(nonce), ct: B64.encode(ct) })
+}
+
+/// Opens a sealed event sent by `sender` (as the server and Megolm say).
+pub fn open(room: &str, sender: &str, secret: &Secret, sealed: &Sealed) -> Result<serde_json::Value> {
+    let nonce: [u8; 24] = B64.decode(&sealed.nonce).ok().and_then(|n| n.try_into().ok()).context("a broken message")?;
+    let ct = B64.decode(&sealed.ct).context("a broken message")?;
+    let plain = Zeroizing::new(
+        XChaCha20Poly1305::new(&Key::from(*message_key(secret, room)))
+            .decrypt(&XNonce::from(nonce), Payload { msg: &ct, aad: &message_aad(room, sender, &sealed.epoch) })
+            .map_err(|_| anyhow!("this message doesn't open with its room secret (or wasn't sent by who it says)"))?,
+    );
+    Ok(serde_json::from_slice(&plain)?)
+}
+
+/// Longest epoch id taken from someone else.
+const MAX_EPOCH_ID: usize = 64;
+/// Most room secrets kept per room (a member can't grow the vault for ever).
+const MAX_EPOCHS: usize = 20_000;
+
+/// A short fingerprint of a public key, so an epoch made for a device's old
+/// key isn't used once it has a new one.
+pub fn fingerprint(public: &[u8]) -> String {
+    use sha2::Digest;
+    B64.encode(&sha2::Sha256::digest(public)[..12])
+}
+
+/// A room secret as kept.
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptEpoch {
+    /// Base64 of the secret.
+    secret: String,
+    /// Who it was handed to (`user|device#fingerprint`), for one this
+    /// device made.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    to: BTreeSet<String>,
+    #[serde(default)]
+    made: u64,
+}
+
+impl Drop for KeptEpoch {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
+/// Another device's key, and when it was said (the newest counts).
+#[derive(Clone, Serialize, Deserialize)]
+struct KeptKey {
+    key: String,
+    ts: u64,
+}
+
+/// What a device keeps for one secure room.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct KeptRoom {
+    /// Whether the room has the lock: once seen, for good, so it can't be
+    /// quietly downgraded by a server leaving it out.
+    #[serde(default)]
+    pq: bool,
+    /// Room secrets, by `owner|epoch`.
+    #[serde(default)]
+    epochs: BTreeMap<String, KeptEpoch>,
+    /// The epoch this device sends with (handed out in full).
+    #[serde(default)]
+    sending: Option<String>,
+    /// Others' devices' public keys (`user|device`).
+    #[serde(default)]
+    keys: BTreeMap<String, KeptKey>,
+    /// Whether this device's key has been announced since the last join.
+    #[serde(default)]
+    announced: bool,
+}
+
+/// Everything one device keeps: its key, the rooms' secrets, and the
+/// identities it has seen. Kept as JSON inside the vault.
+#[derive(Serialize, Deserialize)]
+pub struct Keyring {
+    seed: String,
+    #[serde(default)]
+    rooms: BTreeMap<String, KeptRoom>,
+    /// Each user's master cross-signing key as first seen (base64): a
+    /// different one later, not verified, is a reset nobody approved.
+    #[serde(default)]
+    pins: BTreeMap<String, String>,
+}
+
+impl Drop for Keyring {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.seed.zeroize();
+    }
+}
+
+fn epoch_key(owner: &str, epoch: &str) -> String {
+    format!("{owner}|{epoch}")
+}
+
+impl Keyring {
+    pub fn new() -> Keyring {
+        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new() }
+    }
+
+    pub fn from_json(json: &str) -> Result<Keyring> {
+        // The error's text could quote a secret: not passed on.
+        let k: Keyring = serde_json::from_str(json).map_err(|_| anyhow!("the saved keys don't read"))?;
+        k.device_key()?;
+        Ok(k)
+    }
+
+    pub fn to_json(&self) -> Zeroizing<String> {
+        Zeroizing::new(serde_json::to_string(self).expect("plain data"))
+    }
+
+    pub fn device_key(&self) -> Result<DeviceKey> {
+        let raw = Zeroizing::new(B64.decode(&self.seed).map_err(|_| anyhow!("a broken key"))?);
+        let seed: [u8; 64] = raw.as_slice().try_into().map_err(|_| anyhow!("a broken key"))?;
+        Ok(DeviceKey { seed: Zeroizing::new(seed) })
+    }
+
+    pub fn public_key(&self) -> Vec<u8> {
+        self.device_key().map(|k| k.public()).unwrap_or_default()
+    }
+
+    fn room(&mut self, room: &str) -> &mut KeptRoom {
+        self.rooms.entry(room.to_owned()).or_default()
+    }
+
+    /// Notes that a room has the lock, for good. Whether that's news.
+    pub fn mark_pq(&mut self, room: &str) -> bool {
+        !std::mem::replace(&mut self.room(room).pq, true)
+    }
+
+    pub fn is_pq(&self, room: &str) -> bool {
+        self.rooms.get(room).is_some_and(|r| r.pq)
+    }
+
+    /// Whether `master` is the master key `user` had when first seen (it
+    /// is pinned then). `verified`: the user is verified now, which moves
+    /// the pin to this key.
+    pub fn pinned(&mut self, user: &str, master: &str, verified: bool) -> bool {
+        match self.pins.get(user) {
+            Some(p) if p == master => true,
+            Some(_) if !verified => false,
+            _ => {
+                self.pins.insert(user.to_owned(), master.to_owned());
+                true
+            }
+        }
+    }
+
+    /// Notes another device's announced key (checked by the caller to be
+    /// really from that device), said at `ts`; an older one than known is
+    /// ignored. Whether it's new.
+    pub fn learn_key(&mut self, room: &str, user: &str, device: &str, public_b64: &str, ts: u64) -> Result<bool> {
+        let public = B64.decode(public_b64).context("not a key")?;
+        if public.len() != PUBLIC_KEY_LEN || EncapsulationKey::new_from_slice(&public).is_err() {
+            bail!("not an ML-KEM-768 key");
+        }
+        let key = B64.encode(&public);
+        let r = self.room(room);
+        let name = device_name(user, device);
+        match r.keys.get(&name) {
+            Some(k) if k.ts > ts => return Ok(false),
+            Some(k) if k.key == key => return Ok(false),
+            _ => {}
+        }
+        r.keys.insert(name, KeptKey { key, ts });
+        Ok(true)
+    }
+
+    /// Others' known keys in a room.
+    pub fn keys(&self, room: &str) -> BTreeMap<String, Vec<u8>> {
+        self.rooms.get(room).map(|r| r.keys.iter().filter_map(|(d, k)| Some((d.clone(), B64.decode(&k.key).ok()?))).collect()).unwrap_or_default()
+    }
+
+    pub fn announced(&self, room: &str) -> bool {
+        self.rooms.get(room).is_some_and(|r| r.announced)
+    }
+
+    pub fn set_announced(&mut self, room: &str, done: bool) {
+        self.room(room).announced = done;
+    }
+
+    /// The epoch to send with, if it went to exactly `devices`
+    /// (`user|device#fingerprint`).
+    pub fn sending(&self, room: &str, me: &str, devices: &BTreeSet<String>) -> Option<(String, Secret)> {
+        let r = self.rooms.get(room)?;
+        let id = r.sending.as_ref()?;
+        let e = r.epochs.get(&epoch_key(me, id))?;
+        if &e.to != devices {
+            return None;
+        }
+        Some((id.clone(), secret_of(e)?))
+    }
+
+    /// Makes a new epoch for `devices` (from `me`, a user id): its id and
+    /// secret. It's kept (so this device reads its own messages), but only
+    /// sent with once [`Keyring::start_sending`] says it was handed out.
+    pub fn new_epoch(&mut self, room: &str, me: &str, devices: BTreeSet<String>, now: u64) -> (String, Secret) {
+        let id = B64.encode(random::<16>());
+        let secret = Secret::generate();
+        let kept = KeptEpoch { secret: B64.encode(*secret.0), to: devices, made: now };
+        self.room(room).epochs.insert(epoch_key(me, &id), kept);
+        (id, secret)
+    }
+
+    /// Sends with `epoch` from now on (it reached everyone it's for).
+    pub fn start_sending(&mut self, room: &str, epoch: &str) {
+        self.room(room).sending = Some(epoch.to_owned());
+    }
+
+    /// Keeps an epoch handed to this device by `owner`. Whether it's new.
+    pub fn keep(&mut self, room: &str, owner: &str, epoch: &str, secret: Secret, now: u64) -> bool {
+        if epoch.is_empty() || epoch.len() > MAX_EPOCH_ID {
+            return false;
+        }
+        let r = self.room(room);
+        let k = epoch_key(owner, epoch);
+        if r.epochs.contains_key(&k) || r.epochs.len() >= MAX_EPOCHS {
+            return false;
+        }
+        r.epochs.insert(k, KeptEpoch { secret: B64.encode(*secret.0), to: BTreeSet::new(), made: now });
+        true
+    }
+
+    /// The secret to open `owner`'s message in `epoch` with.
+    pub fn epoch(&self, room: &str, owner: &str, epoch: &str) -> Option<Secret> {
+        secret_of(self.rooms.get(room)?.epochs.get(&epoch_key(owner, epoch))?)
+    }
+}
+
+fn secret_of(e: &KeptEpoch) -> Option<Secret> {
+    let raw = Zeroizing::new(B64.decode(&e.secret).ok()?);
+    Some(Secret(Zeroizing::new(raw.as_slice().try_into().ok()?)))
+}
+
+impl Default for Keyring {
+    fn default() -> Self {
+        Keyring::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: &str = "!r:x.org";
+
+    #[test]
+    fn a_secret_reaches_only_its_device() {
+        let (alice, bob, eve) = (Keyring::new(), Keyring::new(), Keyring::new());
+        let secret = Secret::generate();
+        let copy = wrap(ROOM, "e1", "@a:x.org", "@b:x.org", "BOB", &bob.public_key(), &secret).unwrap();
+        assert_eq!(B64.decode(&copy.kem).unwrap().len(), KEM_LEN);
+        let got = unwrap(&bob.device_key().unwrap(), ROOM, "e1", "@a:x.org", &copy).unwrap();
+        assert_eq!(*got.0, *secret.0);
+        // Someone else's key, another room, epoch or sender: no.
+        assert!(unwrap(&eve.device_key().unwrap(), ROOM, "e1", "@a:x.org", &copy).is_err());
+        assert!(unwrap(&bob.device_key().unwrap(), "!other:x.org", "e1", "@a:x.org", &copy).is_err());
+        assert!(unwrap(&bob.device_key().unwrap(), ROOM, "e2", "@a:x.org", &copy).is_err());
+        assert!(unwrap(&bob.device_key().unwrap(), ROOM, "e1", "@e:x.org", &copy).is_err());
+        // Handed to another device name: no.
+        let moved = Copy { device: "EVE".into(), ..copy.clone() };
+        assert!(unwrap(&bob.device_key().unwrap(), ROOM, "e1", "@a:x.org", &moved).is_err());
+        let _ = alice;
+    }
+
+    #[test]
+    fn messages_open_only_as_sent() {
+        let secret = Secret::generate();
+        let event = serde_json::json!({"type": "m.room.message", "content": {"msgtype": "m.text", "body": "meet at noon"}});
+        let s = seal(ROOM, "@a:x.org", "e1", &secret, &event).unwrap();
+        assert!(!s.ct.contains("noon"));
+        assert_eq!(open(ROOM, "@a:x.org", &secret, &s).unwrap(), event);
+        // Claimed by someone else, in another room, or changed: no.
+        assert!(open(ROOM, "@e:x.org", &secret, &s).is_err());
+        assert!(open("!other:x.org", "@a:x.org", &secret, &s).is_err());
+        assert!(open(ROOM, "@a:x.org", &Secret::generate(), &s).is_err());
+        let moved = Sealed { epoch: "e2".into(), ..s.clone() };
+        assert!(open(ROOM, "@a:x.org", &secret, &moved).is_err());
+        let mut ct = B64.decode(&s.ct).unwrap();
+        ct[3] ^= 1;
+        assert!(open(ROOM, "@a:x.org", &secret, &Sealed { ct: B64.encode(ct), ..s }).is_err());
+    }
+
+    #[test]
+    fn epochs_are_kept_and_change_with_who_reads() {
+        let mut alice = Keyring::new();
+        let mut bob = Keyring::new();
+        let devs: BTreeSet<String> = [device_name("@b:x.org", "BOB")].into();
+        assert!(alice.sending(ROOM, "@a:x.org", &devs).is_none());
+        let (id, secret) = alice.new_epoch(ROOM, "@a:x.org", devs.clone(), 1);
+        // Not sent with until it was handed out.
+        assert!(alice.sending(ROOM, "@a:x.org", &devs).is_none());
+        alice.start_sending(ROOM, &id);
+        assert!(alice.sending(ROOM, "@a:x.org", &devs).is_some_and(|(i, _)| i == id));
+        // Someone else in the room: a new one is needed.
+        let more: BTreeSet<String> = [device_name("@b:x.org", "BOB"), device_name("@c:x.org", "C")].into();
+        assert!(alice.sending(ROOM, "@a:x.org", &more).is_none());
+        // Handed over, kept, opened; only for its owner's messages.
+        let copy = wrap(ROOM, &id, "@a:x.org", "@b:x.org", "BOB", &bob.public_key(), &secret).unwrap();
+        let got = unwrap(&bob.device_key().unwrap(), ROOM, &id, "@a:x.org", &copy).unwrap();
+        // Someone else claiming the same id first doesn't block the real one.
+        assert!(bob.keep(ROOM, "@c:x.org", &id, Secret::generate(), 2));
+        assert!(bob.keep(ROOM, "@a:x.org", &id, got, 2));
+        assert!(!bob.keep(ROOM, "@a:x.org", &id, Secret::generate(), 3), "replaced");
+        let a = bob.epoch(ROOM, "@a:x.org", &id).unwrap();
+        assert_eq!(*a.0, *secret.0);
+        assert!(bob.epoch(ROOM, "@d:x.org", &id).is_none());
+        assert!(!bob.keep(ROOM, "@a:x.org", &"x".repeat(65), Secret::generate(), 3), "an overlong id");
+        // Kept across a restart.
+        let back = Keyring::from_json(&bob.to_json()).unwrap();
+        assert_eq!(back.public_key(), bob.public_key());
+        let s = seal(ROOM, "@a:x.org", &id, &alice.epoch(ROOM, "@a:x.org", &id).unwrap(), &serde_json::json!({"x": 1})).unwrap();
+        assert!(open(ROOM, "@a:x.org", &back.epoch(ROOM, "@a:x.org", &id).unwrap(), &s).is_ok());
+        // Keys learned must be real keys; an older one doesn't replace a newer.
+        let (k1, k2) = (B64.encode(alice.public_key()), B64.encode(Keyring::new().public_key()));
+        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &k1, 10).unwrap());
+        assert!(!bob.learn_key(ROOM, "@a:x.org", "A", &k1, 11).unwrap());
+        assert!(!bob.learn_key(ROOM, "@a:x.org", "A", &k2, 5).unwrap(), "an older key won");
+        assert_eq!(bob.keys(ROOM)[&device_name("@a:x.org", "A")], alice.public_key());
+        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &k2, 20).unwrap());
+        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &B64.encode([0u8; 10]), 30).is_err());
+        // Once a room has the lock, it keeps it.
+        assert!(!bob.is_pq(ROOM) && bob.mark_pq(ROOM) && !bob.mark_pq(ROOM) && bob.is_pq(ROOM));
+        // An identity as first seen is pinned; a new one only once verified.
+        assert!(bob.pinned("@a:x.org", "M1", false));
+        assert!(!bob.pinned("@a:x.org", "M2", false));
+        assert!(bob.pinned("@a:x.org", "M2", true));
+        assert!(bob.pinned("@a:x.org", "M2", false));
+    }
+}

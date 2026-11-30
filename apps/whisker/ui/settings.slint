@@ -242,6 +242,7 @@ component GeneralPage inherits VerticalLayout {
     in-out property <int> theme;
     callback set-show-events(bool);
     callback set-show-hidden(bool);
+    callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
@@ -328,6 +329,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.show-hidden;
                 toggled => { root.set-show-hidden(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Collapse bot notices"; color: Theme.text; }
+                Text {
+                    text: "Notices (what bots and servers post, as m.notice) are always shown smaller and dimmer than people's messages. With this on they're folded to their first line: click one to read it all.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.collapse-notices;
+                toggled => { root.set-collapse-notices(self.checked); }
             }
         }
         HorizontalLayout {
@@ -1603,6 +1620,7 @@ export component SettingsPage inherits Rectangle {
     callback set-auto-lock(int);
     callback set-show-events(bool);
     callback set-show-hidden(bool);
+    callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
@@ -1724,6 +1742,7 @@ export component SettingsPage inherits Rectangle {
                             set-auto-lock(i) => { root.set-auto-lock(i); }
                             set-show-events(b) => { root.set-show-events(b); }
                             set-show-hidden(b) => { root.set-show-hidden(b); }
+                            set-collapse-notices(b) => { root.set-collapse-notices(b); }
                             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
                             set-typst(b) => { root.set-typst(b); }
                             set-forward-as-is(b) => { root.set-forward-as-is(b); }

@@ -2685,6 +2685,16 @@ impl Ctl {
         if let Some(left) = self.current().filter(|k| *k != key) {
             self.let_go(&left);
         }
+        // A post-quantum room: this device's key is said there (once), so
+        // the others can hand it the room's secrets.
+        if room.state() == matrix_sdk::RoomState::Joined {
+            let r = room.clone();
+            self.spawn(async move {
+                if let Err(e) = whisker_core::secure::announce(&r).await {
+                    tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
+                }
+            });
+        }
         // An invitation opens as a card with Accept / Decline.
         if room.state() == matrix_sdk::RoomState::Invited {
             {
@@ -3640,6 +3650,7 @@ impl Ctl {
                 encrypted: d.encrypted,
                 join_rule: s(&d.join_rule),
                 history: s(&d.history),
+                secure: s(&d.secure),
                 members: s(format!("{} members", d.members)),
                 can_edit: d.can_edit,
                 can_set_avatar: d.can_set_avatar,
@@ -3752,7 +3763,10 @@ impl Ctl {
         }
     }
 
-    async fn create_room(&self, name: String, topic: String, public: bool, alias: String, encrypted: bool, invite: String) {
+    #[allow(clippy::too_many_arguments)]
+    async fn create_room(&self, name: String, topic: String, public: bool, alias: String, encrypted: bool, invite: String, hidden: bool, pq: bool) {
+        // Only for a private, encrypted room (the options are hidden otherwise).
+        let secure = if encrypted && !public { whisker_core::secure::Kind { pq, hidden_state: hidden } } else { Default::default() };
         let Some(account) = self.st.lock().unwrap().account else { return };
         let Some(client) = self.mgr.client(account).await else { return };
         let invite = match whisker_core::rooms::parse_users(&invite) {
@@ -3766,7 +3780,7 @@ impl Ctl {
             u.set_busy(true);
             u.set_create_error(s(""));
         });
-        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite }).await;
+        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite, secure }).await;
         self.ui(|u| u.set_busy(false));
         match res {
             Ok(room) => {
@@ -4291,6 +4305,7 @@ impl Ctl {
         // People picked from @-suggestions, still named in the text.
         let picked: Vec<(String, OwnedUserId)> = std::mem::take(&mut self.st.lock().unwrap().mentions).into_iter().filter(|(n, _)| text.contains(n.as_str())).collect();
         let item = HistoryItem {
+            bot: false,
             event_id: local.clone(),
             sender: me,
             sender_name: mine.0.or_else(|| account.as_ref().and_then(|a| a.profile_name.clone())),
@@ -5753,6 +5768,7 @@ impl Ctl {
             media.name = name;
             media.linked = false;
             let item = HistoryItem {
+                bot: false,
                 event_id: OwnedEventId::try_from(format!("$whisker-avatar-{}", &whisker_core::vault::random_secret()[..12])).unwrap_or_else(|_| OwnedEventId::try_from("$whisker-avatar").expect("valid")),
                 sender: user,
                 sender_name: None,
@@ -7276,6 +7292,16 @@ impl Ctl {
         self.spawn(async move { c.show_messages().await });
     }
 
+    fn set_collapse_notices(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.collapse_notices = on;
+        let _ = st.save(self.mgr.data_dir());
+        drop(st);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_collapse_notices(on);
+        }
+    }
+
     fn set_show_hidden(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.show_hidden = on;
@@ -7720,6 +7746,7 @@ impl Ctl {
         let mine = timeline::member_profile(&room, &me).await;
         let Ok(local) = OwnedEventId::try_from(format!("{}{}", timeline::LOCAL_ECHO, &whisker_core::vault::random_secret()[..12])) else { return };
         let item = HistoryItem {
+            bot: false,
             event_id: local.clone(),
             sender: me,
             sender_name: mine.0.or_else(|| account.as_ref().and_then(|a| a.profile_name.clone())),
@@ -8580,7 +8607,7 @@ impl Ctl {
                         self.schedule_rooms();
                     }
                 }
-                ClientEvent::Message { account, room_id, event_id, sender, sender_name, sender_avatar, body, origin_server_ts, reply_to, media, thread, pills, shield, poll, .. } => {
+                ClientEvent::Message { account, room_id, event_id, sender, sender_name, sender_avatar, body, origin_server_ts, reply_to, media, thread, pills, shield, poll, is_notice, .. } => {
                     {
                         let c = self.clone();
                         let (room_id, sender, name, body) = (room_id.clone(), sender.clone(), sender_name.clone(), body.clone());
@@ -8593,7 +8620,7 @@ impl Ctl {
                     if live && self.current().as_ref() != Some(&key) && !self.mgr.accounts().await.iter().any(|a| a.user_id == sender.as_str()) {
                         self.st.lock().unwrap().fresh.entry(key.clone()).or_default().insert(event_id.clone());
                     }
-                    let item = HistoryItem { event_id, sender, sender_name, sender_avatar, body, ts: origin_server_ts, reply_to, media: media.map(|m| *m), edited: false, notice: false, member: None, thread: thread.clone(), pills, shield, details: Vec::new(), dev_only: false, poll };
+                    let item = HistoryItem { event_id, sender, sender_name, sender_avatar, body, ts: origin_server_ts, reply_to, media: media.map(|m| *m), edited: false, notice: false, member: None, thread: thread.clone(), pills, shield, details: Vec::new(), dev_only: false, poll, bot: is_notice };
                     // Kept for every room, so opening one shows something at once
                     // (its history still loads on first open).
                     self.merge(&key, vec![item]);
@@ -9051,6 +9078,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.on_to_background(droid::to_background);
     ui.global::<Prefs>().set_show_events(prefs.show_events);
     ui.global::<Prefs>().set_show_hidden(prefs.show_hidden);
+    ui.global::<Prefs>().set_collapse_notices(prefs.collapse_notices);
     ui.global::<Prefs>().set_allow_screenshots(prefs.allow_screenshots);
     ui.global::<Prefs>().set_typst(prefs.typst);
     ui.global::<Prefs>().set_forward_as_is(prefs.forward_as_is);
@@ -9281,7 +9309,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     ui.set_emoji_rows(emoji_rows(&emoji::search("")));
     ui.set_quick_reactions(ModelRc::new(VecModel::from(quick_reactions())));
-    on!(on_create_room, |n, t, public, alias, enc, inv| create_room);
+    on!(on_create_room, |n, t, public, alias, enc, inv, hidden, pq| create_room);
     on!(on_login, |hs, u, p, t, px, ag, reg, tok| login);
     {
         let c = ctl.clone();
@@ -9396,6 +9424,10 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_set_show_hidden(move |b| c.set_show_hidden(b));
+    }
+    {
+        let c = ctl.clone();
+        ui.on_set_collapse_notices(move |b| c.set_collapse_notices(b));
     }
     {
         let c = ctl.clone();
@@ -9738,6 +9770,81 @@ mod tests {
         assert!(w.end.is_none(), "at the newest: following new ones again");
     }
 
+    /// In the real window: a video's speaker opens its sound level on the
+    /// video's own controls, wherever the chat is scrolled.
+    #[test]
+    fn the_sound_level_opens_on_the_video() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        let picture = slint::Image::from_rgba8(slint::SharedPixelBuffer::new(320, 180));
+        let text = |i: usize| MessageItem { id: format!("$t{i}").into(), name: "Someone".into(), body: format!("message {i}").into(), blocks: ui::blocks(&format!("message {i}")), first: true, ..Default::default() };
+        let mut rows: Vec<MessageItem> = (0..30).map(text).collect();
+        rows.push(MessageItem { id: "$video".into(), name: "Someone".into(), media: 2, picture, picture_width: 320.0, picture_height: 180.0, first: true, ..Default::default() });
+        rows.extend((30..33).map(text));
+        ui::with(|m| ui::sync_rows(&m.messages, rows, |a, b| a.id == b.id));
+        w.global::<Player>().set_id("$video".into());
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let bars: Vec<_> = ElementHandle::find_by_element_type_name(&w, "VideoBar").collect();
+        assert_eq!(bars.len(), 1, "build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the video's controls show");
+        let (at, size) = (bars[0].absolute_position(), bars[0].size());
+        // The speaker: third from the right (size 16px, repeat... see VideoBar).
+        let speaker = slint::LogicalPosition::new(at.x + size.width - 8.0 - 16.0 - 8.0 - 9.0, at.y + size.height - 15.0);
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: speaker, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: speaker, button: slint::platform::PointerEventButton::Left });
+        settle();
+        let mute = ElementHandle::find_by_element_type_name(&w, "Text").find(|t| matches!(t.accessible_label().as_deref(), Some("Mute" | "Unmute"))).expect("the sound level opened");
+        let y = mute.absolute_position().y;
+        assert!(y >= at.y && y <= at.y + size.height, "the sound level is on the video's controls ({y} vs {}..{})", at.y, at.y + size.height);
+    }
+
+    /// In the real window: a bot's notice folded to its first line opens
+    /// with a click.
+    #[test]
+    fn folded_notices_open_with_a_click() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        w.global::<Prefs>().set_collapse_notices(true);
+        let body = "Build 41 passed\nall 212 tests, in 3 minutes";
+        let item = MessageItem { id: "$bot".into(), name: "CI".into(), body: body.into(), blocks: ui::blocks(body), first: true, bot: true, bot_line: "Build 41 passed".into(), ..Default::default() };
+        ui::with(|m| ui::sync_rows(&m.messages, vec![item], |a, b| a.id == b.id));
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let folded = || ElementHandle::find_by_element_type_name(&w, "Text").find(|t| t.accessible_label().as_deref() == Some("Build 41 passed"));
+        let whole = || ElementHandle::find_by_element_type_name(&w, "TextInput").any(|t| t.accessible_value().is_some_and(|v| v.contains("all 212 tests")));
+        let line = folded().expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the folded line is shown");
+        assert!(!whole(), "folded: only its first line");
+        let at = line.absolute_position();
+        let size = line.size();
+        let pos = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: pos, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
+        settle();
+        assert!(folded().is_none() && whole(), "opened: all of it");
+    }
+
     /// In the real window: rows coming in above what's read, or going at
     /// the bottom with `anchor-top`, don't move what's on screen, and
     /// scrolling near either end of the drawn rows asks for more.
@@ -10005,6 +10112,7 @@ mod tests {
     fn repeated_joins_are_dropped() {
         use whisker_core::timeline::MemberChange;
         let item = |id: &str, who: &str, member: Option<(bool, bool)>| HistoryItem {
+            bot: false,
             event_id: OwnedEventId::try_from(format!("${id}")).unwrap(),
             sender: OwnedUserId::try_from(format!("@{who}:x")).unwrap(),
             sender_name: None,

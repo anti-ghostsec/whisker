@@ -149,6 +149,10 @@ const FILES_PAGE: [usize; FILE_TABS] = [24, 30, 24];
 const FILES_PER_LOOK: usize = 30;
 /// this many pages of history (one request of [`PAGE`] events each, one at a time).
 const FILES_PAGES_PER_LOOK: usize = 6;
+/// How far an "Older" press for a tab whose next page isn't loaded looks
+/// (pages of history): links are sparse, and a short look only topped up
+/// the page already shown, so Older seemed never to turn the page.
+const FILES_PAGES_PER_TURN: usize = 40;
 /// A character card and its PNG picture (if it came in one).
 type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
@@ -3746,6 +3750,10 @@ impl Ctl {
         if tag == "done" {
             // Look them up again: they're verified now.
             self.st.lock().unwrap().trust.retain(|(a, u), _| (*a, u) != (account, &user));
+            if is_self {
+                let me = self.clone();
+                self.spawn(async move { me.watch_own_verified(account).await });
+            }
         }
         if matches!(tag, "done" | "cancelled") {
             // Keep the screen, but stop tracking so new requests can come in.
@@ -3760,6 +3768,30 @@ impl Ctl {
             u.set_verify_message(s(msg));
             u.set_verify_open(true);
         });
+    }
+
+    /// After verifying this login with another: the other session's
+    /// signature on it comes a moment later (through a keys query), so the
+    /// account page's "This session isn't verified yet" is checked again
+    /// for a while and turned to verified as soon as it is, without having
+    /// to leave the page and come back.
+    async fn watch_own_verified(&self, account: AccountId) {
+        let Some(client) = self.mgr.client(account).await else { return };
+        for _ in 0..30 {
+            let verified = matches!(client.encryption().get_own_device().await, Ok(Some(d)) if d.is_cross_signed_by_owner());
+            if verified {
+                let id = account.to_string();
+                self.ui(move |u| {
+                    let mut f = u.get_account_form();
+                    if f.id.as_str() == id && f.session_verified != 2 {
+                        f.session_verified = 2;
+                        u.set_account_form(f);
+                    }
+                });
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
     }
 
     async fn profile_requested(&self, user: String) {
@@ -3987,7 +4019,7 @@ impl Ctl {
                 let Some(f) = st.files.as_ref().filter(|f| f.key == key) else { return };
                 (tab, (f.page[tab] + 2) * FILES_PAGE[tab])
             };
-            self.look_for_files(&key, &room, Some(want)).await;
+            self.look_for_files(&key, &room, Some(want), FILES_PAGES_PER_TURN).await;
             let (turned, more) = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
@@ -4019,7 +4051,7 @@ impl Ctl {
             }
         }
         // Enough for a first page of Media, the tab that opens first.
-        self.look_for_files(&key, &room, Some((0, FILES_PAGE[0]))).await;
+        self.look_for_files(&key, &room, Some((0, FILES_PAGE[0])), FILES_PAGES_PER_LOOK).await;
         self.show_files_after_look();
     }
 
@@ -4027,7 +4059,7 @@ impl Ctl {
     /// [`FILES_PAGES_PER_LOOK`] requests): until `want` (a tab, and how many
     /// of its kind of file) is met, or [`FILES_PER_LOOK`] new ones of any
     /// kind without it.
-    async fn look_for_files(&self, key: &RoomKey, room: &matrix_sdk::Room, want: Option<(usize, usize)>) {
+    async fn look_for_files(&self, key: &RoomKey, room: &matrix_sdk::Room, want: Option<(usize, usize)>, most: usize) {
         let (mut token, mut asked) = {
             let st = self.st.lock().unwrap();
             let Some(f) = st.files.as_ref().filter(|f| &f.key == key) else { return };
@@ -4035,7 +4067,7 @@ impl Ctl {
         };
         self.show_files(true);
         let mut found = 0;
-        for _ in 0..FILES_PAGES_PER_LOOK {
+        for _ in 0..most {
             if asked && token.is_none() {
                 break;
             }

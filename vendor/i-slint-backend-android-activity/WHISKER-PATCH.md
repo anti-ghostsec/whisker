@@ -69,3 +69,11 @@ cursor and the word being composed back to it (`updateSelection`), as
 Android's own text boxes do. Upstream only reported changes made on Slint's
 side, so the keyboard guessed where its edits had left things, and its
 suggestions suffered.
+
+## The handle is for a tap on the text box
+
+Upstream turns the cursor handle on with every finger down, anywhere, so a
+box focused by the app after a tap elsewhere (the composer after signing in)
+showed a handle nobody asked for. When a finger lifts outside the focused
+text input (and no long-press menu is waiting), the handles are turned off
+and, if one was showing, hidden.

@@ -1655,7 +1655,7 @@ component RailAccount inherits Rectangle {
             // AI accounts with their own picture still say they're an AI.
             if root.item.is-agent && root.item.avatar.width > 0: AiBadge { avatar-size: 42px; x: parent.width - self.width + 2px; y: parent.height - self.height + 2px; }
         }
-        if root.item.unread > 0: Pill { x: 38px; y: 6px; text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; }
+        if root.item.unread > 0: Pill { x: min(38px, parent.width - self.width - 2px); y: 6px; text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; }
         // Its tags, so accounts with the same picture can be told apart.
         if root.item.tags != "": Rectangle {
             x: (parent.width - self.width) / 2;

@@ -438,6 +438,21 @@ impl AndroidWindowAdapter {
                                 self.java_helper
                                     .show_action_menu()
                                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                            } else {
+                                // Like native fields, the handle is for a tap on the text box: a
+                                // tap elsewhere (a button that then focuses a box, as signing in
+                                // does) mustn't leave it showing under a box nobody touched.
+                                let position = position_for_event(motion_event, offset, scale);
+                                let on_text = self.focused_text_input().is_some_and(|item| {
+                                    i_slint_core::lengths::LogicalRect::new(Self::origin_of(&item), item.geometry().size)
+                                        .contains(i_slint_core::lengths::logical_point_from_api(position))
+                                });
+                                if !on_text && self.show_cursor_handles.replace(false) {
+                                    let last = self.last_ime.borrow().as_ref().map(|(p, _)| p.clone());
+                                    if let Some(props) = last {
+                                        self.send_ime(&props, true);
+                                    }
+                                }
                             }
                             InputStatus::Handled
                         }

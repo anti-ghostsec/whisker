@@ -99,3 +99,12 @@ started once, only moved after that, and put away while the selection is
 dragged (`setDragging`: a handle held in `InputHandle`, or a finger down in
 the window, from `androidwindowadapter.rs`). It comes back once, when the
 finger lifts, if there's still a selection.
+
+## A dragged handle stays on the lines in view
+
+`callback_move_cursor_handle` placed the selection end wherever the handle
+was, even on a line the text box (a Flickable) only partly showed. The box
+scrolled to show that line, which put the next line under the finger, so the
+next move scrolled again and the text slid away under the handle. The point
+is now kept a line inside the part of the box that's showing (the text box
+clipped by every ancestor that clips).

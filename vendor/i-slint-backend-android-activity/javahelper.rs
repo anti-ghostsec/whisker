@@ -898,11 +898,38 @@ fn callback_move_cursor_handle<'local>(
                         .pixel_size
                         .unwrap_or_default()
                         .get();
-                    let pos =
-                        euclid::point2(
-                            pos_x as f32 / scale_factor,
-                            pos_y as f32 / scale_factor - size / 2.,
-                        ) - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
+                    let mut at = euclid::point2(
+                        pos_x as f32 / scale_factor,
+                        pos_y as f32 / scale_factor - size / 2.,
+                    );
+                    // Kept to the lines in view. A handle dragged onto a line the
+                    // text box (a Flickable) only partly shows scrolled the box to
+                    // show it, which put the next line under the finger, which
+                    // scrolled again: the text slid away under the handle.
+                    let mut view = i_slint_core::lengths::LogicalRect::new(
+                        focus_item.map_to_window(focus_item.geometry().origin),
+                        focus_item.geometry().size,
+                    );
+                    let mut up = focus_item.parent_item(
+                        i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups,
+                    );
+                    while let Some(ancestor) = up {
+                        if ancestor.borrow().as_ref().clips_children() {
+                            let r = i_slint_core::lengths::LogicalRect::new(
+                                ancestor.map_to_window(ancestor.geometry().origin),
+                                ancestor.geometry().size,
+                            );
+                            view = view.intersection(&r).unwrap_or(view);
+                        }
+                        up = ancestor.parent_item(
+                            i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups,
+                        );
+                    }
+                    let line = size * 1.5;
+                    let (top, bottom) = (view.min_y() + line, view.max_y() - line);
+                    at.y = if top <= bottom { at.y.clamp(top, bottom) } else { view.center().y };
+                    at.x = at.x.clamp(view.min_x(), view.max_x().max(view.min_x()));
+                    let pos = at - focus_item.map_to_window(focus_item.geometry().origin).to_vector();
                     let (text_pos, affinity) = text_input.as_pin_ref().byte_offset_for_position(
                         pos,
                         &adaptor,

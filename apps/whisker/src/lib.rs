@@ -1127,6 +1127,9 @@ impl Ctl {
                         };
                         match got {
                             Ok(b) => {
+                                // What came, if it isn't a picture: says what the server sent.
+                                let head: Vec<u8> = b.iter().take(24).copied().collect();
+                                let len = b.len();
                                 decoded = tokio::task::spawn_blocking(move || match what {
                                     Preview::Video => (poster_of(&b).and_then(|jpeg| decode(&jpeg, 720, 600, false)), None),
                                     Preview::Animated => (decode(&b, 720, 600, false), ui::decode_frames(&b, 720, 600)),
@@ -1137,6 +1140,11 @@ impl Ctl {
                                 if decoded.0.is_some() {
                                     break;
                                 }
+                                tracing::warn!(
+                                    "a preview of {id} ({}, {thumb:?}) isn't a picture Whisker can read: {len} bytes, starting {:?}",
+                                    media_address(&src),
+                                    String::from_utf8_lossy(&head)
+                                );
                             }
                             // Too big for the server to preview: no
                             // preview, not a failure to try again.

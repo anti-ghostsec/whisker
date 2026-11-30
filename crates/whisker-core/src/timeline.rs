@@ -1249,7 +1249,58 @@ pub async fn download(client: &Client, source: &MediaSource, thumb: Option<u32>)
         _ => MediaFormat::File,
     };
     let req = MediaRequestParameters { source: source.clone(), format };
-    Ok(client.media().get_media_content(&req, true).await?)
+    let bytes = client.media().get_media_content(&req, true).await?;
+    // Some servers pass on what another server sent them over federation as
+    // it came: a multipart/mixed body (a JSON part, then the file). The file
+    // is taken out of it, and the copy cached as it came is replaced.
+    if let Some(inner) = unwrap_multipart(&bytes) {
+        tracing::info!("{}: the server sent the file still wrapped as it came from another server", match source {
+            MediaSource::Plain(u) => u.as_str(),
+            MediaSource::Encrypted(f) => f.url.as_str(),
+        });
+        let media = client.media();
+        let _ = media.remove_media_content(&req).await;
+        return Ok(inner);
+    }
+    Ok(bytes)
+}
+
+/// The file in a multipart/mixed body, as servers send media to each other
+/// (MSC3916: a JSON part, then the file), when `bytes` is one.
+pub fn unwrap_multipart(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.starts_with(b"--") {
+        return None;
+    }
+    let line_end = bytes.windows(2).position(|w| w == b"\r\n")?;
+    let boundary = &bytes[2..line_end];
+    if boundary.is_empty() || boundary.len() > 200 {
+        return None;
+    }
+    let mut delim = b"\r\n--".to_vec();
+    delim.extend_from_slice(boundary);
+    let mut rest = &bytes[line_end + 2..];
+    let mut found = None;
+    loop {
+        let end = rest.windows(delim.len()).position(|w| w == delim.as_slice()).unwrap_or(rest.len());
+        let part = &rest[..end];
+        if let Some(h) = part.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&part[..h]).to_ascii_lowercase();
+            let body = &part[h + 4..];
+            let json = headers.lines().any(|l| l.starts_with("content-type:") && l.contains("application/json"));
+            if !json && headers.lines().any(|l| l.starts_with("content-type:")) {
+                found = Some(body.to_vec());
+            }
+        }
+        if end >= rest.len() {
+            break;
+        }
+        rest = &rest[end + delim.len()..];
+        if rest.starts_with(b"--") {
+            break;
+        }
+        rest = rest.strip_prefix(b"\r\n").unwrap_or(rest);
+    }
+    found
 }
 
 /// [`download`] of media posted in `room`: if nobody else can give it, it
@@ -2233,6 +2284,17 @@ pub async fn send_voice(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn takes_the_file_out_of_a_federation_multipart_body() {
+        let png = b"\x89PNG\r\n\x1a\nrest of it\r\nwith a line";
+        let mut body = b"--abc123\r\nContent-Type: application/json\r\n\r\n{}\r\n--abc123\r\nContent-Type: image/png\r\n\r\n".to_vec();
+        body.extend_from_slice(png);
+        body.extend_from_slice(b"\r\n--abc123--\r\n");
+        assert_eq!(super::unwrap_multipart(&body).as_deref(), Some(&png[..]));
+        assert_eq!(super::unwrap_multipart(png), None);
+        assert_eq!(super::unwrap_multipart(b"--abc\r\nContent-Type: application/json\r\n\r\n{}\r\n--abc--"), None);
+    }
+
     #[test]
     fn lists_subtitle_tracks_to_pick_from() {
         // As ffprobe prints a video with sound, two text tracks, one that

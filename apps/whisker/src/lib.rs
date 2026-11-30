@@ -108,6 +108,8 @@ struct RoomFiles {
     page: [usize; 2],
     /// The files on those pages: only their previews are kept.
     on_page: HashSet<OwnedEventId>,
+    /// Stop was pressed: the look further back that's going on ends.
+    stop: bool,
 }
 
 /// Which tab a file is listed under: 0 Media (pictures and videos), 1 Files.
@@ -118,10 +120,12 @@ fn file_tab(m: &HistoryItem) -> usize {
 /// Files to a page, on each tab.
 const FILES_PAGE: [usize; 2] = [24, 30];
 
-/// Files gathered per "Look further back": stops after this many new ones, or
+/// Files gathered per "Older" past what's loaded: stops after this many new ones, or
 const FILES_PER_LOOK: usize = 30;
 /// this many pages of history (one request of [`PAGE`] events each, one at a time).
 const FILES_PAGES_PER_LOOK: usize = 6;
+/// Between looks, when Older keeps looking for a page's worth.
+const FILES_LOOK_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// A character card and its PNG picture (if it came in one).
 type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
@@ -3805,6 +3809,12 @@ impl Ctl {
     /// isn't loaded yet is looked for first).
     async fn room_files(&self, what: String) {
         let Some((key, room)) = self.current_room().await else { return };
+        if what == "stop" {
+            if let Some(f) = self.st.lock().unwrap().files.as_mut().filter(|f| f.key == key) {
+                f.stop = true;
+            }
+            return;
+        }
         if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < 2)?))) {
             let need_more = {
                 let mut st = self.st.lock().unwrap();
@@ -3826,33 +3836,67 @@ impl Ctl {
             if !need_more {
                 return self.show_files(false);
             }
-            // The next page isn't loaded: look further back, then go to it
-            // if anything turned up for it.
-            self.look_for_files(&key, &room).await;
-            let mut st = self.st.lock().unwrap();
-            if let Some(f) = st.files.as_mut().filter(|f| f.key == key) {
+            // The next page isn't loaded: look further back for this tab's
+            // kind of file (a look that only turned up the other kind left
+            // it on the same page), then go to it if anything turned up.
+            let want = {
+                let mut st = self.st.lock().unwrap();
+                let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                f.stop = false;
+                (tab, (f.page[tab] + 2) * FILES_PAGE[tab])
+            };
+            // Look after look (each a few requests, one at a time, with a
+            // pause between), until the page fills, the room's start is
+            // reached, Stop is pressed or another room is opened.
+            loop {
+                self.look_for_files(&key, &room, Some(want)).await;
+                let go_on = {
+                    let st = self.st.lock().unwrap();
+                    let Some(f) = st.files.as_ref().filter(|f| f.key == key) else { return };
+                    let have = f.items.iter().filter(|m| file_tab(m) == want.0).count();
+                    st.files_failed.is_none() && !f.stop && have < want.1 && (!f.asked || f.token.is_some())
+                };
+                if !go_on || self.current().as_ref() != Some(&key) {
+                    break;
+                }
+                self.show_files(true);
+                tokio::time::sleep(FILES_LOOK_PAUSE).await;
+            }
+            let (turned, stopped_early) = {
+                let mut st = self.st.lock().unwrap();
+                let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
                 let count = f.items.iter().filter(|m| file_tab(m) == tab).count();
-                if (f.page[tab] + 1) * FILES_PAGE[tab] < count {
+                let turned = (f.page[tab] + 1) * FILES_PAGE[tab] < count;
+                if turned {
                     f.page[tab] += 1;
                 }
+                (turned, f.stop && (!f.asked || f.token.is_some()))
+            };
+            self.show_files_after_look();
+            if !turned && stopped_early {
+                let note = if tab == 0 { "Stopped before any older pictures or videos turned up: Older carries on from there." } else { "Stopped before any older files turned up: Older carries on from there." };
+                self.ui(move |u| u.set_files_note(s(note)));
             }
-            drop(st);
-            return self.show_files_after_look();
+            return;
         }
         {
             let mut st = self.st.lock().unwrap();
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new() });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new(), stop: false });
             }
         }
-        self.look_for_files(&key, &room).await;
+        // Enough for a first page of Media, the tab that opens first.
+        self.look_for_files(&key, &room, Some((0, FILES_PAGE[0]))).await;
         self.show_files_after_look();
     }
 
-    /// One look further back through the room's history for files.
-    async fn look_for_files(&self, key: &RoomKey, room: &matrix_sdk::Room) {
+    /// One look further back through the room's history for files (at most
+    /// [`FILES_PAGES_PER_LOOK`] requests): until `want` (a tab, and how many
+    /// of its kind of file) is met, or [`FILES_PER_LOOK`] new ones of any
+    /// kind without it.
+    async fn look_for_files(&self, key: &RoomKey, room: &matrix_sdk::Room, want: Option<(usize, usize)>) {
         let (mut token, mut asked) = {
             let st = self.st.lock().unwrap();
             let Some(f) = st.files.as_ref().filter(|f| &f.key == key) else { return };
@@ -3884,7 +3928,11 @@ impl Ctl {
                     break;
                 }
             }
-            if found >= FILES_PER_LOOK || self.current().as_ref() != Some(key) {
+            let met = match want {
+                Some((tab, n)) => self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.items.iter().filter(|m| file_tab(m) == tab).count() >= n),
+                None => found >= FILES_PER_LOOK,
+            };
+            if met || self.current().as_ref() != Some(key) {
                 break;
             }
         }
@@ -10008,11 +10056,11 @@ mod tests {
         assert_eq!(ElementHandle::find_by_accessible_label(&w, "file-9").count(), 0, "a file on the Media tab");
         // One page and nothing older: no page buttons. An older page: they show.
         let button = |label: &str| ElementHandle::find_by_accessible_label(&w, label).count() > 0;
-        assert!(!button("Look further back") && !button("Older ›"));
+        assert!(!button("Older ›"));
         let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p]));
         w.set_files_pages(pages(FilesPage { page: 1, older: true, older_loaded: false }));
         slint::platform::update_timers_and_animations();
-        assert!(button("Look further back"), "can't look for older files");
+        assert!(button("Older ›"), "can't look for older files");
         w.set_files_pages(pages(FilesPage { page: 2, older: true, older_loaded: true }));
         slint::platform::update_timers_and_animations();
         assert!(button("Older ›") && button("‹ Newer"), "no way to turn the page");
@@ -10026,6 +10074,46 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert!(ElementHandle::find_by_accessible_label(&w, "file-9").count() > 0, "the Files tab doesn't list it");
         assert!(ElementHandle::find_by_accessible_label(&w, "October 2026").count() > 0);
+    }
+
+    /// In the real window: turning a page of room files goes back to the
+    /// top of the list, not as far down the room info as it was.
+    #[test]
+    fn turning_a_files_page_goes_to_its_top() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(1200.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        w.set_room_info_open(true);
+        w.set_files_shown(true);
+        let item = |i: usize| FileItem { id: format!("$f{i}").into(), name: format!("file-{i}").into(), kind: "IMG".into(), ..Default::default() };
+        let section = |items: Vec<FileItem>| FileSection { title: "November 2026".into(), items: ModelRc::new(VecModel::from(items)) };
+        w.set_media_sections(ModelRc::new(VecModel::from(vec![section((0..24).map(item).collect())])));
+        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p]));
+        w.set_files_pages(pages(FilesPage { page: 1, older: true, older_loaded: true }));
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        // Elements out of view aren't found: the heading is, until scrolled off.
+        let heading = || ElementHandle::find_by_accessible_label(&w, "FILES").next();
+        let at = heading().expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests").absolute_position();
+        for _ in 0..40 {
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(at.x + 20.0, 400.0), delta_x: 0.0, delta_y: -120.0 });
+            settle();
+        }
+        assert!(heading().is_none_or(|h| h.absolute_position().y < 0.0), "didn't scroll the list's top away");
+        w.set_files_pages(pages(FilesPage { page: 2, older: true, older_loaded: true }));
+        settle();
+        let y = heading().expect("the list's top is back in view").absolute_position().y;
+        assert!(y >= -1.0 && y < 120.0, "the list's top isn't in view after turning ({y})");
     }
 
     #[test]

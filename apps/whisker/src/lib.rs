@@ -10362,6 +10362,59 @@ mod tests {
     }
 
     #[test]
+    fn the_new_line_sits_between_messages() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        let text = |i: usize| if i == 15 { format!("message {i}\nwith a second line, and then a good deal more words after it, enough to wrap onto several lines on a phone's narrow screen") } else { format!("message {i}\nwith a second line") };
+        let item = |i: usize| MessageItem {
+            id: format!("$e{i}").into(),
+            name: "Someone".into(),
+            body: text(i).into(),
+            blocks: ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: text(i).into(), ..Default::default() }])),
+            first: i % 3 == 0,
+            ..Default::default()
+        };
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        w.global::<Prefs>().set_touch(true);
+        // As a room opens: the line is known first, the messages come after,
+        // and grow as they're filled in.
+        w.set_last_read_id("$e15".into());
+        ui::with(|m| m.messages.set_vec((0..20).map(item).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        settle();
+        ui::with(|m| m.messages.set_vec((0..20).map(item).collect::<Vec<_>>()));
+        ui::with(|m| {
+            for i in 0..20 {
+                let mut r = m.messages.row_data(i).unwrap();
+                r.more_readers = 2;
+                m.messages.set_row_data(i, r);
+            }
+        });
+        settle();
+        let all = || ElementHandle::find_by_element_type_name(&w, "TextInput").chain(ElementHandle::find_by_element_type_name(&w, "Text")).chain(ElementHandle::find_by_element_type_name(&w, "StyledText")).collect::<Vec<_>>();
+        let find = |label: &str| {
+            all().into_iter().find(|t| t.accessible_label().as_deref() == Some(label) || t.accessible_value().as_deref() == Some(label)).map(|t| (t.absolute_position().y, t.size().height))
+        };
+        let new = all().into_iter().find(|t| t.accessible_label().as_deref() == Some("New")).map(|t| (t.absolute_position().y, t.size().height)).expect("the New line is drawn");
+        let above = find(&text(15)).expect("message 15 is drawn");
+        let below = find("message 16\nwith a second line").expect("message 16 is drawn");
+        assert!(new.0 >= above.0 + above.1 - 1.0, "the New line covers the message above it: {above:?} {new:?}");
+        assert!(new.0 + new.1 <= below.0 + 1.0, "the New line covers the message below it: {new:?} {below:?}");
+    }
+
+    #[test]
     fn go_to_from_the_room_panel_on_a_phone() {
         use i_slint_backend_testing::ElementHandle;
         i_slint_backend_testing::init_no_event_loop();

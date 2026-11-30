@@ -748,15 +748,22 @@ fn callback_update_text<'local>(
         if let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
             adaptor.show_cursor_handles.set(false);
             let event = if preedit_start != preedit_end {
-                let adjust = |pos| {
-                    if pos <= preedit_start {
-                        pos
-                    } else if pos >= preedit_end {
-                        preedit_start + (pos - preedit_end)
-                    } else {
-                        preedit_start
-                    }
-                } as i32;
+                // Whisker: Slint shows the word being composed at its cursor, so the
+                // cursor goes where the word starts. Upstream kept the keyboard's cursor,
+                // which for a word the keyboard composes behind the cursor (correcting an
+                // earlier word: the cursor is past it, after the space) put the word after
+                // that space. Said back to the box, that looked like the cursor had moved:
+                // the box finished the word, and the keyboard's correction then went in
+                // at the wrong place, taking the word before it.
+                // The keyboard's cursor, when it's in the word, is the one shown in it.
+                let len = (preedit_end - preedit_start) as i32;
+                let within = |pos: usize| (pos.clamp(preedit_start, preedit_end) - preedit_start) as i32;
+                let inside = |pos: usize| pos >= preedit_start && pos <= preedit_end;
+                let preedit_selection = if inside(cursor_position) && inside(anchor_position) {
+                    within(anchor_position.min(cursor_position))..within(anchor_position.max(cursor_position))
+                } else {
+                    0..len
+                };
                 let mut key_event = KeyEvent::default();
                 key_event.text =
                     i_slint_core::format!("{}{}", &text[..preedit_start], &text[preedit_end..]);
@@ -764,10 +771,10 @@ fn callback_update_text<'local>(
                 InternalKeyEvent {
                     event_type: KeyEventType::UpdateComposition,
                     preedit_text: text[preedit_start..preedit_end].into(),
-                    preedit_selection: Some(0..(preedit_end - preedit_start) as i32),
+                    preedit_selection: Some(preedit_selection),
                     replacement_range: Some(i32::MIN..i32::MAX),
-                    cursor_position: Some(adjust(cursor_position)),
-                    anchor_position: Some(adjust(anchor_position)),
+                    cursor_position: Some(preedit_start as i32),
+                    anchor_position: Some(preedit_start as i32),
                     key_event,
                     ..Default::default()
                 }

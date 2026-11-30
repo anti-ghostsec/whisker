@@ -77,3 +77,15 @@ box focused by the app after a tap elsewhere (the composer after signing in)
 showed a handle nobody asked for. When a finger lifts outside the focused
 text input (and no long-press menu is waiting), the handles are turned off
 and, if one was showing, hidden.
+
+## The word being composed stays where the keyboard has it
+
+Slint shows the word a keyboard is composing at its cursor.
+`callback_update_text` (`javahelper.rs`) kept the keyboard's cursor, so a
+word composed behind the cursor (autocorrect of an earlier word, with the
+cursor past the space after it) was put after that space. Said back to the
+box, it looked like the cursor had moved, so the word was finished early,
+and the keyboard's correction then went in at the wrong place, deleting the
+word before it. Slint's cursor now goes to the start of the word while it is
+composed (the keyboard's cursor is shown within the word when it's there),
+and the real cursor comes back with the finished text.

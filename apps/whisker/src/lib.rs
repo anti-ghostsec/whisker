@@ -4257,13 +4257,33 @@ impl Ctl {
                     if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key && f.on_page.contains(&id)) {
                         return;
                     }
-                    let px = match timeline::download_in(&client, &key.1, &src, thumb).await {
-                        Ok(b) => tokio::task::spawn_blocking(move || decode(&b, 360, 360, true)).await.ok().flatten(),
-                        Err(e) => {
-                            tracing::debug!("couldn't fetch a file preview: {e:#}");
-                            None
+                    // A few tries, each waiting longer: on a phone a page of
+                    // previews asked for at once often has some fail, and
+                    // they stayed blank until the page was looked at again.
+                    let mut px = None;
+                    for wait in [0u64, 2, 6] {
+                        if wait > 0 {
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                            if !c.st.lock().unwrap().files.as_ref().is_some_and(|f| f.key == key && f.on_page.contains(&id)) {
+                                return;
+                            }
                         }
-                    };
+                        let fetch = timeline::download_in(&client, &key.1, &src, thumb);
+                        let got = if wait > 0 {
+                            tokio::time::timeout(PATIENT_PREVIEW, whisker_core::media_fetch::with_progress(Default::default(), fetch))
+                                .await
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("the server took too long to answer")))
+                        } else {
+                            fetch.await
+                        };
+                        match got {
+                            Ok(b) => {
+                                px = tokio::task::spawn_blocking(move || decode(&b, 360, 360, true)).await.ok().flatten();
+                                break;
+                            }
+                            Err(e) => tracing::debug!("couldn't fetch a file preview: {e:#}"),
+                        }
+                    }
                     let Some(px) = px else { return };
                     {
                         let mut st = c.st.lock().unwrap();
@@ -4273,7 +4293,7 @@ impl Ctl {
                     let id = id.to_string();
                     c.ui(move |u| {
                         // Into its tile, in whichever month it's under.
-                        for sections in [u.get_media_sections(), u.get_file_sections()] {
+                        for sections in [u.get_media_sections(), u.get_file_sections(), u.get_link_sections()] {
                             for sec in sections.iter() {
                                 if let Some(i) = (0..sec.items.row_count()).find(|&i| sec.items.row_data(i).is_some_and(|f| f.id == id))
                                     && let Some(mut row) = sec.items.row_data(i)
@@ -5384,10 +5404,17 @@ impl Ctl {
             "show-in-chat" => {
                 if self.scroll_to(&key, &m.event_id).await || self.go_back_to(&key, &room, &m).await {
                     let id = m.event_id.to_string();
-                    self.ui(move |u| {
+                    // The panel goes first. On a phone the chat isn't drawn
+                    // while it's open: rows made with the message already
+                    // marked never scrolled to it (nothing changed for
+                    // them), so it stayed wherever the chat was. Marked a
+                    // moment later, once the chat is back, it's scrolled to.
+                    self.ui(|u| {
                         u.set_room_info_open(false);
-                        u.set_jump_id(s(id));
+                        u.set_jump_id(s(""));
                     });
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    self.ui(move |u| u.set_jump_id(s(id)));
                 } else {
                     self.status("That's further back than Whisker loads at once. Play, save or forward it from here.");
                 }
@@ -10338,6 +10365,72 @@ mod tests {
         w.set_last_read_id("$e21".into());
         settle();
         assert!(w.get_last_read_seen(), "in view from the start, but not marked seen");
+    }
+
+    /// On a phone, Go to from Room info: the chat isn't drawn while the
+    /// panel is open, and comes back scrolled to the message, which stays
+    /// in view while what's above it grows.
+    #[test]
+    fn go_to_from_the_room_panel_on_a_phone() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        let item = |i: usize| MessageItem { id: format!("$e{i}").into(), name: "Someone".into(), body: format!("message {i} with a few words in it").into(), notice: true, ..Default::default() };
+        ui::with(|m| m.messages.set_vec((0..200).map(item).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        w.set_room_info_open(true);
+        settle();
+        // As Go to does it: the panel closes, then the message is marked.
+        w.set_room_info_open(false);
+        w.set_jump_id("".into());
+        settle();
+        w.set_jump_id("$e30".into());
+        settle();
+        let shown = |label: &str| {
+            ElementHandle::find_by_element_type_name(&w, "TextInput")
+                .chain(ElementHandle::find_by_element_type_name(&w, "Text"))
+                .find(|t| t.accessible_label().as_deref() == Some(label) || t.accessible_value().as_deref() == Some(label))
+                .map(|t| t.absolute_position().y)
+        };
+        let y = shown("message 30 with a few words in it").expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the message is drawn");
+        assert!((0.0..700.0).contains(&y), "the message is in view ({y})");
+        // Rows above it grow (pictures loading): it stays in view.
+        ui::with(|m| {
+            for i in 0..30 {
+                let mut r = m.messages.row_data(i).unwrap();
+                r.body = format!("message {i} with a few words in it\nand\nmore\nlines").into();
+                m.messages.set_row_data(i, r);
+            }
+        });
+        settle();
+        let y = shown("message 30 with a few words in it").unwrap();
+        assert!((0.0..700.0).contains(&y), "still in view after the rows above it grew ({y})");
+        // Long after, pictures below it load (taller rows): it stays put.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(20));
+        settle();
+        ui::with(|m| {
+            for i in 31..200 {
+                let mut r = m.messages.row_data(i).unwrap();
+                r.body = format!("message {i} with a few words in it\nand\nmore\nlines\nstill\nmore").into();
+                m.messages.set_row_data(i, r);
+            }
+        });
+        settle();
+        let after = shown("message 30 with a few words in it").unwrap();
+        assert!((after - y).abs() < 40.0, "moved when the rows below it grew ({y} → {after})");
     }
 
     /// The room's files: Media as a grid of tiles, a few to a row and none

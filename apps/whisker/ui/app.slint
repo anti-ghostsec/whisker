@@ -2432,7 +2432,7 @@ export component AppWindow inherits Window {
     changed editing => { root.focus-request += 1; }
     // On a phone the keyboard only comes up when you tap the message box:
     // opening a chat, scrolling and looking at pictures or videos put it away.
-    changed current-room => { if Prefs.touch { root.blur-request += 1; } else { root.focus-request += 1; } }
+    changed current-room => { root.pin-id = ""; if Prefs.touch { root.blur-request += 1; } else { root.focus-request += 1; } }
     in-out property <int> blur-request;
     changed blur-request => { if Prefs.touch { back-keys.focus(); } }
     changed viewer-open => { if root.viewer-open { root.blur-request += 1; } root.viewer-menu = false; }
@@ -2477,11 +2477,13 @@ export component AppWindow inherits Window {
     in-out property <string> jump-id;
     Timer { interval: 1.8s; running: root.jump-id != ""; triggered => { root.jump-id = ""; } }
     // The message jumped to stays where it was put while what's around it
-    // settles (pictures loading above or below moved it out of view), until
-    // the chat is scrolled by hand or a few seconds pass.
+    // settles, until the chat is scrolled by hand (or goes to the end, or
+    // to another room). Held for a few seconds only, pictures still
+    // loading below it on a phone pushed it far up out of view: the chat
+    // otherwise keeps its distance from the end.
     property <string> pin-id;
     changed jump-id => { if root.jump-id != "" { root.pin-id = root.jump-id; } }
-    Timer { interval: 6s; running: root.pin-id != ""; triggered => { root.pin-id = ""; } }
+    changed stick-bottom => { if root.stick-bottom { root.pin-id = ""; } }
     // The message the viewer shows (for Save / Forward).
     in property <string> viewer-id;
     // Forward to…

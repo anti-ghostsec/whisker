@@ -4276,38 +4276,55 @@ export component AppWindow inherits Window {
                                     }
                                     if root.files-shown && root.files-tab == 2: VerticalLayout {
                                         spacing: 4px;
+                                        // A grid like Media's: each link's preview picture,
+                                        // its title over the bottom.
                                         for sec in root.link-sections: VerticalLayout {
-                                            spacing: 2px;
+                                            spacing: 6px;
                                             Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
-                                            for f in sec.items: FileEntry {
-                                                height: 48px;
-                                                file: f;
-                                                act(a, id) => { root.activity(); root.message-action(a, id); }
-                                                open-link(l) => { root.open-link(l); }
-                                                copy(t) => { root.copy-text(t); }
-                                                border-radius: 8px;
-                                                background: self.has-hover ? Theme.hover : transparent;
-                                                HorizontalLayout {
-                                                    padding-left: 6px;
-                                                    padding-right: 40px;
-                                                    spacing: 10px;
-                                                    VerticalLayout {
-                                                        alignment: center;
-                                                        Rectangle {
-                                                            width: 38px;
-                                                            height: 30px;
-                                                            border-radius: 6px;
-                                                            clip: true;
-                                                            background: Theme.raised;
-                                                            if f.thumb.width == 0: Text { text: f.kind; font-size: 9px; font-weight: 800; color: Theme.muted; }
-                                                            if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
-                                                        }
+                                            Rectangle {
+                                                property <int> cols: max(2, floor((self.width + 6px) / 150px));
+                                                property <length> tile: (self.width - (self.cols - 1) * 6px) / self.cols;
+                                                property <length> tall: self.tile * 1.2;
+                                                height: ceil(sec.items.length / self.cols) * (self.tall + 6px);
+                                                for f[i] in sec.items: FileEntry {
+                                                    x: mod(i, parent.cols) * (parent.tile + 6px);
+                                                    y: floor(i / parent.cols) * (parent.tall + 6px);
+                                                    width: parent.tile;
+                                                    height: parent.tall;
+                                                    file: f;
+                                                    on-picture: true;
+                                                    act(a, id) => { root.activity(); root.message-action(a, id); }
+                                                    open-link(l) => { root.open-link(l); }
+                                                    copy(t) => { root.copy-text(t); }
+                                                    border-radius: 8px;
+                                                    clip: true;
+                                                    background: Theme.raised;
+                                                    if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
+                                                    if f.thumb.width == 0: Text {
+                                                        x: 8px;
+                                                        y: 8px;
+                                                        text: f.kind;
+                                                        font-size: 10px;
+                                                        font-weight: 800;
+                                                        color: Theme.muted;
                                                     }
-                                                    VerticalLayout {
-                                                        alignment: center;
-                                                        horizontal-stretch: 1;
-                                                        Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                                        Text { text: f.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                                    Rectangle {
+                                                        y: parent.height - self.height;
+                                                        // Three lines at most.
+                                                        height: min(link-title.preferred-height, 42px) + 12px;
+                                                        background: f.thumb.width > 0 ? #000000a8 : transparent;
+                                                        link-title := Text {
+                                                            x: 6px;
+                                                            y: 6px;
+                                                            width: parent.width - 12px;
+                                                            height: parent.height - 12px;
+                                                            text: f.name;
+                                                            font-size: 11px;
+                                                            font-weight: 600;
+                                                            color: f.thumb.width > 0 ? white : Theme.text;
+                                                            wrap: word-wrap;
+                                                            overflow: elide;
+                                                        }
                                                     }
                                                 }
                                             }

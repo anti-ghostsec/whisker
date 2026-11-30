@@ -143,7 +143,7 @@ fn file_tab(m: &HistoryItem) -> usize {
 const FILE_TABS: usize = 3;
 
 /// Files to a page, on each tab.
-const FILES_PAGE: [usize; FILE_TABS] = [24, 30, 30];
+const FILES_PAGE: [usize; FILE_TABS] = [24, 30, 24];
 
 /// Files gathered per "Older" past what's loaded: stops after this many new ones, or
 const FILES_PER_LOOK: usize = 30;

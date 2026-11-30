@@ -3628,17 +3628,25 @@ export component AppWindow inherits Window {
                                 wrap: word-wrap;
                                 font-size: 14px;
                             }
-                            // Only shrinks when text goes (deleted, or the message
-                            // sent): tapping on an early line of a long message
-                            // shrank the box under your finger, its size measured
-                            // again while the phone's keyboard was picking up the
-                            // word that was tapped.
+                            // Only shrinks when a lot of text goes at once (cut, or
+                            // the message sent): tapping on an early line of a long
+                            // message shrank the box under your finger, its size
+                            // measured again while the phone's keyboard was picking
+                            // up the word that was tapped, and a phone's keyboard
+                            // taking up the word by a deleted letter left the box a
+                            // line short, hiding the end of the text. A big cut
+                            // shrinks it to what's left with a line to spare; an
+                            // emptied box goes back to its smallest.
                             property <length> kept: 0px;
                             property <int> chars: root.draft.character-count;
                             property <int> had-chars: 0;
                             changed wanted => { if self.wanted > self.kept { self.kept = self.wanted; } }
                             changed chars => {
-                                if self.chars < self.had-chars { self.kept = self.wanted; }
+                                if self.chars == 0 {
+                                    self.kept = self.wanted;
+                                } else if self.chars + 20 <= self.had-chars {
+                                    self.kept = min(self.kept, self.wanted + 20px);
+                                }
                                 self.had-chars = self.chars;
                             }
                             changed tallest => { self.kept = self.wanted; }

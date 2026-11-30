@@ -89,3 +89,13 @@ and the keyboard's correction then went in at the wrong place, deleting the
 word before it. Slint's cursor now goes to the start of the word while it is
 composed (the keyboard's cursor is shown within the word when it's there),
 and the real cursor comes back with the finished text.
+
+## The selection menu doesn't flash while the selection is dragged
+
+Upstream rebuilt the Cut/Copy/Paste menu on every selection change
+(`showActionMenu` invalidated it and hid it for a moment), so dragging a
+selection handle or a finger made it flash on every letter and lag. Now it's
+started once, only moved after that, and put away while the selection is
+dragged (`setDragging`: a handle held in `InputHandle`, or a finger down in
+the window, from `androidwindowadapter.rs`). It comes back once, when the
+finger lifts, if there's still a selection.

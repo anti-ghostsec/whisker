@@ -100,11 +100,17 @@ class InputHandle extends ImageView {
             case MotionEvent.ACTION_DOWN:
                 mPressedX = ev.getRawX() - mCursorX;
                 mPressedY = ev.getRawY() - mCursorY;
+                // Whisker: the menu is put away while a handle is dragged and
+                // comes back once, when it's let go (see `setDragging`).
+                mRootView.setDragging(true);
                 break;
             case MotionEvent.ACTION_MOVE:
-                mRootView.finishActionMenu();
                 SlintAndroidJavaHelper.moveCursorHandle(mId, Math.round(ev.getRawX() - mPressedX),
                         Math.round(ev.getRawY() - mPressedY));
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                mRootView.setDragging(false);
                 break;
         }
         return true;
@@ -124,6 +130,10 @@ class InputHandle extends ImageView {
 
     public void hide() {
         mPopupWindow.dismiss();
+    }
+
+    public boolean isShowing() {
+        return mPopupWindow.isShowing();
     }
 
     public void setHandleColor(int color) {
@@ -206,6 +216,8 @@ class SlintInputView extends View {
     private final Rect mSelectionRect = new Rect();
     private ActionMode mCurrentActionMode;
     private boolean mActionMenuDeferred = false;
+    // Whisker: a selection handle or a finger is dragging the selection.
+    private boolean mDragging = false;
 
     // The ids that callback_popup_menu_action in javahelper.rs expects.
     private static final int MENU_CUT = 0;
@@ -540,7 +552,11 @@ class SlintInputView extends View {
             if (rightX != -1) {
                 handleHeight = mRightHandle.getHeight();
             }
-            if (!mActionMenuDeferred) {
+            // Whisker: only started here, not again on every change: each
+            // time it was rebuilt and hidden for a moment, so dragging the
+            // selection made the menu flash on every letter and lag. While
+            // the selection is dragged it waits for the finger to lift.
+            if (!mActionMenuDeferred && !mDragging && mCurrentActionMode == null) {
                 showActionMenu();
             }
         } else {
@@ -572,7 +588,7 @@ class SlintInputView extends View {
     public void showActionMenu() {
         if (mCurrentActionMode != null) {
             mCurrentActionMode.invalidate();
-            mCurrentActionMode.hide(0);
+            mCurrentActionMode.invalidateContentRect();
             return;
         }
         ActionMode.Callback2 action = new ActionMode.Callback2() {
@@ -658,6 +674,21 @@ class SlintInputView extends View {
         mActionMenuDeferred = deferred;
         if (deferred) {
             finishActionMenu();
+        }
+    }
+
+    // Whisker: the selection is being dragged (a handle, or a finger in the
+    // text): the menu is put away, and shown once when it ends, if there's
+    // still a selection.
+    void setDragging(boolean dragging) {
+        if (dragging == mDragging) {
+            return;
+        }
+        mDragging = dragging;
+        if (dragging) {
+            finishActionMenu();
+        } else if (!mActionMenuDeferred && mLeftHandle != null && mLeftHandle.isShowing()) {
+            showActionMenu();
         }
     }
 
@@ -930,6 +961,10 @@ public class SlintAndroidJavaHelper {
 
     public void hide_action_menu() {
         mActivity.runOnUiThread(mInputView::finishActionMenu);
+    }
+
+    public void set_dragging(boolean dragging) {
+        mActivity.runOnUiThread(() -> mInputView.setDragging(dragging));
     }
 
     public String get_clipboard() {

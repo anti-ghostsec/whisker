@@ -135,6 +135,10 @@ bind_java_type! {
             name = "defer_action_menu",
             sig = (deferred: jboolean),
         },
+        fn set_dragging {
+            name = "set_dragging",
+            sig = (dragging: jboolean),
+        },
         fn show_keyboard {
             name = "show_keyboard",
             sig = (),
@@ -696,6 +700,12 @@ impl JavaHelper {
 
     pub fn hide_action_menu(&self) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.hide_action_menu(env))
+    }
+
+    /// Whisker: a finger is down (it may drag the selection): the selection menu is put away
+    /// until it lifts, then shown once if there's still a selection.
+    pub fn set_dragging(&self, dragging: bool) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.set_dragging(env, dragging))
     }
 
     /// Keeps the text selection menu from showing for a new selection while `deferred` is set.

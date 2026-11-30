@@ -678,6 +678,7 @@ pub async fn own_read(room: &Room) -> Option<(OwnedEventId, Option<MilliSecondsS
 }
 
 /// A page of history, oldest first, and the token for the page before it.
+#[derive(Clone)]
 pub struct Page {
     pub items: Vec<HistoryItem>,
     /// Emoji reactions seen on this page (to messages on it or elsewhere).

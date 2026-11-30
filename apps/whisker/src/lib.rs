@@ -62,11 +62,14 @@ const OLDER_RETRY: Duration = Duration::from_secs(30);
 const PAGE: u32 = 50;
 const REPLY_RETRY: Duration = Duration::from_secs(60);
 /// How far back a click on a reply looks for the message it answers
-/// (times [`Whisker::load_older`], each up to 20 pages).
+/// (pages of [`GO_BACK_PAGE`]), and the last read message (times
+/// `fetch_older`, each up to 20 pages).
 const JUMP_LOOKS: usize = 10;
 /// The most pages of history "Go to" (from the room's files) goes back
-/// through, [`PAGE`] events each.
-const GO_BACK_PAGES: usize = 2000;
+/// through, [`GO_BACK_PAGE`] events each.
+const GO_BACK_PAGES: usize = 500;
+/// Messages asked for at a time when going back to one far up.
+const GO_BACK_PAGE: u32 = 200;
 
 /// The video or sound playing was opened from the room's files, so it's
 /// shown big (there's no message on screen to play it in), and stopped
@@ -119,6 +122,24 @@ struct RoomFiles {
     page: [usize; FILE_TABS],
     /// The files on those pages: only their previews are kept.
     on_page: HashSet<OwnedEventId>,
+    /// The pages of history looked through, newest first (up to
+    /// [`WALKED_PAGES`]): "Go to" a file far back takes them from here
+    /// instead of asking the server for each one again.
+    walked: Vec<timeline::Page>,
+}
+
+/// How many pages of history the files search keeps for "Go to".
+const WALKED_PAGES: usize = 400;
+
+/// Which of the files search's pages (`walked`, newest first) reach from
+/// the oldest loaded message (`list`, oldest first) back to `target`.
+fn walked_span(walked: &[timeline::Page], list: &[HistoryItem], target: &OwnedEventId) -> Option<(usize, usize)> {
+    let to = walked.iter().position(|p| p.items.iter().any(|m| &m.event_id == target))?;
+    let at: HashMap<&OwnedEventId, usize> = walked[..=to].iter().enumerate().flat_map(|(i, p)| p.items.iter().map(move |m| (&m.event_id, i))).collect();
+    // The oldest message here that the search saw too: the pages from its
+    // one back carry on from it without a gap.
+    let from = list.iter().find_map(|m| at.get(&m.event_id).copied())?;
+    Some((from, to))
 }
 
 /// Whether a room file shows in the files list (one hidden in Settings →
@@ -2450,20 +2471,20 @@ impl Ctl {
     }
 
     /// Loads (a few pages back at most) and draws the message `target` of
-    /// the open room, ready to scroll to: whether it's there.
+    /// the open room, ready to scroll to: whether it's there. The pages are
+    /// drawn once, at the end, not one by one on the way.
     async fn scroll_to(&self, key: &RoomKey, target: &OwnedEventId) -> bool {
         let target = target.clone();
         let loaded = |c: &Self| c.st.lock().unwrap().messages.get(key).is_some_and(|l| l.iter().any(|m| m.event_id == target));
-        if !loaded(self) && self.current().as_ref() == Some(key) {
-            for _ in 0..JUMP_LOOKS {
-                let more = self.st.lock().unwrap().older.get(key).cloned().flatten().is_some();
-                if !more || self.current().as_ref() != Some(key) {
-                    break;
+        if !loaded(self) && self.current().as_ref() == Some(key) && !self.take_walked(key, &target) {
+            if let Some((_, room)) = self.current_room().await.filter(|(k, _)| k == key) {
+                self.ui(|u| u.set_loading_history(true));
+                for _ in 0..JUMP_LOOKS {
+                    if self.current().as_ref() != Some(key) || !matches!(self.older_page(key, &room).await, Ok(true)) || loaded(self) {
+                        break;
+                    }
                 }
-                self.fetch_older().await;
-                if loaded(self) {
-                    break;
-                }
+                self.ui(|u| u.set_loading_history(false));
             }
         }
         if loaded(self) && self.current().as_ref() == Some(key) {
@@ -2475,6 +2496,49 @@ impl Ctl {
             return self.rows(key).await.iter().any(|r| r.item.event_id == target);
         }
         false
+    }
+
+    /// One more stretch of the open room's older history ([`GO_BACK_PAGE`]
+    /// messages), kept but not drawn: whether there's more before it.
+    async fn older_page(&self, key: &RoomKey, room: &matrix_sdk::Room) -> anyhow::Result<bool> {
+        let Some(Some(token)) = self.st.lock().unwrap().older.get(key).cloned() else { return Ok(false) };
+        let page = timeline::history(room, Some(token.clone()), GO_BACK_PAGE).await?;
+        self.merge(key, page.items);
+        self.merge_reactions(key, page.reactions);
+        self.merge_votes(key, page.votes);
+        self.forget_deleted(key, &page.gone);
+        let next = page.older.filter(|t| *t != token);
+        let mut st = self.st.lock().unwrap();
+        st.older_failed.remove(key);
+        st.older.insert(key.clone(), next.clone());
+        Ok(next.is_some())
+    }
+
+    /// The pages the room's files search already went through, from the
+    /// oldest message here back to `target`, added at once instead of
+    /// asked for again one by one. Whether `target` is here now.
+    fn take_walked(&self, key: &RoomKey, target: &OwnedEventId) -> bool {
+        let pages: Vec<timeline::Page> = {
+            let st = self.st.lock().unwrap();
+            let Some(f) = st.files.as_ref().filter(|f| &f.key == key) else { return false };
+            let Some(list) = st.messages.get(key) else { return false };
+            let Some((from, to)) = walked_span(&f.walked, list, target) else { return false };
+            f.walked[from..=to].to_vec()
+        };
+        let older = pages.last().and_then(|p| p.older.clone());
+        for p in pages {
+            self.merge(key, p.items);
+            self.merge_reactions(key, p.reactions);
+            self.merge_votes(key, p.votes);
+            self.forget_deleted(key, &p.gone);
+        }
+        let mut st = self.st.lock().unwrap();
+        // Unless trimming left a gap (then it's fetched afresh).
+        if st.older.contains_key(key) {
+            st.older_failed.remove(key);
+            st.older.insert(key.clone(), older);
+        }
+        st.messages.get(key).is_some_and(|l| l.iter().any(|m| &m.event_id == target))
     }
 
     /// Loads older messages, page after page, until `m` is among them (a
@@ -2492,35 +2556,33 @@ impl Ctl {
         let when = day_label(m.ts);
         let mut pages = 0usize;
         self.ui(|u| u.set_loading_history(true));
-        while !loaded(self) {
+        while !loaded(self) && !self.take_walked(key, &target) {
             if self.current().as_ref() != Some(key) || self.st.lock().unwrap().going_back != run || pages >= GO_BACK_PAGES {
                 break;
             }
-            let Some(Some(token)) = self.st.lock().unwrap().older.get(key).cloned() else { break };
-            match timeline::history(room, Some(token.clone()), PAGE).await {
-                Ok(page) => {
-                    self.merge(key, page.items);
-                    self.merge_reactions(key, page.reactions);
-                    self.merge_votes(key, page.votes);
-                    self.forget_deleted(key, &page.gone);
-                    let next = page.older.filter(|t| *t != token);
-                    let mut st = self.st.lock().unwrap();
-                    st.older_failed.remove(key);
-                    st.older.insert(key.clone(), next);
-                }
+            match self.older_page(key, room).await {
+                Ok(true) => {}
+                Ok(false) => break,
                 Err(e) => {
-                    self.ui(|u| u.set_loading_history(false));
+                    self.ui(|u| {
+                        u.set_loading_history(false);
+                        u.set_files_note(s(""));
+                    });
                     self.status(format!("Couldn't go further back: {e:#}"));
                     return false;
                 }
             }
             pages += 1;
-            if pages % 3 == 1 {
-                let at = self.st.lock().unwrap().messages.get(key).and_then(|l| l.first().map(|x| day_label(x.ts))).unwrap_or_default();
-                self.status(format!("Going back to {when}… (at {at})"));
-            }
+            // Said in the files list too: on a phone it covers the chat.
+            let at = self.st.lock().unwrap().messages.get(key).and_then(|l| l.first().map(|x| day_label(x.ts))).unwrap_or_default();
+            let note = format!("Going back to {when}… (at {at})");
+            self.status(note.clone());
+            self.ui(move |u| u.set_files_note(s(note)));
         }
-        self.ui(|u| u.set_loading_history(false));
+        self.ui(|u| {
+            u.set_loading_history(false);
+            u.set_files_note(s(""));
+        });
         self.status("");
         loaded(self) && self.scroll_to(key, &m.event_id).await
     }
@@ -4059,7 +4121,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new() });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new(), walked: Vec::new() });
             }
         }
         // Enough for a first page of Media, the tab that opens first.
@@ -4085,9 +4147,12 @@ impl Ctl {
             }
             match timeline::history_within(room, token.clone(), PAGE, 1).await {
                 Ok(page) => {
-                    let next = page.older.filter(|t| Some(t) != token.as_ref());
+                    let next = page.older.clone().filter(|t| Some(t) != token.as_ref());
                     let mut st = self.st.lock().unwrap();
                     let Some(f) = st.files.as_mut().filter(|f| &f.key == key) else { return };
+                    if f.walked.len() < WALKED_PAGES {
+                        f.walked.push(timeline::Page { older: next.clone(), ..page.clone() });
+                    }
                     for m in page.items.into_iter().filter(is_listed_file) {
                         if !f.items.iter().any(|x| x.event_id == m.event_id) {
                             f.items.push(m);
@@ -10653,6 +10718,41 @@ mod tests {
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         assert!(decode(&png, 720, 600, false).is_some(), "a 60×20000 picture got no preview");
+    }
+
+    #[test]
+    fn go_to_takes_the_pages_the_files_search_fetched() {
+        let item = |i: usize| HistoryItem {
+            bot: false,
+            event_id: OwnedEventId::try_from(format!("$e{i}")).unwrap(),
+            sender: OwnedUserId::try_from("@a:x").unwrap(),
+            sender_name: None,
+            sender_avatar: None,
+            body: String::new(),
+            ts: MilliSecondsSinceUnixEpoch(i.try_into().unwrap()),
+            reply_to: None,
+            media: None,
+            edited: false,
+            notice: false,
+            member: None,
+            thread: None,
+            pills: Vec::new(),
+            shield: None,
+            details: Vec::new(),
+            dev_only: false,
+            poll: None,
+        };
+        // Five pages of ten, newest first: page 0 holds $e40..$e49.
+        let walked: Vec<timeline::Page> = (0..5)
+            .map(|p| timeline::Page { items: (40 - p * 10..50 - p * 10).map(item).collect(), reactions: vec![], older: Some(format!("t{p}")), gone: vec![], votes: vec![] })
+            .collect();
+        // The room has $e35.. loaded: page 1 joins on, down to $e12's page 3.
+        let list: Vec<HistoryItem> = (35..50).map(item).collect();
+        assert_eq!(walked_span(&walked, &list, &item(12).event_id), Some((1, 3)));
+        assert_eq!(walked_span(&walked, &list, &item(3).event_id), Some((1, 4)));
+        // Not seen by the search, or nothing loaded that it saw: asked for.
+        assert_eq!(walked_span(&walked, &list, &item(99).event_id), None);
+        assert_eq!(walked_span(&walked, &(60..70).map(item).collect::<Vec<_>>(), &item(12).event_id), None);
     }
 
     #[test]

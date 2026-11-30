@@ -391,6 +391,11 @@ impl AndroidWindowAdapter {
                                 .hide_action_menu()
                                 .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             self.cancel_menu_on_release();
+                            // Whisker: dragging the selection with a finger doesn't rebuild
+                            // the menu on every letter; it's shown when the finger lifts.
+                            self.java_helper
+                                .set_dragging(true)
+                                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             self.show_cursor_handles.set(true);
                             let _timer = Timer::default();
                             _timer.start(
@@ -433,6 +438,9 @@ impl AndroidWindowAdapter {
                                     },
                                 ));
                             }
+                            self.java_helper
+                                .set_dragging(false)
+                                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             if self.show_menu_on_release.get() {
                                 self.cancel_menu_on_release();
                                 self.java_helper
@@ -554,6 +562,9 @@ impl AndroidWindowAdapter {
                         MotionAction::Cancel | MotionAction::Outside => {
                             self.long_press.take();
                             self.cancel_menu_on_release();
+                            self.java_helper
+                                .set_dragging(false)
+                                .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             for p in motion_event.pointers() {
                                 self.window.dispatch_event(WindowEvent::internal(
                                     InternalEvent::Touch {

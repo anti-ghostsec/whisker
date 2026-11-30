@@ -108,3 +108,12 @@ scrolled to show that line, which put the next line under the finger, so the
 next move scrolled again and the text slid away under the handle. The point
 is now kept a line inside the part of the box that's showing (the text box
 clipped by every ancestor that clips).
+
+## A paste the keyboard marks as one long word is taken as written
+
+Slint sizes a TextInput by its text without the word the keyboard is still
+composing. Some keyboards mark a whole paste from another app as that word,
+so the message box shrank to one line with the paste still showing, and the
+cursor went to the paste's start. `callback_update_text` now commits a
+"word" that runs over a line break or past 64 characters instead of showing
+it as one being composed.

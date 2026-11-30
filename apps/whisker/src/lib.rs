@@ -439,8 +439,12 @@ fn decode_within(bytes: &[u8], max_w: u32, max_h: u32, square: bool, big: bool) 
     // Limits first: a small file can claim a picture of billions of pixels.
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(if big { 65_535 } else { 16_384 });
-    limits.max_image_height = Some(if big { 65_535 } else { 16_384 });
+    // Sides up to 65,535 pixels even for previews: long phone screenshots
+    // are taller than 16,384, and those were "can't read this kind of
+    // picture" (a server that can't make a preview of one sends it whole).
+    // The memory limit is what keeps a huge claimed picture out.
+    limits.max_image_width = Some(65_535);
+    limits.max_image_height = Some(65_535);
     limits.max_alloc = Some(if big { BIG_PICTURE_ALLOC } else { 256 * 1024 * 1024 });
     reader.limits(limits);
     let format = reader.format();
@@ -10641,6 +10645,14 @@ mod tests {
         let next = find(&short(21)).expect("the next message is drawn");
         eprintln!("far: {grown:?} {next:?}");
         assert!(grown.0 + grown.1 <= next.0 + 1.0, "far: the grown message runs under the next: {grown:?} {next:?}");
+    }
+
+    #[test]
+    fn a_long_screenshot_has_a_preview() {
+        let img = image::RgbaImage::from_pixel(60, 20_000, image::Rgba([10, 20, 30, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert!(decode(&png, 720, 600, false).is_some(), "a 60×20000 picture got no preview");
     }
 
     #[test]

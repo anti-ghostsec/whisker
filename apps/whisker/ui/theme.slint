@@ -53,6 +53,33 @@ export global Keyfiles {
     callback make();
 }
 
+// Settings → Filters: attachments hidden by server or person, and the
+// people blocked (Matrix's ignore list, kept per account on its server).
+export struct MediaRuleRow {
+    who: string,
+    pictures: bool,
+    videos: bool,
+    files: bool,
+}
+
+export struct BlockedRow {
+    account: string,
+    account-name: string,
+    user: string,
+}
+
+export global Filters {
+    in-out property <[MediaRuleRow]> rules;
+    in-out property <[BlockedRow]> blocked;
+    in-out property <bool> blocked-loaded;
+    // (who, pictures, videos, files): all off takes the rule away.
+    callback set-rule(string, bool, bool, bool);
+    callback remove-rule(string);
+    callback load-blocked();
+    // (account, user)
+    callback unblock(string, string);
+}
+
 export global Prefs {
     // A touch screen (Android): no mouse, so no drag-selecting text.
     in-out property <bool> touch: false;
@@ -145,6 +172,7 @@ export global Prefs {
     in-out property <bool> menu-profile: false;
     in-out property <bool> menu-copy-id: false;
     in-out property <bool> menu-source: false;
+    in-out property <bool> menu-block: false;
 }
 
 export component Avatar inherits Rectangle {

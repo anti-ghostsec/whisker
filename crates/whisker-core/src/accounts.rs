@@ -1249,7 +1249,15 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             let tx = tx.clone();
             async move {
                 let me = room.own_user_id().to_owned();
-                let users = ev.content.user_ids.into_iter().filter(|u| *u != me).collect();
+                // Someone you blocked (ignored) doesn't show as typing
+                // either: servers pass their typing on all the same.
+                let client = room.client();
+                let mut users = Vec::new();
+                for u in ev.content.user_ids {
+                    if u != me && !client.is_user_ignored(&u).await {
+                        users.push(u);
+                    }
+                }
                 let _ = tx.send(ClientEvent::Typing { account, room_id: room.room_id().to_owned(), users });
             }
         });

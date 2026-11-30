@@ -122,6 +122,9 @@ pub struct AppSettings {
     /// Message menu entries turned off (see `Prefs.menu-*` in the UI).
     #[serde(default)]
     pub menu_hidden: std::collections::BTreeSet<String>,
+    /// Attachments hidden by server or person (Settings → Filters).
+    #[serde(default)]
+    pub media_rules: Vec<crate::filters::MediaRule>,
     /// What to send to clear a room's messages (moderators): it opens the
     /// confirmation instead of being posted.
     #[serde(default = "clear_command")]

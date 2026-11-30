@@ -1,5 +1,5 @@
 import { ComboBox, SpinBox, Switch, TextEdit, ScrollView, ListView } from "std-widgets.slint";
-import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, Keyfiles, KeyfileRow } from "theme.slint";
+import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, Keyfiles, KeyfileRow, Filters } from "theme.slint";
 
 // One entry in the settings sidebar. `id` is "general", "account:<id>" or "ai:<id>".
 export struct NavItem {
@@ -238,6 +238,48 @@ component MenuToggle inherits HorizontalLayout {
     Switch { checked: root.checked; toggled => { root.changed(root.key, self.checked); } }
 }
 
+component TabStrip inherits HorizontalLayout {
+    in-out property <string> current;
+    in property <[{ id: string, label: string }]> tabs;
+    spacing: 4px;
+    for t in root.tabs: Rectangle {
+        height: 34px;
+        horizontal-stretch: 1;
+        border-radius: 8px;
+        background: t.id == root.current ? Theme.active : ta.has-hover ? Theme.hover : transparent;
+        Text {
+            text: t.label;
+            color: t.id == root.current ? Theme.text : Theme.muted;
+            font-weight: t.id == root.current ? 700 : 500;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        ta := TouchArea { mouse-cursor: pointer; clicked => { root.current = t.id; } }
+    }
+}
+
+// A kind of attachment in a Filters rule, on or off.
+component KindChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback toggled;
+    height: 28px;
+    width: chip-text.preferred-width + 20px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: root.on ? Theme.accent : Theme.border;
+    background: root.on ? Theme.accent-soft : ta.has-hover ? Theme.hover : transparent;
+    chip-text := Text {
+        text: (root.on ? "✓ " : "") + root.label;
+        color: root.on ? Theme.text : Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
 component GeneralPage inherits VerticalLayout {
     in-out property <int> theme;
     callback set-show-events(bool);
@@ -281,15 +323,94 @@ component GeneralPage inherits VerticalLayout {
     callback delete-hidden(string);
     callback lock-hidden();
     callback new-ai();
+    // Which group of settings shows (the page got too long for one).
+    in-out property <string> tab: "general";
+    changed tab => { if root.tab == "filters" { Filters.load-blocked(); } }
+    init => { if root.tab == "filters" { Filters.load-blocked(); } }
     spacing: 14px;
 
-    Card {
+    TabStrip {
+        current <=> root.tab;
+        tabs: [
+            { id: "general", label: "General" },
+            { id: "chat", label: "Chat" },
+            { id: "media", label: "Media" },
+            { id: "privacy", label: "Privacy" },
+            { id: "filters", label: "Filters" },
+        ];
+    }
+
+    if root.tab == "filters": Card {
+        title: "Blocked people";
+        subtitle: "Their messages and their typing don't show. Block someone from their profile, or turn on Block in the message menu (Chat tab). Each account keeps its own list on its server.";
+        if Filters.blocked.length == 0: Text {
+            text: Filters.blocked-loaded ? "Nobody blocked." : "Looking…";
+            color: Theme.muted;
+            font-size: 13px;
+        }
+        for b in Filters.blocked: HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: b.user; color: Theme.text; overflow: elide; }
+                Text { text: "on " + b.account-name; color: Theme.muted; font-size: 11px; overflow: elide; }
+            }
+            VerticalLayout { alignment: center; Btn { text: "Unblock"; clicked => { Filters.unblock(b.account, b.user); } } }
+        }
+    }
+
+    if root.tab == "filters": rule-card := Card {
+        in-out property <bool> pictures: true;
+        in-out property <bool> videos: true;
+        in-out property <bool> files: false;
+        title: "Hide attachments";
+        subtitle: "From a server (x.org, its subdomains too) or one person (@name:x.org). Their messages still show, but the kinds chosen are left out with a line saying so, and never downloaded. Files kept on that server are hidden too, whoever sent them. Only on this device.";
+        rule-who := Input { placeholder: "x.org or @name:x.org"; accepted => { add.clicked(); } }
+        HorizontalLayout {
+            spacing: 6px;
+            KindChip { label: "Pictures"; on: rule-card.pictures; toggled => { rule-card.pictures = !rule-card.pictures; } }
+            KindChip { label: "Videos"; on: rule-card.videos; toggled => { rule-card.videos = !rule-card.videos; } }
+            KindChip { label: "Files"; on: rule-card.files; toggled => { rule-card.files = !rule-card.files; } }
+            Rectangle { horizontal-stretch: 1; }
+            add := Btn {
+                text: "Hide";
+                primary: true;
+                enabled: rule-who.text != "" && (rule-card.pictures || rule-card.videos || rule-card.files);
+                clicked => {
+                    if self.enabled {
+                        Filters.set-rule(rule-who.text, rule-card.pictures, rule-card.videos, rule-card.files);
+                        rule-who.text = "";
+                    }
+                }
+            }
+        }
+        if Filters.rules.length > 0: Rectangle { height: 1px; background: Theme.border; }
+        for r in Filters.rules: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: r.who; color: Theme.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                IconBtn { icon: "✕"; size: 24px; clicked => { Filters.remove-rule(r.who); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                // Turning the last kind off takes the rule away.
+                KindChip { label: "Pictures"; on: r.pictures; toggled => { Filters.set-rule(r.who, !r.pictures, r.videos, r.files); } }
+                KindChip { label: "Videos"; on: r.videos; toggled => { Filters.set-rule(r.who, r.pictures, !r.videos, r.files); } }
+                KindChip { label: "Files"; on: r.files; toggled => { Filters.set-rule(r.who, r.pictures, r.videos, !r.files); } }
+            }
+        }
+    }
+
+    if root.tab == "general": Card {
         title: "AI";
         subtitle: "An AI chats as its own Matrix account. Add one (a new or existing account for the bot), or turn one of your accounts into an AI from its page under ACCOUNTS. Its settings, including the API service (OpenAI, Anthropic, Venice, a local server…), API key, model and Venice privacy options, then appear under AI on the left.";
         HorizontalLayout { alignment: start; Btn { text: "Add an AI account"; primary: true; clicked => { root.new-ai(); } } }
     }
 
-    Card {
+    if root.tab == "general": Card {
         title: "Appearance";
         Field {
             label: "Theme";
@@ -397,7 +518,7 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    if root.tab == "chat": Card {
         title: "Notifications and typing";
         Field {
             label: "Desktop notifications";
@@ -594,7 +715,7 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    if root.tab == "media": Card {
         title: "Uploads";
         subtitle: "Applied to every file you send, so nothing asks each time.";
         UpSwitch {
@@ -652,7 +773,7 @@ component GeneralPage inherits VerticalLayout {
             toggled(b) => { root.set-upload("encrypt", b ? 1 : 0); }
         }
     }
-    Card {
+    if root.tab == "general": Card {
         title: "Updates";
         subtitle: "Whisker " + Prefs.app-version + ". Looking for a newer one asks GitHub, which then sees your address (or your proxy's, if one of your accounts uses one) and nothing else. Only an update signed with Whisker's own key is ever installed.";
         if Prefs.update-status != "": Text { text: Prefs.update-status; font-size: 12px; color: Theme.text; wrap: word-wrap; }
@@ -685,7 +806,7 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    if root.tab == "media": Card {
         title: "Media cache";
         subtitle: "Pictures and videos you've already opened are kept so they show again without downloading. By default Whisker keeps them in memory (encrypted) while it's unlocked and throws them away when it locks: nothing is written to disk. A bigger cache uses more memory.";
         Text { text: "Used: " + (Prefs.media-cache-used == "" ? "…" : Prefs.media-cache-used) + " / " + Prefs.media-cache-mb + " MB"; color: Theme.text; font-size: 13px; }
@@ -731,7 +852,7 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    if root.tab == "chat": Card {
         title: "Commands";
         subtitle: "Typed on its own in the message box. Only you see it: it isn't sent.";
         Field {
@@ -740,7 +861,7 @@ component GeneralPage inherits VerticalLayout {
             Input { text: Prefs.clear-command; placeholder: "e.g. /clear"; edited(t) => { root.set-clear-command(t); } }
         }
     }
-    Card {
+    if root.tab == "chat": Card {
         title: "Message menu";
         subtitle: "What right-clicking (or long-pressing) a message offers. Saving files, editing, deleting and moderating are always there when they apply. To copy part of a message, or several, drag across them like in a web browser.";
         GridLayout {
@@ -771,10 +892,11 @@ component GeneralPage inherits VerticalLayout {
             }
             Row {
                 MenuToggle { key: "copy-file"; label: "Copy file link"; checked: Prefs.menu-copy-file; changed(k, b) => { root.set-menu-entry(k, b); } }
+                MenuToggle { key: "block"; label: "Block (sender)"; checked: Prefs.menu-block; changed(k, b) => { root.set-menu-entry(k, b); } }
             }
         }
     }
-    Card {
+    if root.tab == "privacy": Card {
         title: "Security";
         subtitle: "Locking stops every account and AI and forgets the vault keys until you unlock again.";
         Field {
@@ -807,7 +929,7 @@ component GeneralPage inherits VerticalLayout {
             }
         }
     }
-    hidden-card := Card {
+    if root.tab == "privacy": hidden-card := Card {
         in-out property <bool> confirm-delete: false;
         title: "Hidden vaults";
         subtitle: "Accounts in a hidden vault only appear after you enter its own passphrase, and disappear when you lock. Nothing in your main vault mentions them.";
@@ -851,7 +973,7 @@ component GeneralPage inherits VerticalLayout {
             Btn { text: Prefs.hidden-vaults == 1 ? "Lock hidden vault" : "Lock hidden vaults"; clicked => { root.lock-hidden(); } }
         }
     }
-    Card {
+    if root.tab == "privacy": Card {
         title: "Privacy & encryption";
         Text { text: root.encryption-summary; wrap: word-wrap; font-size: 12px; color: Theme.text; }
         Field {
@@ -1613,6 +1735,8 @@ export component SettingsPage inherits Rectangle {
     in-out property <string> detect-status;
     in-out property <string> test-status;
     in property <string> encryption-summary;
+    // The General page's tab, kept while moving between pages.
+    in-out property <string> general-tab: "general";
 
     callback close();
     callback navigate(string);
@@ -1735,6 +1859,7 @@ export component SettingsPage inherits Rectangle {
                         padding-top: 18px;
                         padding-bottom: 40px;
                         if root.selected == "general" || root.selected == "": GeneralPage {
+                            tab <=> root.general-tab;
                             theme <=> root.theme;
                             auto-lock <=> root.auto-lock;
                             encryption-summary: root.encryption-summary;

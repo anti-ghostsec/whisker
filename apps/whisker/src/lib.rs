@@ -5,6 +5,7 @@
 mod agent_form;
 mod autocorrect;
 mod emoji;
+mod filters;
 mod notify;
 #[cfg(target_os = "android")]
 mod droid;
@@ -108,8 +109,12 @@ struct RoomFiles {
     page: [usize; 2],
     /// The files on those pages: only their previews are kept.
     on_page: HashSet<OwnedEventId>,
-    /// Stop was pressed: the look further back that's going on ends.
-    stop: bool,
+}
+
+/// Whether a room file shows in the files list (one hidden in Settings →
+/// Filters doesn't).
+fn file_listed(m: &HistoryItem) -> bool {
+    m.media.as_ref().is_some_and(|x| !filters::hides(&m.sender, x))
 }
 
 /// Which tab a file is listed under: 0 Media (pictures and videos), 1 Files.
@@ -124,8 +129,6 @@ const FILES_PAGE: [usize; 2] = [24, 30];
 const FILES_PER_LOOK: usize = 30;
 /// this many pages of history (one request of [`PAGE`] events each, one at a time).
 const FILES_PAGES_PER_LOOK: usize = 6;
-/// Between looks, when Older keeps looking for a page's worth.
-const FILES_LOOK_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 /// A character card and its PNG picture (if it came in one).
 type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
@@ -997,7 +1000,7 @@ impl Ctl {
                 .iter()
                 .rev()
                 .filter_map(|m| {
-                    let media = m.media.as_ref()?;
+                    let media = m.media.as_ref().filter(|x| !filters::hides(&m.sender, x))?;
                     if st.pictures.contains_key(&m.event_id) {
                         return None;
                     }
@@ -1275,6 +1278,10 @@ impl Ctl {
             let st = &mut *guard;
             for m in &mut out {
                 let Some(media) = m.media.as_mut().filter(|x| x.linked) else { continue };
+                // Not even asked about when its sender's files are hidden.
+                if filters::hides(&m.sender, media) {
+                    continue;
+                }
                 let MediaSource::Plain(mxc) = &media.source else { continue };
                 match st.linked.get(mxc) {
                     Some(Some(file)) if media.mime.is_none() => {
@@ -1960,6 +1967,8 @@ impl Ctl {
         };
         let st = self.st.lock().unwrap();
         let mut msgs = st.messages.get(key).cloned().unwrap_or_default();
+        // Attachments hidden in Settings → Filters show as a line instead.
+        msgs.iter_mut().for_each(filters::screen);
         // Hidden events only with "Show hidden events" (developer mode
         // doesn't show them), and nothing about them otherwise: not in a
         // thread's count or its latest line either.
@@ -3809,17 +3818,11 @@ impl Ctl {
     /// isn't loaded yet is looked for first).
     async fn room_files(&self, what: String) {
         let Some((key, room)) = self.current_room().await else { return };
-        if what == "stop" {
-            if let Some(f) = self.st.lock().unwrap().files.as_mut().filter(|f| f.key == key) {
-                f.stop = true;
-            }
-            return;
-        }
         if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < 2)?))) {
             let need_more = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
-                let count = f.items.iter().filter(|m| file_tab(m) == tab).count();
+                let count = f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count();
                 match dir.as_str() {
                     "newer" => {
                         f.page[tab] = f.page[tab].saturating_sub(1);
@@ -3840,41 +3843,25 @@ impl Ctl {
             // kind of file (a look that only turned up the other kind left
             // it on the same page), then go to it if anything turned up.
             let want = {
-                let mut st = self.st.lock().unwrap();
-                let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
-                f.stop = false;
+                let st = self.st.lock().unwrap();
+                let Some(f) = st.files.as_ref().filter(|f| f.key == key) else { return };
                 (tab, (f.page[tab] + 2) * FILES_PAGE[tab])
             };
-            // Look after look (each a few requests, one at a time, with a
-            // pause between), until the page fills, the room's start is
-            // reached, Stop is pressed or another room is opened.
-            loop {
-                self.look_for_files(&key, &room, Some(want)).await;
-                let go_on = {
-                    let st = self.st.lock().unwrap();
-                    let Some(f) = st.files.as_ref().filter(|f| f.key == key) else { return };
-                    let have = f.items.iter().filter(|m| file_tab(m) == want.0).count();
-                    st.files_failed.is_none() && !f.stop && have < want.1 && (!f.asked || f.token.is_some())
-                };
-                if !go_on || self.current().as_ref() != Some(&key) {
-                    break;
-                }
-                self.show_files(true);
-                tokio::time::sleep(FILES_LOOK_PAUSE).await;
-            }
-            let (turned, stopped_early) = {
+            self.look_for_files(&key, &room, Some(want)).await;
+            let (turned, more) = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
-                let count = f.items.iter().filter(|m| file_tab(m) == tab).count();
+                let count = f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count();
                 let turned = (f.page[tab] + 1) * FILES_PAGE[tab] < count;
                 if turned {
                     f.page[tab] += 1;
                 }
-                (turned, f.stop && (!f.asked || f.token.is_some()))
+                (turned, !f.asked || f.token.is_some())
             };
+            let failed = self.st.lock().unwrap().files_failed.is_some();
             self.show_files_after_look();
-            if !turned && stopped_early {
-                let note = if tab == 0 { "Stopped before any older pictures or videos turned up: Older carries on from there." } else { "Stopped before any older files turned up: Older carries on from there." };
+            if !turned && more && !failed {
+                let note = if tab == 0 { "No older pictures or videos turned up in that stretch of the room's history: Older looks further back." } else { "No older files turned up in that stretch of the room's history: Older looks further back." };
                 self.ui(move |u| u.set_files_note(s(note)));
             }
             return;
@@ -3884,7 +3871,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new(), stop: false });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new() });
             }
         }
         // Enough for a first page of Media, the tab that opens first.
@@ -3929,7 +3916,7 @@ impl Ctl {
                 }
             }
             let met = match want {
-                Some((tab, n)) => self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.items.iter().filter(|m| file_tab(m) == tab).count() >= n),
+                Some((tab, n)) => self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count() >= n),
                 None => found >= FILES_PER_LOOK,
             };
             if met || self.current().as_ref() != Some(key) {
@@ -3974,7 +3961,7 @@ impl Ctl {
             let mut st = self.st.lock().unwrap();
             let Some(f) = st.files.as_mut() else { return };
             let more = !f.asked || f.token.is_some();
-            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| m.media.is_some()).collect();
+            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| file_listed(m)).collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let mut shown: Vec<&HistoryItem> = Vec::new();
             let mut pages = [(0usize, false, false); 2];
@@ -4050,7 +4037,11 @@ impl Ctl {
             let mut st = self.st.lock().unwrap();
             let st = &mut *st;
             let Some(f) = st.files.as_mut() else { return };
-            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| f.on_page.contains(&m.event_id) && !f.thumbs.contains_key(&m.event_id)).collect();
+            let mut items: Vec<&HistoryItem> = f
+                .items
+                .iter()
+                .filter(|m| f.on_page.contains(&m.event_id) && !f.thumbs.contains_key(&m.event_id) && !m.media.as_ref().is_some_and(|x| filters::hides(&m.sender, x)))
+                .collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let mut wanted = Vec::new();
             let mut have = Vec::new();
@@ -5181,6 +5172,11 @@ impl Ctl {
             "profile" if m.notice && m.event_id.as_str().starts_with("$whisker-") => {}
             // A join, leave, kick…: the person it's about, not who did it.
             "profile" => self.open_profile(&key, m.member.as_ref().map_or_else(|| m.sender.clone(), |c| c.user.clone())).await,
+            // Block (Matrix's ignore): from the message menu, when turned on.
+            "block" if !m.notice && !m.sender.as_str().is_empty() => {
+                self.profile_action("ignore".into(), m.sender.to_string()).await;
+                self.load_blocked().await;
+            }
             "save" => self.save_media(&key, m, false).await,
             "share" => self.save_media(&key, m, true).await,
             a @ ("save-sticker" | "save-emoji") => {
@@ -6599,8 +6595,8 @@ impl Ctl {
             "ignore" => {
                 close(self);
                 self.status(match client.account().ignore_user(&user).await {
-                    Ok(()) => format!("Ignoring {user}. Their messages won't be shown."),
-                    Err(e) => format!("Couldn't ignore: {e}"),
+                    Ok(()) => format!("Blocked {user}. Their messages and typing won't show (Settings → General → Filters to unblock)."),
+                    Err(e) => format!("Couldn't block: {e}"),
                 });
             }
             _ => {}
@@ -6733,6 +6729,82 @@ impl Ctl {
         if let Some(u) = self.ui.upgrade() {
             apply_menu(&u, &st.menu_hidden);
         }
+    }
+
+    /// Adds or changes a Filters rule (all kinds off takes it away).
+    fn set_media_rule(&self, who: String, pictures: bool, videos: bool, files: bool) {
+        let Some(who) = filters::tidy(&who) else {
+            self.settings_msg(format!("“{}” isn't a server (x.org) or a person (@name:x.org).", who.trim()));
+            return;
+        };
+        let mut st = self.settings.lock().unwrap();
+        let rule = filters::MediaRule { who: who.clone(), pictures, videos, files };
+        let on = pictures || videos || files;
+        match st.media_rules.iter().position(|r| r.who == who) {
+            Some(i) if on => st.media_rules[i] = rule,
+            Some(i) => drop(st.media_rules.remove(i)),
+            None if on => st.media_rules.push(rule),
+            None => {}
+        }
+        let _ = st.save(self.mgr.data_dir());
+        let rules = st.media_rules.clone();
+        drop(st);
+        self.rules_changed(rules);
+    }
+
+    fn remove_media_rule(&self, who: String) {
+        let mut st = self.settings.lock().unwrap();
+        st.media_rules.retain(|r| r.who != who);
+        let _ = st.save(self.mgr.data_dir());
+        let rules = st.media_rules.clone();
+        drop(st);
+        self.rules_changed(rules);
+    }
+
+    fn rules_changed(&self, rules: Vec<filters::MediaRule>) {
+        filters::set_rules(&rules);
+        self.ui(move |u| apply_rules(u, &rules));
+        // The open chat and its files list follow at once (a picture let
+        // through again loads then).
+        let c = self.clone();
+        self.spawn(async move {
+            c.show_messages().await;
+            c.show_thread().await;
+            c.show_files_list(false);
+            if let Some(key) = c.current_room().await.map(|(k, _)| k) {
+                let items = c.st.lock().unwrap().messages.get(&key).cloned().unwrap_or_default();
+                c.fetch_pictures(&key, &items);
+            }
+        });
+    }
+
+    /// The people each account blocked (Matrix's ignore list), for
+    /// Settings → Filters.
+    async fn load_blocked(&self) {
+        let mut rows = Vec::new();
+        for a in self.mgr.accounts().await.into_iter().filter(|a| a.kind == AccountKind::Human) {
+            let Some(client) = self.mgr.client(a.id).await else { continue };
+            let mut users = client.subscribe_to_ignore_user_list_changes().get();
+            users.sort();
+            let name = if a.display_name.is_empty() { a.user_id.clone() } else { a.display_name.clone() };
+            rows.extend(users.into_iter().map(|u| (a.id.to_string(), name.clone(), u)));
+        }
+        self.ui(move |u| {
+            let f = u.global::<Filters>();
+            let rows: Vec<BlockedRow> = rows.iter().map(|(id, name, user)| BlockedRow { account: s(id), account_name: s(name), user: s(user) }).collect();
+            f.set_blocked(ModelRc::new(VecModel::from(rows)));
+            f.set_blocked_loaded(true);
+        });
+    }
+
+    async fn unblock(&self, account: String, user: String) {
+        let (Ok(account), Ok(user)) = (account.parse::<AccountId>(), OwnedUserId::try_from(user)) else { return };
+        let Some(client) = self.mgr.client(account).await else { return };
+        match client.account().unignore_user(&user).await {
+            Ok(()) => self.settings_msg(format!("Unblocked {user}. Their messages come back as the server sends them again.")),
+            Err(e) => self.settings_msg(format!("Couldn't unblock {user}: {e}")),
+        }
+        self.load_blocked().await;
     }
 
     fn set_clear_command(&self, cmd: String) {
@@ -9190,6 +9262,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         text.get(from..to).map(s).unwrap_or_default()
     });
     apply_menu(&ui, &prefs.menu_hidden);
+    filters::set_rules(&prefs.media_rules);
+    apply_rules(&ui, &prefs.media_rules);
     let servers: Vec<SharedString> = SUGGESTED_SERVERS.iter().map(s).chain([s("Other server…")]).collect();
     ui.set_login_servers(slint::ModelRc::new(slint::VecModel::from(servers)));
 
@@ -9612,6 +9686,22 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_set_clear_command(move |t| c.set_clear_command(t.to_string()));
         let c = ctl.clone();
         ui.on_set_menu_entry(move |k, b| c.set_menu_entry(k.to_string(), b));
+        let f = ui.global::<Filters>();
+        let c = ctl.clone();
+        f.on_set_rule(move |w, p, v, x| c.set_media_rule(w.to_string(), p, v, x));
+        let c = ctl.clone();
+        f.on_remove_rule(move |w| c.remove_media_rule(w.to_string()));
+        let c = ctl.clone();
+        f.on_load_blocked(move || {
+            let c2 = c.clone();
+            c.spawn(async move { c2.load_blocked().await });
+        });
+        let c = ctl.clone();
+        f.on_unblock(move |a, w| {
+            let c2 = c.clone();
+            let (a, w) = (a.to_string(), w.to_string());
+            c.spawn(async move { c2.unblock(a, w).await });
+        });
     }
     {
         let c = ctl.clone();
@@ -9757,12 +9847,17 @@ static VISION: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// Shows the message menu entries that aren't in `hidden`.
 /// Message menu entries that are off until turned on in Settings.
-const MENU_OFF_BY_DEFAULT: &[&str] = &["quote", "open-media", "copy-link", "profile", "copy-id", "source"];
+const MENU_OFF_BY_DEFAULT: &[&str] = &["quote", "open-media", "copy-link", "profile", "copy-id", "source", "block"];
 
 /// Whether a message menu entry shows. `hidden` holds the entries turned
 /// off, and "+entry" for ones that are off by default but turned on.
 fn menu_entry_on(hidden: &std::collections::BTreeSet<String>, key: &str) -> bool {
     if MENU_OFF_BY_DEFAULT.contains(&key) { hidden.contains(&format!("+{key}")) } else { !hidden.contains(key) }
+}
+
+fn apply_rules(ui: &AppWindow, rules: &[filters::MediaRule]) {
+    let rows: Vec<MediaRuleRow> = rules.iter().map(|r| MediaRuleRow { who: s(&r.who), pictures: r.pictures, videos: r.videos, files: r.files }).collect();
+    ui.global::<Filters>().set_rules(ModelRc::new(VecModel::from(rows)));
 }
 
 fn apply_menu(ui: &AppWindow, hidden: &std::collections::BTreeSet<String>) {
@@ -9781,6 +9876,7 @@ fn apply_menu(ui: &AppWindow, hidden: &std::collections::BTreeSet<String>) {
     p.set_menu_profile(on("profile"));
     p.set_menu_copy_id(on("copy-id"));
     p.set_menu_source(on("source"));
+    p.set_menu_block(on("block"));
 }
 
 /// Whether we may delete (other people's messages, our own) in `room`.
@@ -9818,8 +9914,8 @@ mod tests {
         assert!(w.end.is_none(), "at the newest: following new ones again");
     }
 
-    /// In the real window: a video's speaker opens its sound level on the
-    /// video's own controls, wherever the chat is scrolled.
+    /// In the real window: a video's speaker opens its sound level standing
+    /// right above it, on the video, wherever the chat is scrolled.
     #[test]
     fn the_sound_level_opens_on_the_video() {
         use i_slint_backend_testing::ElementHandle;
@@ -9853,8 +9949,18 @@ mod tests {
         w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: speaker, button: slint::platform::PointerEventButton::Left });
         settle();
         let mute = ElementHandle::find_by_element_type_name(&w, "Text").find(|t| matches!(t.accessible_label().as_deref(), Some("Mute" | "Unmute"))).expect("the sound level opened");
-        let y = mute.absolute_position().y;
-        assert!(y >= at.y && y <= at.y + size.height, "the sound level is on the video's controls ({y} vs {}..{})", at.y, at.y + size.height);
+        let (m, video_top) = (mute.absolute_position(), at.y + size.height - 180.0);
+        assert!(m.y < at.y && m.y > video_top, "the sound level stands above the controls, on the video ({} vs {video_top}..{})", m.y, at.y);
+        assert!((m.x + mute.size().width / 2.0 - speaker.x).abs() < 20.0, "right above the speaker ({} vs {})", m.x, speaker.x);
+        // The chat moving doesn't close it.
+        w.global::<Player>().set_bar_hold(true);
+        settle();
+        assert!(ElementHandle::find_by_element_type_name(&w, "Text").any(|t| matches!(t.accessible_label().as_deref(), Some("Mute" | "Unmute"))));
+        // The speaker again closes it.
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: speaker, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: speaker, button: slint::platform::PointerEventButton::Left });
+        settle();
+        assert!(!ElementHandle::find_by_element_type_name(&w, "Text").any(|t| matches!(t.accessible_label().as_deref(), Some("Mute" | "Unmute"))), "closed again");
     }
 
     /// In the real window: a bot's notice folded to its first line opens
@@ -9891,6 +9997,43 @@ mod tests {
         w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
         settle();
         assert!(folded().is_none() && whole(), "opened: all of it");
+    }
+
+    /// Settings → General has tabs; Filters lists the attachment rules and
+    /// asks for the blocked list when it opens.
+    #[test]
+    fn settings_tabs_show_the_filters() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let a = asked.clone();
+        w.global::<Filters>().on_load_blocked(move || a.set(a.get() + 1));
+        apply_rules(&w, &[filters::MediaRule { who: "spam.org".into(), pictures: true, videos: false, files: true }]);
+        w.set_screen(2);
+        w.set_nav_selected("general".into());
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let text = |t: &str| ElementHandle::find_by_element_type_name(&w, "Text").find(|e| e.accessible_label().as_deref() == Some(t));
+        assert!(text("Appearance").is_some(), "build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; General opens on its first tab");
+        assert!(text("Hide attachments").is_none());
+        let tab = text("Filters").expect("the Filters tab");
+        let (at, size) = (tab.absolute_position(), tab.size());
+        let pos = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: pos, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
+        settle();
+        assert!(text("Hide attachments").is_some() && text("Appearance").is_none(), "the Filters tab shows");
+        assert!(text("spam.org").is_some() && text("✓ Pictures").is_some() && text("Videos").is_some(), "the rule and its kinds");
+        assert_eq!(asked.get(), 1, "the blocked list is asked for");
     }
 
     /// In the real window: rows coming in above what's read, or going at

@@ -39,8 +39,10 @@ uuid = { version = "1.29.0", features = ["v4", "serde"] }
 zeroize = { version = "1.9.1", features = ["derive"] }
 
 [profile.release]
-lto = true
-codegen-units = 1
+# Thin LTO, in parallel: fat LTO in one unit made the final link of every
+# release take most of an hour (Windows' longest), for a slightly smaller,
+# slightly faster app.
+lto = "thin"
 strip = true
 
 # Debug builds: optimise dependencies (Argon2, crypto, SQLite, Slint) so the

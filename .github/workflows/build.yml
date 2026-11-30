@@ -34,6 +34,12 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Saved from main only: a tag's run can use main's cache but no
+          # other tag's, and each tag's own (over a gigabyte a job) pushed
+          # main's out of the 10 GB GitHub keeps, so every release started
+          # from nothing.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install system libraries
         run: |
@@ -59,7 +65,6 @@ jobs:
 
   linux:
     name: Linux
-    needs: check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -69,6 +74,12 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Saved from main only: a tag's run can use main's cache but no
+          # other tag's, and each tag's own (over a gigabyte a job) pushed
+          # main's out of the 10 GB GitHub keeps, so every release started
+          # from nothing.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install system libraries
         run: |
@@ -104,7 +115,6 @@ jobs:
 
   windows:
     name: Windows
-    needs: check
     runs-on: windows-2022
     env:
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -116,6 +126,12 @@ jobs:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Saved from main only: a tag's run can use main's cache but no
+          # other tag's, and each tag's own (over a gigabyte a job) pushed
+          # main's out of the 10 GB GitHub keeps, so every release started
+          # from nothing.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: cargo build --release --locked -p whisker -p whisker-agentd
@@ -157,7 +173,6 @@ jobs:
 
   android:
     name: Android
-    needs: check
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -183,6 +198,12 @@ jobs:
           targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Saved from main only: a tag's run can use main's cache but no
+          # other tag's, and each tag's own (over a gigabyte a job) pushed
+          # main's out of the 10 GB GitHub keeps, so every release started
+          # from nothing.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # xbuild, with manifest settings it doesn't know yet:
       # requestLegacyExternalStorage (Android 10 shows the phone's folders
@@ -367,7 +388,9 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, android-sign]
+    # The builds start at once, alongside Check (they waited for it, half
+    # an hour); nothing is released unless Check passed too.
+    needs: [check, linux, windows, android-sign]
     permissions:
       contents: write
     runs-on: ubuntu-24.04

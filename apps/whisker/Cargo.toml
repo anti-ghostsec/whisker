@@ -66,6 +66,9 @@ slint = { version = "1.19.0", features = ["backend-android-activity-06"] }
 # Placing the spell check's lines under words (spell_marks.rs) reads
 # Slint's text layout. Pinned: unstable APIs.
 i-slint-core = "=1.19.0"
+# The message box as Android's own text box (native_box in the patched copy,
+# vendor/i-slint-backend-android-activity): already in the tree through Slint.
+i-slint-backend-android-activity = { version = "=1.19.0", default-features = false }
 # Reading share intents (already in the tree through Slint's Android backend).
 jni = "0.21"
 # Playing videos and sound with the phone's own decoders (android_player.rs);

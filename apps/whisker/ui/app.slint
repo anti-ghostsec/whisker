@@ -607,6 +607,33 @@ component Blocks inherits VerticalLayout {
     }
 }
 
+// Android: the message box is Android's own text box, laid over the one
+// drawn here (which then draws only its background and border), so
+// selecting, its handles, the keyboard and pasting work as in any other
+// app. See native_box.rs.
+export global NativeBox {
+    // Set by Rust on Android.
+    in-out property <bool> on;
+    // Where the composer's text area is in the window; it says so often
+    // while it's there (`fresh`), and the window hides the box once it stops.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <length> h;
+    in-out property <bool> alive;
+    in-out property <bool> fresh;
+    // What it looks like (passed on when they change).
+    in-out property <string> hint;
+    // How tall its text is, and whether it has the focus (from Android).
+    in-out property <length> content-height;
+    in-out property <bool> focused;
+    callback place(bool, length, length, length, length);
+    callback style(color, color, color, length, string);
+    // The text, and the cursor (a byte; -1 leaves it).
+    callback set-text(string, int);
+    callback focus(bool);
+}
+
 // The video playing inside a message (one at a time).
 export global Player {
     // The message it's in ("" for none).
@@ -2492,7 +2519,45 @@ export component AppWindow inherits Window {
     // An empty message box: the microphone where Send would be (as in Element X).
     property <bool> show-mic: Prefs.voice-messages && root.voice-available && root.draft == "" && root.pending-files.length == 0 && root.editing == "" && root.current-room != "";
     // The spell check looks again once typing pauses.
-    changed draft => { root.spell-refresh(); }
+    changed draft => {
+        root.spell-refresh();
+        if NativeBox.on { NativeBox.set-text(root.draft, -1); }
+    }
+    // Android's own message box (see NativeBox): shown where the composer is,
+    // and not over anything drawn on top of it.
+    property <bool> nb-covered: root.show-login || root.select-text != "" || root.poll-open || root.sticker-save-open
+        || root.stickers-open || root.topic-open || root.sheet-open || root.call-stage != 0 || root.attach-open
+        || root.readers-open || root.viewer-open || (Player.large && Player.id != "") || root.picker-open
+        || root.emoji-open || root.clear-open || root.forward-open || root.share-open || root.create-open || root.verify-open;
+    property <bool> nb-shown: NativeBox.on && NativeBox.alive && root.screen == 1 && root.current-room != ""
+        && (!root.narrow || (root.pane == 2 && !root.panel-open)) && !root.exploring
+        && !root.current-preview && !root.recording && !root.nb-covered;
+    property <length> nb-x: NativeBox.x;
+    property <length> nb-y: NativeBox.y;
+    property <length> nb-w: NativeBox.w;
+    property <length> nb-h: NativeBox.h;
+    function nb-place() { NativeBox.place(root.nb-shown, NativeBox.x, NativeBox.y, NativeBox.w, NativeBox.h); }
+    changed nb-shown => { root.nb-place(); }
+    changed nb-x => { root.nb-place(); }
+    changed nb-y => { root.nb-place(); }
+    changed nb-w => { root.nb-place(); }
+    changed nb-h => { root.nb-place(); }
+    property <string> nb-hint: NativeBox.hint;
+    changed nb-hint => { NativeBox.style(Theme.text, Theme.muted, Theme.accent-soft, 14px, NativeBox.hint); }
+    property <color> nb-text: Theme.text;
+    changed nb-text => { NativeBox.style(Theme.text, Theme.muted, Theme.accent-soft, 14px, NativeBox.hint); }
+    property <int> nb-cursor: root.cursor-request;
+    changed nb-cursor => { if NativeBox.on { NativeBox.set-text(root.draft, root.cursor-at); NativeBox.focus(true); } }
+    property <int> nb-focus: root.focus-request;
+    changed nb-focus => { if NativeBox.on { NativeBox.focus(true); } }
+    // The composer stopped saying where it is (it's gone): the box goes too.
+    Timer {
+        interval: 500ms;
+        running: NativeBox.on && NativeBox.alive;
+        triggered => {
+            if NativeBox.fresh { NativeBox.fresh = false; } else { NativeBox.alive = false; }
+        }
+    }
     // The screen's edges (status and navigation bars), and on phones the
     // on-screen keyboard: what it covers is kept clear, so the message box
     // sits above it while you type.
@@ -2507,7 +2572,7 @@ export component AppWindow inherits Window {
         Safe.bottom = max(self.safe-area-insets.bottom,
             self.typing-in && self.virtual-keyboard-size.height > 0 ? max(0px, self.height - self.virtual-keyboard-position.y) : 0px);
     }
-    property <bool> typing-in: TextInputInterface.text-input-focused;
+    property <bool> typing-in: TextInputInterface.text-input-focused || NativeBox.focused;
     changed typing-in => { root.fit-insets(); }
     changed safe-area-insets => { root.fit-insets(); }
     changed virtual-keyboard-size => { root.fit-insets(); }
@@ -2535,7 +2600,7 @@ export component AppWindow inherits Window {
     // opening a chat, scrolling and looking at pictures or videos put it away.
     changed current-room => { root.pin-id = ""; if Prefs.touch { root.blur-request += 1; } else { root.focus-request += 1; } }
     in-out property <int> blur-request;
-    changed blur-request => { if Prefs.touch { back-keys.focus(); } }
+    changed blur-request => { if Prefs.touch { back-keys.focus(); } if NativeBox.on { NativeBox.focus(false); } }
     changed viewer-open => { if root.viewer-open { root.blur-request += 1; } root.viewer-menu = false; }
     // Phones: the open picture's menu (after holding it) is up.
     property <bool> viewer-menu;
@@ -3678,7 +3743,34 @@ export component AppWindow inherits Window {
                             // width: the box's own size dropped when the phone's keyboard took up
                             // a word to edit (a tapped word, pasted text), and the box shrank
                             // under what was written.
-                            property <length> wanted: min(self.tallest, max(40px, max(compose.preferred-height, measure.preferred-height, compose-flick.cursor-bottom) + 20px));
+                            property <length> wanted: NativeBox.on
+                                ? min(self.tallest, max(40px, NativeBox.content-height + 20px))
+                                : min(self.tallest, max(40px, max(compose.preferred-height, measure.preferred-height, compose-flick.cursor-bottom) + 20px));
+                            // Android's own box goes over the text area (see NativeBox).
+                            // Read afresh each time: a property bound to the
+                            // position kept the first one (it isn't told when
+                            // the layout around it moves), and the box sat a
+                            // few lines above.
+                            property <length> nb-w: compose-flick.width;
+                            property <length> nb-h: compose-flick.height;
+                            function nb-report() {
+                                if !NativeBox.on { return; }
+                                // From the box itself, inside its padding: the text area
+                                // scrolls, and its own position moved with its scrolling.
+                                NativeBox.x = self.absolute-position.x + 14px;
+                                NativeBox.y = self.absolute-position.y + 10px;
+                                NativeBox.w = self.nb-w;
+                                NativeBox.h = self.nb-h;
+                                NativeBox.hint = root.current-room == "" ? "" : "Message " + root.current-room-name;
+                                NativeBox.fresh = true;
+                                NativeBox.alive = true;
+                            }
+                            changed nb-w => { self.nb-report(); }
+                            changed nb-h => { self.nb-report(); }
+                            property <length> nb-keyboard: Safe.bottom;
+                            changed nb-keyboard => { self.nb-report(); }
+                            // Keeps up with the keyboard coming and going, and the chat moving.
+                            Timer { interval: 40ms; running: NativeBox.on; triggered => { parent.nb-report(); } }
                             measure := Text {
                                 visible: false;
                                 x: 14px;
@@ -3710,11 +3802,12 @@ export component AppWindow inherits Window {
                                 self.had-chars = self.chars;
                             }
                             changed tallest => { self.kept = self.wanted; }
-                            init => { self.kept = self.wanted; self.had-chars = self.chars; }
-                            height: min(self.tallest, max(self.wanted, self.kept));
+                            init => { self.kept = self.wanted; self.had-chars = self.chars; self.nb-report(); }
+                            // Android's box measures its own text: no guessing needed.
+                            height: NativeBox.on ? self.wanted : min(self.tallest, max(self.wanted, self.kept));
                             border-radius: 12px;
                             background: Theme.raised;
-                            border-width: compose.has-focus ? 1px : 0px;
+                            border-width: compose.has-focus || NativeBox.focused ? 1px : 0px;
                             border-color: Theme.accent;
                             HorizontalLayout {
                                 padding-left: 14px;
@@ -3761,6 +3854,8 @@ export component AppWindow inherits Window {
                                     compose := TextInput {
                                         width: 100%;
                                         height: 100%;
+                                        // Android's own box is used instead (see NativeBox).
+                                        visible: !NativeBox.on;
                                         // Found by the spell check (see spell_marks.rs).
                                         accessible-description: "composer";
                                         changed width => { root.spell-refresh(); }
@@ -3769,7 +3864,7 @@ export component AppWindow inherits Window {
                                         wrap: word-wrap;
                                         color: Theme.text;
                                         font-size: 14px;
-                                        enabled: root.current-room != "";
+                                        enabled: root.current-room != "" && !NativeBox.on;
                                         selection-background-color: Theme.accent-soft;
                                         edited => { root.draft-edited(self.text); }
                                         // Long messages: what you're typing stays in view.
@@ -3784,11 +3879,12 @@ export component AppWindow inherits Window {
                                         }
                                         property <int> cursor-wanted: root.cursor-request;
                                         changed cursor-wanted => {
+                                            if NativeBox.on { return; }
                                             self.set-selection-offsets(root.cursor-at, root.cursor-at);
                                             self.focus();
                                         }
                                         property <int> focus-wanted: root.focus-request;
-                                        changed focus-wanted => { self.focus(); }
+                                        changed focus-wanted => { if !NativeBox.on { self.focus(); } }
                                         key-pressed(e) => {
                                             if root.suggestions.length > 0 && e.text == Key.DownArrow {
                                                 root.sug-index = mod(root.sug-index + 1, root.suggestions.length);
@@ -3822,7 +3918,7 @@ export component AppWindow inherits Window {
                             // text box's coordinates, which start at the padding
                             // (and move as it scrolls).
                             for m in root.spell-marks: Rectangle {
-                                visible: m.y + compose-flick.content-y >= 0px && m.y + compose-flick.content-y < compose-flick.height;
+                                visible: !NativeBox.on && m.y + compose-flick.content-y >= 0px && m.y + compose-flick.content-y < compose-flick.height;
                                 x: 14px + m.x;
                                 y: 10px + m.y + compose-flick.content-y;
                                 width: m.w;
@@ -3830,7 +3926,7 @@ export component AppWindow inherits Window {
                                 border-radius: 1px;
                                 background: #e5484d;
                             }
-                            if root.draft == "": Text {
+                            if root.draft == "" && !NativeBox.on: Text {
                                 x: 14px;
                                 y: 10px;
                                 width: parent.width - 28px;

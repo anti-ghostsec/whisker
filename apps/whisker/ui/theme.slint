@@ -400,9 +400,13 @@ export component KeyfileRow inherits VerticalLayout {
     HorizontalLayout {
         spacing: 6px;
         alignment: start;
-        Btn { text: root.names.length == 0 ? "Keyfiles…" : "Add keyfile…"; clicked => { Keyfiles.add(root.slot); } }
+        // The phone's keyboard goes away first: left up (after typing the
+        // passphrase), it squeezed the file picker into what was left.
+        Btn { text: root.names.length == 0 ? "Keyfiles…" : "Add keyfile…"; clicked => { blur.focus(); Keyfiles.add(root.slot); } }
         if root.names.length > 0: Btn { text: "Clear"; clicked => { Keyfiles.clear(root.slot); } }
-        if root.names.length == 0 && root.can-make: Btn { text: "Make a keyfile…"; clicked => { Keyfiles.make(); } }
+        if root.names.length == 0 && root.can-make: Btn { text: "Make a keyfile…"; clicked => { blur.focus(); Keyfiles.make(); } }
+        // Takes the focus from the passphrase box (see above).
+        blur := FocusScope { width: 0; height: 0; }
     }
     for n in root.names: Text { text: "🔑 " + n; font-size: 12px; color: Theme.text; overflow: elide; }
 }

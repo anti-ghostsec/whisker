@@ -10,6 +10,8 @@ mod notify;
 #[cfg(target_os = "android")]
 mod droid;
 #[cfg(target_os = "android")]
+mod native_box;
+#[cfg(target_os = "android")]
 mod picker;
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 #[cfg_attr(target_os = "android", path = "android_player.rs")]
@@ -9426,6 +9428,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     whisker_core::harden_process();
     let rt = tokio::runtime::Runtime::new()?;
     let ui = AppWindow::new()?;
+    #[cfg(target_os = "android")]
+    native_box::install(&ui);
     // On Linux the running stores (decrypted) belong in RAM. Without a RAM
     // folder they'd silently be on the disk: say so.
     #[cfg(all(unix, not(target_os = "android")))]

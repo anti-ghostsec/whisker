@@ -143,6 +143,22 @@ bind_java_type! {
             name = "show_keyboard",
             sig = (),
         },
+        fn box_place {
+            name = "box_place",
+            sig = (shown: jboolean, x: jint, y: jint, w: jint, h: jint),
+        },
+        fn box_style {
+            name = "box_style",
+            sig = (text_color: jint, hint_color: jint, highlight_color: jint, text_px: jfloat, hint: JString),
+        },
+        fn box_set_text {
+            name = "box_set_text",
+            sig = (text: JString, cursor: jint),
+        },
+        fn box_focus {
+            name = "box_focus",
+            sig = (focus: jboolean),
+        },
     },
     native_methods_export = false,
     native_methods {
@@ -192,6 +208,18 @@ bind_java_type! {
                     preedit_end: jint
             ) -> (),
             fn = callback_update_text,
+        },
+        pub static fn box_changed {
+            sig = (text: JString) -> (),
+            fn = callback_box_changed,
+        },
+        pub static fn box_height {
+            sig = (px: jint) -> (),
+            fn = callback_box_height,
+        },
+        pub static fn box_focused {
+            sig = (focused: jboolean) -> (),
+            fn = callback_box_focused,
         },
         pub static fn update_selection {
             sig = (cursor_position: jint, anchor_position: jint) -> (),
@@ -720,6 +748,28 @@ impl JavaHelper {
         })
     }
 
+    pub fn box_place(&self, shown: bool, x: i32, y: i32, w: i32, h: i32) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.box_place(env, shown, x, y, w, h))
+    }
+
+    pub fn box_style(&self, text: i32, hint_color: i32, highlight: i32, text_px: f32, hint: &str) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| {
+            let hint = JString::new(env, hint)?;
+            helper.box_style(env, text, hint_color, highlight, text_px, &hint)
+        })
+    }
+
+    pub fn box_set_text(&self, text: &str, cursor: i32) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| {
+            let text = JString::new(env, text)?;
+            helper.box_set_text(env, &text, cursor)
+        })
+    }
+
+    pub fn box_focus(&self, focus: bool) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.box_focus(env, focus))
+    }
+
     pub fn get_clipboard(&self) -> Result<Option<String>, jni::errors::Error> {
         self.with_jni_env(|env, helper| {
             let text = helper.get_clipboard(env)?;
@@ -1086,5 +1136,34 @@ fn callback_set_insets<'local>(
         }
     })
     .unwrap();
+    Ok(())
+}
+
+// Whisker: what Android's own message box says back (see `crate::native_box`).
+fn callback_box_changed<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
+) -> Result<(), jni::errors::Error> {
+    let text = text.to_string();
+    i_slint_core::api::invoke_from_event_loop(move || crate::native_box::changed(text)).unwrap();
+    Ok(())
+}
+
+fn callback_box_height<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    px: jint,
+) -> Result<(), jni::errors::Error> {
+    i_slint_core::api::invoke_from_event_loop(move || crate::native_box::height(px)).unwrap();
+    Ok(())
+}
+
+fn callback_box_focused<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    focused: bool,
+) -> Result<(), jni::errors::Error> {
+    i_slint_core::api::invoke_from_event_loop(move || crate::native_box::focused(focused)).unwrap();
     Ok(())
 }

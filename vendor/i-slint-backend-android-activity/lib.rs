@@ -235,3 +235,131 @@ pub fn set_requested_graphics_api(
     adapter.set_requested_graphics_api(requested_graphics_api);
     Ok(())
 }
+
+/// Whisker: the message box as Android's own text box (an `EditText` laid
+/// over the window), so selecting, its handles and menu, the keyboard and
+/// pasting behave as in any other app. Call these from Slint's event loop.
+pub mod native_box {
+    use super::CURRENT_WINDOW;
+    use std::cell::RefCell;
+
+    /// What the box says back: the text typed, how tall its text is (in
+    /// logical pixels), and whether it has the focus.
+    pub struct Handlers {
+        pub changed: Box<dyn Fn(String)>,
+        pub height: Box<dyn Fn(f32)>,
+        pub focused: Box<dyn Fn(bool)>,
+    }
+
+    thread_local! {
+        static HANDLERS: RefCell<Option<Handlers>> = const { RefCell::new(None) };
+        /// What was last sent, so the same isn't sent again.
+        static LAST: RefCell<Last> = RefCell::new(Last::default());
+    }
+
+    #[derive(Default)]
+    struct Last {
+        place: Option<(bool, i32, i32, i32, i32)>,
+        style: Option<(i32, i32, i32, u32, String)>,
+        /// The text as typed in the box (and as last set).
+        text: Option<String>,
+    }
+
+    pub fn set_handlers(handlers: Handlers) {
+        HANDLERS.with_borrow_mut(|h| *h = Some(handlers));
+    }
+
+    fn with_window(f: impl FnOnce(&super::AndroidWindowAdapter, f32)) {
+        if let Some(w) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) {
+            let scale = w.window.scale_factor();
+            f(&w, scale);
+        }
+    }
+
+    /// Shows the box over the window at (`x`, `y`), `w` by `h` (logical
+    /// pixels, as Slint's `absolute-position`), or hides it.
+    pub fn place(shown: bool, x: f32, y: f32, w: f32, h: f32) {
+        with_window(|win, scale| {
+            // In the box's window's frame, which (like the selection
+            // handles') starts where Slint's layout does, under the status bar.
+            let o = win.offset.get();
+            let (ox, oy) = (o.x, o.y);
+            let at = if shown {
+                (true, (x * scale).round() as i32 + ox, (y * scale).round() as i32 + oy, (w * scale).round() as i32, (h * scale).round() as i32)
+            } else {
+                (false, 0, 0, 0, 0)
+            };
+            if LAST.with_borrow(|l| l.place == Some(at)) {
+                return;
+            }
+            LAST.with_borrow_mut(|l| l.place = Some(at));
+            let _ = win.java_helper.box_place(at.0, at.1, at.2, at.3, at.4);
+        });
+    }
+
+    /// Colours (ARGB), the text size (logical pixels) and what it says when empty.
+    pub fn style(text: u32, hint_color: u32, highlight: u32, text_size: f32, hint: &str) {
+        with_window(|win, scale| {
+            let px = text_size * scale;
+            let s = (text as i32, hint_color as i32, highlight as i32, px.to_bits(), hint.to_owned());
+            if LAST.with_borrow(|l| l.style.as_ref() == Some(&s)) {
+                return;
+            }
+            let _ = win.java_helper.box_style(s.0, s.1, s.2, px, hint);
+            LAST.with_borrow_mut(|l| l.style = Some(s));
+        });
+    }
+
+    /// Sets the box's text, with the cursor at byte `cursor` (`None`: at the
+    /// end when the text changes, else where it is). Nothing is sent when
+    /// it's the text the box has (what was typed comes back to here as
+    /// the draft, and mustn't be set again over what's typed since).
+    pub fn set_text(text: &str, cursor: Option<usize>) {
+        if cursor.is_none() && LAST.with_borrow(|l| l.text.as_deref() == Some(text)) {
+            return;
+        }
+        LAST.with_borrow_mut(|l| l.text = Some(text.to_owned()));
+        let cursor = cursor.map_or(-1, |b| {
+            let b = b.min(text.len());
+            let b = (0..=b).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+            text[..b].encode_utf16().count() as i32
+        });
+        with_window(|win, _| {
+            let _ = win.java_helper.box_set_text(text, cursor);
+        });
+    }
+
+    /// Puts the focus in the box (with the keyboard), or takes it away.
+    pub fn focus(on: bool) {
+        with_window(|win, _| {
+            let _ = win.java_helper.box_focus(on);
+        });
+    }
+
+    pub(crate) fn changed(text: String) {
+        LAST.with_borrow_mut(|l| l.text = Some(text.clone()));
+        HANDLERS.with_borrow(|h| {
+            if let Some(h) = h {
+                (h.changed)(text);
+            }
+        });
+    }
+
+    pub(crate) fn height(px: i32) {
+        let mut logical = px as f32;
+        with_window(|_, scale| logical = px as f32 / scale);
+        HANDLERS.with_borrow(|h| {
+            if let Some(h) = h {
+                (h.height)(logical);
+            }
+        });
+    }
+
+    pub(crate) fn focused(on: bool) {
+        HANDLERS.with_borrow(|h| {
+            if let Some(h) = h {
+                (h.focused)(on);
+            }
+        });
+    }
+}

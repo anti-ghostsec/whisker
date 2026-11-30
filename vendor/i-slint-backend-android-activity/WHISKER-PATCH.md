@@ -121,3 +121,22 @@ cursor went to the paste's start. `callback_update_text` now commits a
 "word" with a space or line break in it, or longer than 64 characters,
 instead of showing it as one being composed (a short paste was held that
 way too, and broke scrolling and taps in the box as well).
+
+## The message box is Android's own text box
+
+Whisker's message box on phones is an `EditText` (`box()` in the Java
+helper, `native_box` in `lib.rs`), not Slint's TextInput: selecting, its
+handles and menu, the keyboard and pasting all work as in any other app.
+Slint still draws the box's background and border; the app (`NativeBox` in
+app.slint, native_box.rs) says where the box is, sets its text and focus, and
+hears back what's typed, how tall the text is and whether it's focused.
+
+- It's in a window of its own, `TYPE_APPLICATION` with the activity's token
+  (as a dialog is): views in a NativeActivity's own window are never drawn,
+  and Android turns text selection off in popup (sub-)windows.
+- That window takes the focus only while typing (`FLAG_NOT_FOCUSABLE`
+  otherwise), so keys and Back go to Slint as before. Back while typing ends
+  the typing and goes on to Slint (`BoxFrame.dispatchKeyEvent`).
+- Its selection menu is started in the activity's window (a window that isn't
+  the activity's has nowhere to show one: `BoxFrame.startActionModeForChild`).
+- Places from Slint are from where the activity's window starts on the screen.

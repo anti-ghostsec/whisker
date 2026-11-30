@@ -35,7 +35,12 @@ import android.view.WindowMetrics;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.text.InputType;
+import android.text.Layout;
+import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.PopupWindow;
@@ -700,6 +705,47 @@ class SlintInputView extends View {
     }
 }
 
+// Whisker: holds the message box in its window (see SlintAndroidJavaHelper's
+// box). A text box in a popup window can't start its selection menu (Cut,
+// Copy, Paste…): the popup has nowhere to show one, so a long press didn't
+// select. The app's own window shows it, placed by the box.
+class BoxFrame extends FrameLayout {
+    private final Activity mActivity;
+
+    // Back while typing (with the keyboard already down).
+    Runnable mOnBack;
+
+    BoxFrame(Activity activity) {
+        super(activity);
+        mActivity = activity;
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && mOnBack != null) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP && !event.isCanceled()) {
+                mOnBack.run();
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback, int type) {
+        View decor = mActivity.getWindow().getDecorView();
+        if (decor instanceof android.view.ViewGroup) {
+            return ((android.view.ViewGroup) decor).startActionModeForChild(originalView, callback, type);
+        }
+        return super.startActionModeForChild(originalView, callback, type);
+    }
+
+    @Override
+    public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback) {
+        return startActionModeForChild(originalView, callback, ActionMode.TYPE_PRIMARY);
+    }
+}
+
 public class SlintAndroidJavaHelper {
     private final Activity mActivity;
     private final SlintInputView mInputView;
@@ -822,6 +868,253 @@ public class SlintAndroidJavaHelper {
     public void finish_activity() {
         mActivity.runOnUiThread(mActivity::finish);
     }
+
+    // Whisker: the message box is Android's own text box, laid over the one
+    // Slint draws (which draws only its background and border). Selection,
+    // its handles and menu, the keyboard and pasting all behave as in any
+    // other app. Rust places it, styles it and sets its text; it says back
+    // what's typed, how tall the text is, and whether it has the focus.
+    private EditText mBox;
+    // The box is in a window of its own (as the selection handles are):
+    // views in the activity's own window are never drawn, Slint draws all
+    // of it. It takes the focus (and the keyboard) only while typing, so
+    // the rest of the time keys and Back go to Slint as before.
+    // In a window of the app's own (as a dialog is), not a popup: Android
+    // turns text selection off in popups ("TextView does not support text
+    // selection"), so a long press selected nothing.
+    private BoxFrame mBoxFrame;
+    private boolean mBoxShowing;
+    private boolean mBoxFocusable;
+
+    private android.view.WindowManager.LayoutParams boxParams(int x, int y, int w, int h) {
+        android.view.WindowManager.LayoutParams p = new android.view.WindowManager.LayoutParams(
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION);
+        p.token = mActivity.getWindow().getAttributes().token;
+        p.format = android.graphics.PixelFormat.TRANSLUCENT;
+        p.gravity = Gravity.TOP | Gravity.START;
+        // Where the app's own window starts on the screen: Slint's places
+        // are from there.
+        int[] at = new int[2];
+        mActivity.getWindow().getDecorView().getLocationOnScreen(at);
+        p.x = at[0] + x;
+        p.y = at[1] + y;
+        p.width = w;
+        p.height = h;
+        p.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | (mBoxFocusable ? 0 : android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        }
+        p.softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        p.windowAnimations = 0;
+        p.setTitle("Whisker message box");
+        return p;
+    }
+
+    private void boxLayout() {
+        if (!mBoxShowing) {
+            return;
+        }
+        mActivity.getWindowManager().updateViewLayout(mBoxFrame, boxParams(mBoxX, mBoxY, mBoxW, mBoxH));
+    }
+    // Text being set from Rust: not said back.
+    private boolean mBoxSetting;
+    private int mBoxReported = -1;
+    private int mBoxX, mBoxY, mBoxW, mBoxH;
+
+    private EditText box() {
+        if (mBox != null) {
+            return mBox;
+        }
+        EditText box = new EditText(mActivity);
+        box.setBackground(null);
+        box.setPadding(0, 0, 0, 0);
+        box.setGravity(Gravity.TOP | Gravity.START);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT);
+        box.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        box.setHorizontallyScrolling(false);
+        box.setVerticalScrollBarEnabled(true);
+        box.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable e) {
+                if (!mBoxSetting) {
+                    boxChanged(e.toString());
+                }
+                reportBoxHeight();
+            }
+        });
+        box.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> reportBoxHeight());
+        box.setOnFocusChangeListener((v, focused) -> boxFocused(focused));
+        // A finger on it starts typing: its window takes the focus first.
+        box.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && !mBoxFocusable) {
+                boxFocusable(true);
+                boxKeyboard();
+            }
+            return false;
+        });
+        BoxFrame frame = new BoxFrame(mActivity);
+        frame.addView(box, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        // Back while typing: the typing ends (the box stays), and Back goes
+        // on to the app.
+        frame.mOnBack = () -> {
+            boxFocusable(false);
+            mBox.clearFocus();
+            onBackInvoked();
+        };
+        mBox = box;
+        mBoxFrame = frame;
+        return box;
+    }
+
+    // Focus in the box and the keyboard up, once its window has the focus
+    // (asked before that, the keyboard doesn't come).
+    private void boxKeyboard() {
+        EditText box = mBox;
+        InputMethodManager imm = mActivity.getSystemService(InputMethodManager.class);
+        Runnable show = () -> {
+            box.requestFocus();
+            imm.showSoftInput(box, 0);
+        };
+        if (box.hasWindowFocus()) {
+            box.post(show);
+            return;
+        }
+        box.getViewTreeObserver().addOnWindowFocusChangeListener(
+                new android.view.ViewTreeObserver.OnWindowFocusChangeListener() {
+                    @Override
+                    public void onWindowFocusChanged(boolean hasFocus) {
+                        if (hasFocus) {
+                            box.getViewTreeObserver().removeOnWindowFocusChangeListener(this);
+                            box.post(show);
+                        }
+                    }
+                });
+    }
+
+    private void boxFocusable(boolean on) {
+        if (mBoxFocusable == on) {
+            return;
+        }
+        mBoxFocusable = on;
+        boxLayout();
+    }
+
+    private void reportBoxHeight() {
+        if (mBox == null) {
+            return;
+        }
+        mBox.post(() -> {
+            Layout layout = mBox.getLayout();
+            if (layout == null) {
+                return;
+            }
+            int h = layout.getHeight() + mBox.getCompoundPaddingTop() + mBox.getCompoundPaddingBottom();
+            if (h != mBoxReported) {
+                mBoxReported = h;
+                boxHeight(h);
+            }
+        });
+    }
+
+    // Where the box goes, in the window's pixels; put away when not shown.
+    public void box_place(boolean shown, int x, int y, int w, int h) {
+        mActivity.runOnUiThread(() -> {
+            EditText box = box();
+            if (!shown) {
+                if (mBoxShowing) {
+                    if (box.hasFocus()) {
+                        mActivity.getSystemService(InputMethodManager.class)
+                                .hideSoftInputFromWindow(box.getWindowToken(), 0);
+                        box.clearFocus();
+                    }
+                    mBoxFocusable = false;
+                    mActivity.getWindowManager().removeViewImmediate(mBoxFrame);
+                    mBoxShowing = false;
+                }
+                return;
+            }
+            if (mBoxShowing && x == mBoxX && y == mBoxY && w == mBoxW && h == mBoxH) {
+                return;
+            }
+            mBoxX = x;
+            mBoxY = y;
+            mBoxW = w;
+            mBoxH = h;
+            if (mBoxShowing) {
+                boxLayout();
+            } else if (mActivity.getWindow().getAttributes().token != null) {
+                mActivity.getWindowManager().addView(mBoxFrame, boxParams(x, y, w, h));
+                mBoxShowing = true;
+            }
+        });
+    }
+
+    public void box_style(int textColor, int hintColor, int highlightColor, float textPx, String hint) {
+        mActivity.runOnUiThread(() -> {
+            EditText box = box();
+            box.setTextColor(textColor);
+            box.setHintTextColor(hintColor);
+            box.setHighlightColor(highlightColor);
+            box.setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx);
+            box.setHint(hint);
+        });
+    }
+
+    // Sets the text, unless it's what's there (what was typed, said back).
+    // `cursor` is in UTF-16 units; below 0 leaves it where it is.
+    public void box_set_text(String text, int cursor) {
+        mActivity.runOnUiThread(() -> {
+            EditText box = box();
+            if (!box.getText().toString().equals(text)) {
+                mBoxSetting = true;
+                box.setText(text);
+                mBoxSetting = false;
+                if (cursor < 0) {
+                    box.setSelection(text.length());
+                }
+            }
+            if (cursor >= 0) {
+                box.setSelection(Math.min(cursor, box.getText().length()));
+            }
+        });
+    }
+
+    public void box_focus(boolean focus) {
+        mActivity.runOnUiThread(() -> {
+            EditText box = box();
+            InputMethodManager imm = mActivity.getSystemService(InputMethodManager.class);
+            if (focus) {
+                if (!mBoxShowing) {
+                    return;
+                }
+                boxFocusable(true);
+                boxKeyboard();
+            } else if (mBoxFocusable) {
+                imm.hideSoftInputFromWindow(box.getWindowToken(), 0);
+                box.clearFocus();
+                boxFocusable(false);
+            }
+        });
+    }
+
+    public static native void boxChanged(String text);
+
+    public static native void boxHeight(int px);
+
+    public static native void boxFocused(boolean focused);
 
     public static native void updateText(String text, int cursorPosition, int anchorPosition, int preeditStart,
             int preeditEnd);

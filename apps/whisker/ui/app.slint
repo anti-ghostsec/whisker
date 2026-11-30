@@ -486,6 +486,21 @@ component Blocks inherits VerticalLayout {
     callback selected(string);
     spacing: 2px;
     for b[i] in root.blocks: VerticalLayout {
+        // The block's text measured again by a plain Text, which the text
+        // inputs below are never shorter than: on phones a text input
+        // sometimes came out a line tall, and the rest of the message was
+        // cut off for good.
+        measure := Text {
+            visible: false;
+            height: 0px;
+            width: b.kind == 1 ? root.avail - 11px : b.kind == 2 ? root.avail - 16px : root.avail;
+            text: b.linked ? "" : b.plain;
+            wrap: word-wrap;
+            font-size: b.kind == 2 ? 13px : b.kind == 3 ? 17px : root.quiet && b.kind == 0 ? 12px : 14px;
+            font-weight: b.kind == 3 ? 700 : 400;
+            font-italic: b.kind == 0 && root.faint;
+            font-family: b.kind == 2 ? "monospace" : "";
+        }
         if b.linked && (b.kind == 0 || b.kind == 1): HorizontalLayout {
             spacing: 8px;
             if b.kind == 1: Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
@@ -511,6 +526,7 @@ component Blocks inherits VerticalLayout {
         }
         if !b.linked && b.kind == 0: TextInput {
             width: root.avail;
+            height: max(self.preferred-height, measure.preferred-height);
             text: b.plain;
             read-only: true;
             // Touch screens: left to the row, so press-and-hold opens its menu.
@@ -530,6 +546,7 @@ component Blocks inherits VerticalLayout {
             Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
             TextInput {
                 width: root.avail - 11px;
+                height: max(self.preferred-height, measure.preferred-height);
                 text: b.plain;
                 read-only: true;
                 // Touch screens: left to the row, so press-and-hold opens its menu.
@@ -552,6 +569,7 @@ component Blocks inherits VerticalLayout {
                 padding: 8px;
                 TextInput {
                     width: root.avail - 16px;
+                    height: max(self.preferred-height, measure.preferred-height);
                     text: b.plain;
                     read-only: true;
                     // Touch screens: left to the row, so press-and-hold opens its menu.
@@ -570,6 +588,7 @@ component Blocks inherits VerticalLayout {
         }
         if b.kind == 3: TextInput {
             width: root.avail;
+            height: max(self.preferred-height, measure.preferred-height);
             text: b.plain;
             read-only: true;
             // Touch screens: left to the row, so press-and-hold opens its menu.

@@ -10386,6 +10386,20 @@ mod tests {
         settle();
         let h2 = flick(&composer());
         assert!(h2 + 1.0 >= h1, "the box shrank on a backspace ({h1} → {h2})");
+
+        // A long pasted message with half of it deleted: the box does shrink, to fit what's left.
+        let long = "word ".repeat(80);
+        w.set_draft(long.trim_end().into());
+        settle();
+        let full = flick(&composer());
+        w.set_draft(long[..long.len() / 2].trim_end().into());
+        settle();
+        let half = flick(&composer());
+        assert!(half + 10.0 < full, "the box didn't shrink when half the text went ({full} → {half})");
+        w.set_draft("".into());
+        settle();
+        let empty = flick(&composer());
+        assert!(empty + 10.0 < half, "the box didn't shrink when the text went ({half} → {empty})");
     }
 
     #[test]

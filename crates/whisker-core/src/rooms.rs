@@ -501,15 +501,37 @@ pub fn role_name(level: i64) -> String {
     }
 }
 
-pub async fn invite(room: &Room, users: &str) -> Result<usize> {
+/// How long an invite may wait for an answer. One to another server waits
+/// for that server, which may be slow or never answer.
+const INVITE_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Invites each of `users` (as typed: ids split by commas or spaces), each
+/// on its own: one that fails doesn't stop the rest. What happened to each.
+pub async fn invite(room: &Room, users: &str) -> Result<Vec<(OwnedUserId, Result<()>)>> {
     let users = parse_users(users)?;
     if users.is_empty() {
         bail!("enter at least one user id");
     }
-    for u in &users {
-        room.invite_user_by_id(u).await.map_err(|e| anyhow!("couldn't invite {u}: {e}"))?;
+    let mut out = Vec::new();
+    for u in users {
+        let r = match tokio::time::timeout(INVITE_WAIT, room.invite_user_by_id(&u)).await {
+            Ok(Ok(())) => Ok(()),
+            // The server's own words when it gave any ("Request to x.org
+            // failed." names the server that wouldn't take it).
+            Ok(Err(e)) => Err(match e.as_client_api_error().map(|api| (api.status_code, &api.body)) {
+                Some((code, matrix_sdk::ruma::api::error::ErrorBody::Standard(b))) => {
+                    anyhow!("{} ({}, {})", b.message, b.kind.errcode(), code.as_u16())
+                }
+                _ => anyhow!("{e}"),
+            }),
+            Err(_) => Err(anyhow!("no answer in {} seconds (their server, {}, may be down or slow)", INVITE_WAIT.as_secs(), u.server_name())),
+        };
+        if let Err(e) = &r {
+            tracing::warn!("couldn't invite {u} to {}: {e:#}", room.room_id());
+        }
+        out.push((u, r));
     }
-    Ok(users.len())
+    Ok(out)
 }
 
 pub async fn edit(room: &Room, name: &str, topic: &str) -> Result<()> {

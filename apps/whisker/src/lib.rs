@@ -3813,6 +3813,7 @@ impl Ctl {
             u.set_members(ModelRc::default());
             u.set_media_sections(ModelRc::default());
             u.set_file_sections(ModelRc::default());
+            u.set_link_sections(ModelRc::default());
             u.set_files_shown(false);
             u.set_files_loading(false);
             u.set_members_loading(true);
@@ -3868,8 +3869,21 @@ impl Ctl {
 
     async fn room_invite(&self, users: String) {
         let Some((_, room)) = self.current_room().await else { return };
+        // Said at once: one to another server waits for that server, and
+        // nothing showed meanwhile, as if the button did nothing.
+        let asked = users.split([',', ' ', '\n']).filter(|u| !u.trim().is_empty()).count();
+        self.ui(move |u| u.set_room_info_status(s(if asked == 1 { "Inviting…".to_owned() } else { format!("Inviting {asked} people…") })));
         let m = match whisker_core::rooms::invite(&room, &users).await {
-            Ok(n) => format!("Invited {n} {}.", if n == 1 { "person" } else { "people" }),
+            Ok(results) => {
+                let done: Vec<String> = results.iter().filter(|(_, r)| r.is_ok()).map(|(u, _)| u.to_string()).collect();
+                let failed: Vec<String> = results.iter().filter_map(|(u, r)| r.as_ref().err().map(|e| format!("couldn't invite {u}: {e:#}"))).collect();
+                let mut lines = Vec::new();
+                if !done.is_empty() {
+                    lines.push(format!("Invited {}.", done.join(", ")));
+                }
+                lines.extend(failed);
+                lines.join("\n")
+            }
             Err(e) => format!("{e:#}"),
         };
         self.ui(move |u| u.set_room_info_status(s(m)));

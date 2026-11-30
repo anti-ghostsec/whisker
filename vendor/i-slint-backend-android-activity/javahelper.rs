@@ -936,8 +936,13 @@ fn callback_move_cursor_handle<'local>(
                             i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups,
                         );
                     }
-                    let line = size * 1.5;
-                    let (top, bottom) = (view.min_y() + line, view.max_y() - line);
+                    // Half a line in from the edges: the line there is at least half in
+                    // view, showing the rest of it moves the text by less than half a
+                    // line, and the finger is still on it. (A line and a half in, as
+                    // before, kept the handle off the first and last lines altogether
+                    // in a box a few lines tall: a selection couldn't reach them.)
+                    let edge = size * 0.6;
+                    let (top, bottom) = (view.min_y() + edge, view.max_y() - edge);
                     at.y = if top <= bottom { at.y.clamp(top, bottom) } else { view.center().y };
                     at.x = at.x.clamp(view.min_x(), view.max_x().max(view.min_x()));
                     let pos = at - focus_item.map_to_window(focus_item.geometry().origin).to_vector();

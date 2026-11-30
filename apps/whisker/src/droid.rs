@@ -28,6 +28,10 @@ fn app() -> Option<slint::android::AndroidApp> {
 /// Whisker, or blanks them (Android's secure window).
 pub fn allow_screenshots(allowed: bool) {
     use slint::android::android_activity::WindowManagerFlags;
+    // A test build for the emulator (built with WHISKER_ALLOW_SCREENSHOTS
+    // set) is always seen, so it can be checked from screenshots. Never set
+    // for a release.
+    let allowed = allowed || option_env!("WHISKER_ALLOW_SCREENSHOTS").is_some();
     if let Some(app) = app() {
         let secure = WindowManagerFlags::SECURE;
         if allowed { app.set_window_flags(WindowManagerFlags::empty(), secure) } else { app.set_window_flags(secure, WindowManagerFlags::empty()) }

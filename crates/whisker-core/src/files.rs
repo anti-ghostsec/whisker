@@ -556,6 +556,8 @@ pub struct RemoteFile {
     head: Vec<u8>,
     /// Bytes still allowed to be fetched.
     budget: AtomicU64,
+    /// What `budget` starts at (see [`RemoteFile::renew_budget`]).
+    allowance: u64,
     blocks: std::sync::Mutex<Blocks>,
     /// The whole file, coming once and kept on disk: for a server that
     /// doesn't send parts.
@@ -584,14 +586,15 @@ impl RemoteFile {
         let (res, at) = open(client, &mxc, Some("bytes=0-4095"), answer).await?;
         let ranges = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let size = if ranges { content_range(res.headers()).and_then(|(_, total)| total) } else { res.content_length() };
-        let allowed = AtomicU64::new(budget(size));
+        let allowance = budget(size);
+        let allowed = AtomicU64::new(allowance);
         // The whole file is on its way (the server doesn't send parts):
         // it's kept as it comes, and read from there.
         #[cfg(any(unix, windows))]
         if let (false, Some(size), Some(dir)) = (ranges, size, keep_in) {
             let spool = Spool::start(res, key.clone(), size, dir)?;
             let head = spool.read(0, size.min(4096)).await?;
-            return Ok(Arc::new(RemoteFile { client: Some(client.clone()), at, key, size: Some(size), ranges, head, budget: allowed, blocks: Default::default(), spool: Some(spool), memory: None }));
+            return Ok(Arc::new(RemoteFile { client: Some(client.clone()), at, key, size: Some(size), ranges, head, budget: allowed, allowance, blocks: Default::default(), spool: Some(spool), memory: None }));
         }
         let _ = keep_in;
         let mut piece = Piece::new(res, 0, Some(4095), key.clone())?;
@@ -607,6 +610,7 @@ impl RemoteFile {
             ranges,
             head,
             budget: allowed,
+            allowance,
             blocks: Default::default(),
             #[cfg(any(unix, windows))]
             spool: None,
@@ -626,11 +630,20 @@ impl RemoteFile {
             ranges: true,
             head: bytes[..bytes.len().min(4096)].to_vec(),
             budget: AtomicU64::new(u64::MAX),
+            allowance: u64::MAX,
             blocks: Default::default(),
             #[cfg(any(unix, windows))]
             spool: None,
             memory: Some(bytes),
         })
+    }
+
+    /// Allows a whole new budget of reading: for playing it again from
+    /// the start, or from somewhere else. (The budget is there to stop one
+    /// play reading a big file over and over; a video played twice, or
+    /// jumped about in, had used it up, and then couldn't be read at all.)
+    pub fn renew_budget(&self) {
+        self.budget.store(self.allowance, Ordering::Relaxed);
     }
 
     /// The file's size, when the server says it.

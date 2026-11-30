@@ -10063,7 +10063,8 @@ fn android_main(app: slint::android::AndroidApp) {
     // No screenshots, screen recording or picture in the recent-apps list:
     // chats stay on the screen only (until the settings, read once it runs,
     // say screenshots are allowed).
-    {
+    // (Not in a test build for the emulator: see droid::allow_screenshots.)
+    if option_env!("WHISKER_ALLOW_SCREENSHOTS").is_none() {
         use slint::android::android_activity::WindowManagerFlags;
         app.set_window_flags(WindowManagerFlags::SECURE, WindowManagerFlags::empty());
     }

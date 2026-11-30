@@ -204,10 +204,10 @@ fn start(ui: Weak<AppWindow>, id: String, src: Src) -> bool {
         p.set_loading(true);
     });
     let Some(mut info) = probe(&src) else { return false };
-    // The file doesn't say how long it is: its message may.
-    if info.duration <= 0.0 {
-        info.duration = crate::length_hint(&id).unwrap_or(0.0);
-    }
+    // The file doesn't say how long it is, or says less than its message:
+    // the longer one. (A file made to stream, in pieces, can give only its
+    // first piece's length: a whole episode showed as a minute.)
+    info.duration = info.duration.max(crate::length_hint(&id).unwrap_or(0.0));
     // Everything starts muted (no sudden loud sound); the speaker turns it on.
     *NOW.lock().unwrap() = Some(Playing { id: id.clone(), src, info, at: 0.0, muted: true, large: crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed), playing: false, live: false, paused: false, sounding: false, generation: 0 });
     MUTED.store(true, Ordering::Relaxed);
@@ -361,6 +361,10 @@ fn resume(ui: &Weak<AppWindow>) {
             return;
         }
         p.end_decoders();
+        // Played again (or jumped in): a new start may read the file again.
+        if let Src::Remote(file, _) = &p.src {
+            file.renew_budget();
+        }
         p.live = true;
         p.playing = true;
         p.sounding = p.info.audio.is_some() && (!p.muted || p.info.video.is_none());
@@ -1015,7 +1019,11 @@ fn decode_picture(ui: &Weak<AppWindow>, path: &Src, info: Info, mut at: f64, mut
                 {
                     let mut now = NOW.lock().unwrap();
                     match now.as_mut() {
-                        Some(p) if p.generation == generation => p.at = t,
+                        Some(p) if p.generation == generation => {
+                            p.at = t;
+                            // Played past the length it gave: it was longer.
+                            p.info.duration = p.info.duration.max(t);
+                        }
                         _ => break,
                     }
                 }
@@ -1027,6 +1035,9 @@ fn decode_picture(ui: &Weak<AppWindow>, path: &Src, info: Info, mut at: f64, mut
                     let p = u.global::<Player>();
                     p.set_frame(SlintImage::from_rgba8(frame));
                     p.set_position(t as f32);
+                    if p.get_duration() < t as f32 {
+                        p.set_duration(t as f32);
+                    }
                     if first {
                         p.set_loading(false);
                     }
@@ -1304,6 +1315,7 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
                     let mut now = NOW.lock().unwrap();
                     if let Some(p) = now.as_mut().filter(|p| p.generation == generation) {
                         p.at = t;
+                        p.info.duration = p.info.duration.max(t);
                     }
                 }
                 let first = played == 1;
@@ -1313,6 +1325,9 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
                 let _ = ui.upgrade_in_event_loop(move |u| {
                     let p = u.global::<Player>();
                     p.set_position(t as f32);
+                    if p.get_duration() < t as f32 {
+                        p.set_duration(t as f32);
+                    }
                     if first {
                         p.set_loading(false);
                     }

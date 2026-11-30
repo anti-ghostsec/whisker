@@ -106,8 +106,11 @@ finger lifts, if there's still a selection.
 was, even on a line the text box (a Flickable) only partly showed. The box
 scrolled to show that line, which put the next line under the finger, so the
 next move scrolled again and the text slid away under the handle. The point
-is now kept a line inside the part of the box that's showing (the text box
-clipped by every ancestor that clips).
+is now kept half a line inside the part of the box that's showing (the text
+box clipped by every ancestor that clips): the line there is at least half in
+view, so showing the rest moves the text less than half a line and the finger
+stays on it. (A line and a half in kept the handle off the first and last
+lines of a box a few lines tall.)
 
 ## A paste the keyboard marks as one long word is taken as written
 

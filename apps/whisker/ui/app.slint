@@ -3586,7 +3586,19 @@ export component AppWindow inherits Window {
                             // keyboard is still composing isn't in the text the box is
                             // measured by, and one that wrapped to a new line was hidden
                             // under the box's edge until it was finished.
-                            property <length> wanted: min(self.tallest, max(40px, max(compose.preferred-height, compose-flick.cursor-bottom) + 20px));
+                            // `measure` (below) is the message's own text laid out at the same
+                            // width: the box's own size dropped when the phone's keyboard took up
+                            // a word to edit (a tapped word, pasted text), and the box shrank
+                            // under what was written.
+                            property <length> wanted: min(self.tallest, max(40px, max(compose.preferred-height, measure.preferred-height, compose-flick.cursor-bottom) + 20px));
+                            measure := Text {
+                                visible: false;
+                                x: 14px;
+                                width: compose.width;
+                                text: root.draft;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                            }
                             // Only shrinks when text goes (deleted, or the message
                             // sent): tapping on an early line of a long message
                             // shrank the box under your finger, its size measured

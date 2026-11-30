@@ -2861,17 +2861,12 @@ impl Ctl {
             return self.show_messages().await;
         }
         self.ui(|u| u.set_current_invite(false));
-        // A space opens as a page of its rooms (clicking it again folds it).
+        // A space opens (double-clicked; a click only folds it) as a page
+        // of its rooms, unfolded in the list.
         if timeline::is_space(&room) {
             {
                 let mut st = self.st.lock().unwrap();
-                if st.room.as_ref() == Some(&room_id) {
-                    if !st.closed_spaces.remove(&room_id) {
-                        st.closed_spaces.insert(room_id.clone());
-                    }
-                } else {
-                    st.closed_spaces.remove(&room_id);
-                }
+                st.closed_spaces.remove(&room_id);
                 st.room = Some(room_id.clone());
                 st.reply_to = None;
                 st.pending_files.clear();

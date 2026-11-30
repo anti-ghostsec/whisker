@@ -1730,6 +1730,8 @@ component RoomRow inherits Rectangle {
     // Rooms were dragged into an order (the menu can undo it).
     in property <bool> ordered;
     callback clicked;
+    // Double-clicked (opens a space; a click only folds it).
+    callback opened;
     callback menu(string);
     // Dropped after a drag, this far below (or above) where it was.
     callback dropped(length);
@@ -1848,6 +1850,8 @@ component RoomRow inherits Rectangle {
             if root.dragged { root.dragged = false; return; }
             root.clicked();
         }
+        // A space: a click folds or unfolds it, a double click opens it.
+        double-clicked => { if !root.dragged { root.opened(); } }
         moved => {
             if root.held && self.pressed {
                 root.drag-dy = self.mouse-y - self.pressed-y;
@@ -2997,8 +3001,15 @@ export component AppWindow inherits Window {
                                 selected: r.id == root.current-room && !root.exploring;
                                 clicked => {
                                     root.activity();
+                                    if r.space && !r.invite { root.room-menu("toggle", r.id); return; }
                                     root.exploring = false; root.current-room = r.id; root.select-room(r.id); root.pane = 2; root.stick-bottom = true;
                                     // Phones: the chat shows, not a profile left open.
+                                    if root.narrow { root.close-panel(); }
+                                }
+                                opened => {
+                                    if !r.space || r.invite { return; }
+                                    root.activity();
+                                    root.exploring = false; root.current-room = r.id; root.select-room(r.id); root.pane = 2; root.stick-bottom = true;
                                     if root.narrow { root.close-panel(); }
                                 }
                                 ordered: root.rooms-ordered;

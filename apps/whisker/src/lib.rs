@@ -10456,6 +10456,157 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_grows_in_place_pushes_the_next_one_down() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        w.global::<Prefs>().set_touch(true);
+        let long = "Anyways i learned my lesson with some people. Don't let your guard down with them. It's war and they want to overpower you.";
+        let item = |i: usize, t: &str| MessageItem {
+            id: format!("$e{i}").into(),
+            name: "Someone".into(),
+            body: t.into(),
+            blocks: ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: t.into(), ..Default::default() }])),
+            first: i == 0,
+            ..Default::default()
+        };
+        let short = |i: usize| format!("message {i}");
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        ui::with(|m| m.messages.set_vec((0..20).map(|i| item(i, &short(i))).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        settle();
+        let find = |label: &str| {
+            ElementHandle::find_by_element_type_name(&w, "TextInput")
+                .find(|t| t.accessible_value().as_deref() == Some(label))
+                .map(|t| (t.absolute_position().y, t.size().height))
+        };
+        for (n, how) in [(17usize, "row"), (18, "blocks")] {
+            ui::with(|m| {
+                let mut r = m.messages.row_data(n).unwrap();
+                if how == "row" {
+                    r = item(n, long);
+                } else {
+                    r.body = long.into();
+                    r.blocks = ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: long.into(), ..Default::default() }]));
+                }
+                m.messages.set_row_data(n, r);
+            });
+            settle();
+            let grown = find(long).expect("the grown message is drawn");
+            let next = find(&short(n + 1)).expect("the next message is drawn");
+            assert!(grown.1 > 30.0, "{how}: the grown message is still one line tall: {grown:?}");
+            assert!(grown.0 + grown.1 <= next.0 + 1.0, "{how}: the grown message runs under the next: {grown:?} {next:?}");
+            ui::with(|m| m.messages.set_row_data(n, item(n, &short(n))));
+            settle();
+        }
+    }
+
+    /// The same as above, drawn by Slint's software renderer, which (like the
+    /// phone's) keeps a cache of laid-out text that the testing one doesn't.
+    /// Its own process: `cargo test -p whisker -- --ignored software_drawn`.
+    #[test]
+    #[ignore]
+    fn software_drawn_message_grows_in_place() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType};
+        struct P(std::rc::Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for P {
+            fn create_window_adapter(&self) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let win = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(P(win.clone()))).unwrap();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::PhysicalSize::new(380, 700));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        w.global::<Prefs>().set_touch(true);
+        let mut buf = vec![PremultipliedRgbaColor::default(); 1400 * 2000];
+        let mut draw = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                win.request_redraw();
+                let wide = win.size().width as usize;
+                win.draw_if_needed(|r| {
+                    let high = win.size().height as usize;
+                    r.render(&mut buf[..wide * high], wide);
+                });
+            }
+        };
+        let long = "Anyways i learned my lesson with some people. Don't let your guard down with them. It's war and they want to overpower you.";
+        let item = |i: usize, t: &str| MessageItem {
+            id: format!("$e{i}").into(),
+            name: "Someone".into(),
+            body: t.into(),
+            blocks: ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: t.into(), ..Default::default() }])),
+            first: i == 0,
+            ..Default::default()
+        };
+        let short = |i: usize| format!("message {i}");
+        let find = |label: &str| {
+            ElementHandle::find_by_element_type_name(&w, "TextInput")
+                .find(|t| t.accessible_value().as_deref() == Some(label))
+                .map(|t| (t.absolute_position().y, t.size().height))
+        };
+        // Laid out wide first (the window before it's its real size), then narrow.
+        ui::with(|m| m.messages.set_vec((0..20).map(|i| if i == 16 { item(i, long) } else { item(i, &short(i)) }).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        for width in [740u32, 1400, 380] {
+            w.window().set_size(slint::PhysicalSize::new(width, 700));
+            draw();
+            let grown = find(long).expect("the long message is drawn");
+            let next = find(&short(17)).expect("the next message is drawn");
+            eprintln!("width {width}: {grown:?} {next:?}");
+            assert!(grown.0 + grown.1 <= next.0 + 1.0, "at {width}: the long message runs under the next: {grown:?} {next:?}");
+        }
+        ui::with(|m| m.messages.set_row_data(16, item(16, &short(16))));
+        draw();
+        // A phone sets its scale factor once the app is up, which empties the text cache.
+        w.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.75 });
+        w.window().set_size(slint::PhysicalSize::new(1045, 1925));
+        draw();
+        for n in [17usize, 18] {
+            ui::with(|m| m.messages.set_row_data(n, item(n, long)));
+            draw();
+            let grown = find(long).expect("the grown message is drawn");
+            let next = find(&short(n + 1)).expect("the next message is drawn");
+            eprintln!("{n}: {grown:?} {next:?}");
+            assert!(grown.1 > 30.0, "the grown message is still one line tall: {grown:?}");
+            assert!(grown.0 + grown.1 <= next.0 + 1.0, "the grown message runs under the next: {grown:?} {next:?}");
+            ui::with(|m| m.messages.set_row_data(n, item(n, &short(n))));
+            draw();
+        }
+        // Far out of view when it grows (as a message decrypted or edited
+        // well up the room does), then scrolled to.
+        ui::with(|m| m.messages.set_vec((0..200).map(|i| item(i, &short(i))).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        draw();
+        ui::with(|m| m.messages.set_row_data(20, item(20, long)));
+        draw();
+        w.set_jump_id("$e20".into());
+        draw();
+        let grown = find(long).expect("the grown message is drawn");
+        let next = find(&short(21)).expect("the next message is drawn");
+        eprintln!("far: {grown:?} {next:?}");
+        assert!(grown.0 + grown.1 <= next.0 + 1.0, "far: the grown message runs under the next: {grown:?} {next:?}");
+    }
+
+    #[test]
     fn go_to_from_the_room_panel_on_a_phone() {
         use i_slint_backend_testing::ElementHandle;
         i_slint_backend_testing::init_no_event_loop();

@@ -65,11 +65,22 @@ const REPLY_RETRY: Duration = Duration::from_secs(60);
 /// How far back a click on a reply looks for the message it answers
 /// (times [`Whisker::load_older`], each up to 20 pages).
 const JUMP_LOOKS: usize = 10;
+/// The most pages of history "Go to" (from the room's files) goes back
+/// through, [`PAGE`] events each.
+const GO_BACK_PAGES: usize = 2000;
 
 /// The video or sound playing was opened from the room's files, so it's
 /// shown big (there's no message on screen to play it in), and stopped
 /// when the big view is closed.
 pub(crate) static PLAY_BIG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the video or sound being started runs, as its message says:
+/// (event id, seconds), for when the file itself doesn't say.
+static LENGTH_HINT: Mutex<Option<(String, f64)>> = Mutex::new(None);
+
+pub(crate) fn length_hint(id: &str) -> Option<f64> {
+    LENGTH_HINT.lock().unwrap().as_ref().filter(|(i, _)| i == id).map(|(_, s)| *s).filter(|s| *s > 0.0)
+}
 /// Opening a room draws this many of its newest messages at once, then the
 /// rest a few at a time, so a long room doesn't hold up the window.
 const ROWS_FIRST: usize = 20;
@@ -105,8 +116,8 @@ struct RoomFiles {
     token: Option<String>,
     /// Whether the server has been asked yet (before that, `token` is no answer).
     asked: bool,
-    /// The page each tab (Media, Files) is on, 0 the newest.
-    page: [usize; 2],
+    /// The page each tab (Media, Files, Links) is on, 0 the newest.
+    page: [usize; FILE_TABS],
     /// The files on those pages: only their previews are kept.
     on_page: HashSet<OwnedEventId>,
 }
@@ -114,16 +125,26 @@ struct RoomFiles {
 /// Whether a room file shows in the files list (one hidden in Settings →
 /// Filters doesn't).
 fn file_listed(m: &HistoryItem) -> bool {
-    m.media.as_ref().is_some_and(|x| !filters::hides(&m.sender, x))
+    match m.media.as_ref() {
+        Some(x) if !x.linked => !filters::hides(&m.sender, x),
+        _ => !m.notice && !m.is_hidden_event() && !format::links(&m.body).is_empty(),
+    }
 }
 
-/// Which tab a file is listed under: 0 Media (pictures and videos), 1 Files.
+/// Which tab a file is listed under: 0 Media (pictures and videos), 1 Files,
+/// 2 Links (messages with web links).
 fn file_tab(m: &HistoryItem) -> usize {
-    usize::from(!m.media.as_ref().is_some_and(|x| matches!(x.kind, MediaKind::Image | MediaKind::Video)))
+    match m.media.as_ref() {
+        Some(x) if !x.linked => usize::from(!matches!(x.kind, MediaKind::Image | MediaKind::Video)),
+        _ => 2,
+    }
 }
+
+/// How many tabs the file list has.
+const FILE_TABS: usize = 3;
 
 /// Files to a page, on each tab.
-const FILES_PAGE: [usize; 2] = [24, 30];
+const FILES_PAGE: [usize; FILE_TABS] = [24, 30, 30];
 
 /// Files gathered per "Older" past what's loaded: stops after this many new ones, or
 const FILES_PER_LOOK: usize = 30;
@@ -173,6 +194,8 @@ struct State {
     /// Replied-to messages that couldn't be fetched, and when: tried again
     /// after [`REPLY_RETRY`] (a server may have been down).
     reply_failed: HashMap<OwnedEventId, Instant>,
+    /// Counts "Go to" walks back through a room: a newer one stops the last.
+    going_back: u64,
     /// Emoji reactions seen in each opened room.
     reactions: HashMap<RoomKey, Vec<timeline::Reaction>>,
     /// Poll votes (and ends) seen in each opened room.
@@ -362,8 +385,9 @@ fn fmt_when(ts: MilliSecondsSinceUnixEpoch) -> String {
 /// Whether a message goes in the room panel's file list: a file that was
 /// sent (not a link to one, and not a sticker-sized picture in the text).
 fn is_listed_file(m: &HistoryItem) -> bool {
-    // Hidden ones stay out of the room's file list.
-    !m.is_hidden_event() && m.media.as_ref().is_some_and(|x| !x.linked)
+    // Hidden ones stay out of the room's file list. Messages with web links
+    // are listed too (the Links tab).
+    !m.is_hidden_event() && (m.media.as_ref().is_some_and(|x| !x.linked) || (!m.notice && !format::links(&m.body).is_empty()))
 }
 
 /// Divider text for a day: "Today", "Yesterday", "Monday 12 October".
@@ -2445,6 +2469,54 @@ impl Ctl {
         false
     }
 
+    /// Loads older messages, page after page, until `m` is among them (a
+    /// file far back, from the room's files), saying how far it's got;
+    /// then draws the messages around it. Another "Go to", or leaving the
+    /// room, stops it. Whether it got there.
+    async fn go_back_to(&self, key: &RoomKey, room: &matrix_sdk::Room, m: &HistoryItem) -> bool {
+        let run = {
+            let mut st = self.st.lock().unwrap();
+            st.going_back += 1;
+            st.going_back
+        };
+        let target = m.event_id.clone();
+        let loaded = |c: &Self| c.st.lock().unwrap().messages.get(key).is_some_and(|l| l.iter().any(|x| x.event_id == target));
+        let when = day_label(m.ts);
+        let mut pages = 0usize;
+        self.ui(|u| u.set_loading_history(true));
+        while !loaded(self) {
+            if self.current().as_ref() != Some(key) || self.st.lock().unwrap().going_back != run || pages >= GO_BACK_PAGES {
+                break;
+            }
+            let Some(Some(token)) = self.st.lock().unwrap().older.get(key).cloned() else { break };
+            match timeline::history(room, Some(token.clone()), PAGE).await {
+                Ok(page) => {
+                    self.merge(key, page.items);
+                    self.merge_reactions(key, page.reactions);
+                    self.merge_votes(key, page.votes);
+                    self.forget_deleted(key, &page.gone);
+                    let next = page.older.filter(|t| *t != token);
+                    let mut st = self.st.lock().unwrap();
+                    st.older_failed.remove(key);
+                    st.older.insert(key.clone(), next);
+                }
+                Err(e) => {
+                    self.ui(|u| u.set_loading_history(false));
+                    self.status(format!("Couldn't go further back: {e:#}"));
+                    return false;
+                }
+            }
+            pages += 1;
+            if pages % 3 == 1 {
+                let at = self.st.lock().unwrap().messages.get(key).and_then(|l| l.first().map(|x| day_label(x.ts))).unwrap_or_default();
+                self.status(format!("Going back to {when}… (at {at})"));
+            }
+        }
+        self.ui(|u| u.set_loading_history(false));
+        self.status("");
+        loaded(self) && self.scroll_to(key, &m.event_id).await
+    }
+
     /// A message that isn't in the loaded part of the room, on its own.
     async fn show_message_alone(&self, room: &matrix_sdk::Room, target: OwnedEventId) {
         let locks = self.locks.load(std::sync::atomic::Ordering::SeqCst);
@@ -3885,7 +3957,7 @@ impl Ctl {
     /// isn't loaded yet is looked for first).
     async fn room_files(&self, what: String) {
         let Some((key, room)) = self.current_room().await else { return };
-        if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < 2)?))) {
+        if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < FILE_TABS)?))) {
             let need_more = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
@@ -3928,7 +4000,11 @@ impl Ctl {
             let failed = self.st.lock().unwrap().files_failed.is_some();
             self.show_files_after_look();
             if !turned && more && !failed {
-                let note = if tab == 0 { "No older pictures or videos turned up in that stretch of the room's history: Older looks further back." } else { "No older files turned up in that stretch of the room's history: Older looks further back." };
+                let note = match tab {
+                    0 => "No older pictures or videos turned up in that stretch of the room's history: Older looks further back.",
+                    1 => "No older files turned up in that stretch of the room's history: Older looks further back.",
+                    _ => "No older links turned up in that stretch of the room's history: Older looks further back.",
+                };
                 self.ui(move |u| u.set_files_note(s(note)));
             }
             return;
@@ -3938,7 +4014,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0, 0], on_page: HashSet::new() });
+                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new() });
             }
         }
         // Enough for a first page of Media, the tab that opens first.
@@ -4025,14 +4101,16 @@ impl Ctl {
     fn show_files_list(&self, loading: bool) {
         #[allow(clippy::type_complexity)]
         let (rows, pages) = {
-            let mut st = self.st.lock().unwrap();
+            let mut guard = self.st.lock().unwrap();
+            let st = &mut *guard;
+            let cards = &st.link_cards;
             let Some(f) = st.files.as_mut() else { return };
             let more = !f.asked || f.token.is_some();
             let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| file_listed(m)).collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let mut shown: Vec<&HistoryItem> = Vec::new();
-            let mut pages = [(0usize, false, false); 2];
-            for tab in 0..2 {
+            let mut pages = [(0usize, false, false); FILE_TABS];
+            for tab in 0..FILE_TABS {
                 let all: Vec<&HistoryItem> = items.iter().copied().filter(|m| file_tab(m) == tab).collect();
                 let size = FILES_PAGE[tab];
                 let last = all.len().saturating_sub(1) / size;
@@ -4044,10 +4122,28 @@ impl Ctl {
             }
             let on_page: HashSet<OwnedEventId> = shown.iter().map(|m| m.event_id.clone()).collect();
             #[allow(clippy::type_complexity)]
-            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>, String)> = shown
+            let rows: Vec<(String, String, String, &'static str, bool, Option<ui::Pixels>, String, String)> = shown
                 .iter()
                 .filter_map(|m| {
-                    let media = m.media.as_ref()?;
+                    let month = local(m.ts).map(|t| t.format("%B %Y").to_string()).unwrap_or_default();
+                    let Some(media) = m.media.as_ref().filter(|x| !x.linked) else {
+                        // A message with links: its first, titled by its
+                        // preview when that's been loaded (a video's name).
+                        let links = format::links(&m.body);
+                        let url = links.first()?.clone();
+                        let card = cards.get(&m.event_id).filter(|c| c.state == ui::CardState::Ready);
+                        let title = card.map(|c| c.title.trim().to_owned()).filter(|t| !t.is_empty());
+                        let mut detail = Vec::new();
+                        if title.is_some() {
+                            detail.push(url.clone());
+                        }
+                        detail.extend([m.sender_label().to_owned(), seen_label(m.ts)]);
+                        if links.len() > 1 {
+                            detail.push(format!("+{} more", links.len() - 1));
+                        }
+                        let thumb = card.and_then(|c| c.picture.clone());
+                        return Some((m.event_id.to_string(), title.unwrap_or_else(|| url.clone()), detail.join(" · "), "LINK", false, thumb, month, url));
+                    };
                     let (kind, image) = match media.kind {
                         MediaKind::Image => ("IMG", true),
                         MediaKind::Video => ("VIDEO", false),
@@ -4059,8 +4155,7 @@ impl Ctl {
                         detail.push(ui::human_size(n));
                     }
                     let thumb = f.thumbs.get(&m.event_id).cloned().flatten();
-                    let month = local(m.ts).map(|t| t.format("%B %Y").to_string()).unwrap_or_default();
-                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb, month))
+                    Some((m.event_id.to_string(), timeline::plain_name(&media.name), detail.join(" · "), kind, image, thumb, month, String::new()))
                 })
                 .collect();
             f.thumbs.retain(|id, _| on_page.contains(id));
@@ -4068,28 +4163,30 @@ impl Ctl {
             (rows, pages)
         };
         self.ui(move |u| {
-            // Media (pictures and videos) and the rest, each by month.
-            let (mut media, mut other): (Vec<FileSection>, Vec<FileSection>) = (Vec::new(), Vec::new());
-            let mut sections: [Vec<(String, Vec<FileItem>)>; 2] = Default::default();
-            for (id, name, detail, kind, image, thumb, month) in rows {
-                let item = FileItem { id: s(id), name: s(name), detail: s(detail), kind: s(kind), image, thumb: thumb.map(Image::from_rgba8).unwrap_or_default() };
-                let list = &mut sections[usize::from(!matches!(kind, "IMG" | "VIDEO"))];
+            // Media (pictures and videos), the other files, and links, each by month.
+            let (mut media, mut other, mut links): (Vec<FileSection>, Vec<FileSection>, Vec<FileSection>) = Default::default();
+            let mut sections: [Vec<(String, Vec<FileItem>)>; FILE_TABS] = Default::default();
+            for (id, name, detail, kind, image, thumb, month, url) in rows {
+                let item = FileItem { id: s(id), name: s(name), detail: s(detail), kind: s(kind), image, thumb: thumb.map(Image::from_rgba8).unwrap_or_default(), url: s(url) };
+                let list = &mut sections[match kind {
+                    "IMG" | "VIDEO" => 0,
+                    "LINK" => 2,
+                    _ => 1,
+                }];
                 match list.last_mut() {
                     Some((m, items)) if *m == month => items.push(item),
                     _ => list.push((month, vec![item])),
                 }
             }
-            let [m, o] = sections;
-            for (into, from) in [(&mut media, m), (&mut other, o)] {
+            let [m, o, l] = sections;
+            for (into, from) in [(&mut media, m), (&mut other, o), (&mut links, l)] {
                 into.extend(from.into_iter().map(|(title, items)| FileSection { title: s(title), items: ModelRc::new(VecModel::from(items)) }));
             }
             u.set_media_sections(ModelRc::new(VecModel::from(media)));
             u.set_file_sections(ModelRc::new(VecModel::from(other)));
-            let [(mp, ml, mo), (fp, fl, fo)] = pages;
-            u.set_files_pages(ModelRc::new(VecModel::from(vec![
-                FilesPage { page: mp as i32 + 1, older: mo, older_loaded: ml },
-                FilesPage { page: fp as i32 + 1, older: fo, older_loaded: fl },
-            ])));
+            u.set_link_sections(ModelRc::new(VecModel::from(links)));
+            let pages: Vec<FilesPage> = pages.iter().map(|&(p, loaded, older)| FilesPage { page: p as i32 + 1, older, older_loaded: loaded }).collect();
+            u.set_files_pages(ModelRc::new(VecModel::from(pages)));
             u.set_files_loading(loading);
             u.set_files_shown(true);
         });
@@ -5276,12 +5373,16 @@ impl Ctl {
                 PLAY_BIG.store(false, std::sync::atomic::Ordering::Relaxed);
                 self.play_media(&key, m).await
             }
+            "play-big" => {
+                PLAY_BIG.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.play_media(&key, m).await
+            }
             "view" => self.view_image(&key, m).await,
             // From the room panel's file list: the message it came in.
             // From the room's files: the list stays open when the message
             // is too far back to load.
             "show-in-chat" => {
-                if self.scroll_to(&key, &m.event_id).await {
+                if self.scroll_to(&key, &m.event_id).await || self.go_back_to(&key, &room, &m).await {
                     let id = m.event_id.to_string();
                     self.ui(move |u| {
                         u.set_room_info_open(false);
@@ -5996,6 +6097,7 @@ impl Ctl {
         let Some(client) = self.mgr.client(key.0).await else { return };
         // Played in the window: videos, and sound (voice messages) too.
         let in_window = matches!(media.kind, MediaKind::Video | MediaKind::Audio);
+        *LENGTH_HINT.lock().unwrap() = media.duration.map(|d| (event_id.to_string(), d.as_secs_f64()));
         #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
         let _ = in_window;
         #[cfg(any(target_os = "linux", target_os = "android", windows))]
@@ -9438,12 +9540,21 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.global::<Player>().on_toggle(move |id| {
+            let (loading, large) = c.ui.upgrade().map(|u| {
+                let p = u.global::<Player>();
+                (p.get_loading() && p.get_id() == id, p.get_large())
+            }).unwrap_or_default();
             if player::is_loaded(&id) {
                 player::toggle(&c.ui);
-            } else {
+            } else if !loading {
+                // Started again from the big view: big again (it came back
+                // small, in its message, which may not be on screen).
                 let (c2, id) = (c.clone(), id.to_string());
-                c.spawn(async move { c2.message_action("play".into(), id).await });
+                let what = if large { "play-big" } else { "play" };
+                c.spawn(async move { c2.message_action(what.into(), id).await });
             }
+            // Still loading: a tap doesn't start it over (a tap that opened
+            // it from the files did, small, so it opened and shut).
         });
         let c = ctl.clone();
         ui.global::<Player>().on_seek(move |f| player::seek(&c.ui, f));
@@ -10267,7 +10378,7 @@ mod tests {
         // One page and nothing older: no page buttons. An older page: they show.
         let button = |label: &str| ElementHandle::find_by_accessible_label(&w, label).count() > 0;
         assert!(!button("Older ›"));
-        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p]));
+        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p.clone(), p]));
         w.set_files_pages(pages(FilesPage { page: 1, older: true, older_loaded: false }));
         slint::platform::update_timers_and_animations();
         assert!(button("Older ›"), "can't look for older files");
@@ -10303,7 +10414,7 @@ mod tests {
         let item = |i: usize| FileItem { id: format!("$f{i}").into(), name: format!("file-{i}").into(), kind: "IMG".into(), ..Default::default() };
         let section = |items: Vec<FileItem>| FileSection { title: "November 2026".into(), items: ModelRc::new(VecModel::from(items)) };
         w.set_media_sections(ModelRc::new(VecModel::from(vec![section((0..24).map(item).collect())])));
-        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p]));
+        let pages = |p: FilesPage| ModelRc::new(VecModel::from(vec![p.clone(), p.clone(), p]));
         w.set_files_pages(pages(FilesPage { page: 1, older: true, older_loaded: true }));
         let settle = || {
             for _ in 0..4 {
@@ -10380,6 +10491,7 @@ mod tests {
             width: None,
             height: None,
             linked: false,
+            duration: None,
         };
         let ways = |m: &timeline::Media| preview_attempts(m).into_iter().map(|(s, px, p)| (media_address(&s).rsplit('/').next().unwrap().to_owned(), px, p)).collect::<Vec<_>>();
         // The sender's thumbnail, the server's, then the picture itself.

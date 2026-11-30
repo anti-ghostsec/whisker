@@ -108,6 +108,7 @@ mod tests {
             width: None,
             height: None,
             linked: false,
+            duration: None,
         }
     }
 

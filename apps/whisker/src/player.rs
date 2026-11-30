@@ -112,7 +112,12 @@ fn start(ui: Weak<AppWindow>, id: String, input: OsString, relay: Option<Relay>)
         p.set_id(shown.into());
         p.set_loading(true);
     });
-    let Some((info, tracks)) = probe_media_tracks(&input) else { return false };
+    let Some((mut info, tracks)) = probe_media_tracks(&input) else { return false };
+    // ffprobe can't always tell how long a file is while it streams (some
+    // WebM and MKV files say so only at the end): its message may.
+    if info.duration.is_none() {
+        info.duration = crate::length_hint(&id).map(std::time::Duration::from_secs_f64);
+    }
     // Sound alone needs somewhere to go.
     let sound_only = info.width == 0;
     if sound_only && sound_output().is_none() {
@@ -156,6 +161,11 @@ pub fn seek(ui: &Weak<AppWindow>, fraction: f32) {
         let mut now = NOW.lock().unwrap();
         let Some(p) = now.as_mut() else { return };
         let length = p.info.duration.map_or(0.0, |d| d.as_secs_f64());
+        // How long it is isn't known: nowhere to jump to (it went back to
+        // the start).
+        if length <= 0.0 {
+            return;
+        }
         p.at = (f64::from(fraction.clamp(0.0, 1.0)) * length).min((length - 0.5).max(0.0));
         kill(p);
     }

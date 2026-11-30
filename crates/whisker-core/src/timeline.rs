@@ -86,6 +86,8 @@ pub struct Media {
     /// Not sent as a file but as a text message of its link: what it is
     /// isn't known until the server is asked (`files::probe`).
     pub linked: bool,
+    /// How long a video or sound file runs, as its message says.
+    pub duration: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +238,7 @@ pub fn parse_sticker(c: &matrix_sdk::ruma::events::sticker::StickerEventContent)
         width: u(c.info.width),
         height: u(c.info.height),
         linked: false,
+        duration: None,
     };
     Parsed::New { body: "Sent a sticker".into(), is_text: false, reply_to, media: Some(media), thread, pills: Vec::new() }
 }
@@ -253,6 +256,7 @@ pub(crate) fn media_of(m: &MessageType) -> Option<Media> {
             width: c.info.as_ref().and_then(|i| u(i.width)),
             height: c.info.as_ref().and_then(|i| u(i.height)),
             linked: false,
+            duration: None,
         },
         MessageType::Video(c) => Media {
             kind: MediaKind::Video,
@@ -264,6 +268,7 @@ pub(crate) fn media_of(m: &MessageType) -> Option<Media> {
             width: None,
             height: None,
             linked: false,
+            duration: c.info.as_ref().and_then(|i| i.duration),
         },
         MessageType::Audio(c) => Media {
             kind: MediaKind::Audio,
@@ -275,6 +280,7 @@ pub(crate) fn media_of(m: &MessageType) -> Option<Media> {
             width: None,
             height: None,
             linked: false,
+            duration: c.info.as_ref().and_then(|i| i.duration),
         },
         // An SVG is sent as a file by most apps; it's shown as a picture.
         MessageType::File(c) => Media {
@@ -287,6 +293,7 @@ pub(crate) fn media_of(m: &MessageType) -> Option<Media> {
             width: None,
             height: None,
             linked: false,
+            duration: None,
         },
         _ => return None,
     })
@@ -305,6 +312,7 @@ pub fn linked_media(mxc: OwnedMxcUri) -> Media {
         width: None,
         height: None,
         linked: true,
+        duration: None,
     }
 }
 
@@ -2058,19 +2066,34 @@ fn parse_sound(text: &str) -> Option<VideoInfo> {
     if !text.lines().any(|l| l.trim() == "codec_type=audio") {
         return None;
     }
-    let duration = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("duration=")?.parse::<f64>().ok())
-        .filter(|d| d.is_finite() && *d >= 0.0)
-        .map(std::time::Duration::from_secs_f64);
-    Some(VideoInfo { width: 0, height: 0, duration, audio: true, subtitles: None })
+    Some(VideoInfo { width: 0, height: 0, duration: probed_length(text), audio: true, subtitles: None })
+}
+
+/// How long a file runs, from ffprobe's lines: the file's or a stream's
+/// length, else a stream's DURATION tag ("00:03:21.000000000"), which is
+/// all WebM and MKV files made a piece at a time (YouTube's) have.
+fn probed_length(text: &str) -> Option<std::time::Duration> {
+    let secs = |v: &str| v.parse::<f64>().ok().filter(|d| d.is_finite() && *d > 0.0);
+    let clock = |v: &str| {
+        let mut parts = v.split(':').rev();
+        let s = secs(parts.next()?).unwrap_or(0.0);
+        let m = parts.next().map_or(Some(0.0), |p| p.parse::<f64>().ok())?;
+        let h = parts.next().map_or(Some(0.0), |p| p.parse::<f64>().ok())?;
+        Some(h * 3600.0 + m * 60.0 + s).filter(|d| *d > 0.0)
+    };
+    let lines = || text.lines().map(str::trim);
+    lines()
+        .filter_map(|l| l.strip_prefix("duration=").and_then(secs))
+        .reduce(f64::max)
+        .or_else(|| lines().filter_map(|l| l.strip_prefix("TAG:DURATION=").and_then(clock)).reduce(f64::max))
+        .map(std::time::Duration::from_secs_f64)
 }
 
 fn probe_text(input: &std::ffi::OsStr) -> Option<String> {
     use std::process::Stdio;
     let probe = crate::tool("ffprobe")
         .args(ffmpeg_guard(input.as_ref()))
-        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_tags=rotate,language,title:format=duration", "-of", "default=nw=1"])
+        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,duration:stream_side_data=rotation:stream_tags=rotate,language,title,DURATION:format=duration", "-of", "default=nw=1"])
         .arg(input)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -2091,7 +2114,7 @@ fn parse_probe(text: &str) -> Option<VideoInfo> {
     }
     let turned = field("rotation").or_else(|| field("TAG:rotate")).and_then(|r| r.parse::<f64>().ok()).is_some_and(|r| (r.round() as i64).rem_euclid(180) == 90);
     let (width, height) = if turned { (height, width) } else { (width, height) };
-    let duration = field("duration").and_then(|d| d.parse::<f64>().ok()).filter(|d| d.is_finite() && *d >= 0.0).map(std::time::Duration::from_secs_f64);
+    let duration = probed_length(text);
     let audio = text.lines().any(|l| l.trim() == "codec_type=audio");
     // Each stream lists its codec, then its type.
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
@@ -2223,6 +2246,14 @@ mod tests {
         let seen: Vec<(usize, super::Subtitles, &str)> = tracks.iter().map(|t| (t.index, t.kind, t.label.as_str())).collect();
         assert_eq!(seen, [(0, super::Subtitles::Text, "eng · English (full)"), (1, super::Subtitles::Text, "spa"), (3, super::Subtitles::Bitmap, "Track 4")]);
         assert!(super::subtitle_tracks("codec_name=h264\ncodec_type=video\nwidth=2\nheight=2\n").is_empty());
+    }
+
+    #[test]
+    fn a_files_length_from_its_streams_tag() {
+        let webm = "codec_name=vp9\ncodec_type=video\nwidth=640\nheight=360\nduration=N/A\nTAG:DURATION=00:03:21.500000000\nduration=N/A\n";
+        assert_eq!(super::probed_length(webm), Some(std::time::Duration::from_secs_f64(201.5)));
+        assert_eq!(super::probed_length("duration=N/A\nduration=12.5\n"), Some(std::time::Duration::from_secs_f64(12.5)));
+        assert_eq!(super::probed_length("duration=N/A\n"), None);
     }
 
     #[test]

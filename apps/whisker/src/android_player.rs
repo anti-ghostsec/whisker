@@ -203,7 +203,11 @@ fn start(ui: Weak<AppWindow>, id: String, src: Src) -> bool {
         p.set_id(shown.into());
         p.set_loading(true);
     });
-    let Some(info) = probe(&src) else { return false };
+    let Some(mut info) = probe(&src) else { return false };
+    // The file doesn't say how long it is: its message may.
+    if info.duration <= 0.0 {
+        info.duration = crate::length_hint(&id).unwrap_or(0.0);
+    }
     // Everything starts muted (no sudden loud sound); the speaker turns it on.
     *NOW.lock().unwrap() = Some(Playing { id: id.clone(), src, info, at: 0.0, muted: true, large: crate::PLAY_BIG.load(std::sync::atomic::Ordering::Relaxed), playing: false, live: false, paused: false, sounding: false, generation: 0 });
     MUTED.store(true, Ordering::Relaxed);
@@ -234,6 +238,11 @@ pub fn seek(ui: &Weak<AppWindow>, fraction: f32) {
     {
         let mut now = NOW.lock().unwrap();
         let Some(p) = now.as_mut() else { return };
+        // How long it is isn't known: nowhere to jump to (it went back to
+        // the start).
+        if p.info.duration <= 0.0 {
+            return;
+        }
         p.at = (f64::from(fraction.clamp(0.0, 1.0)) * p.info.duration).min((p.info.duration - 0.5).max(0.0));
         p.end_decoders();
     }

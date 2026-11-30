@@ -142,7 +142,7 @@ mod tests {
     use crate::timeline::MediaKind;
 
     fn media(source: MediaSource) -> Media {
-        Media { kind: MediaKind::Image, source, thumbnail: None, name: "x.png".into(), mime: Some("image/png".into()), size: Some(1000), width: Some(1024), height: Some(512), linked: false }
+        Media { kind: MediaKind::Image, source, thumbnail: None, name: "x.png".into(), mime: Some("image/png".into()), size: Some(1000), width: Some(1024), height: Some(512), linked: false, duration: None }
     }
 
     #[test]

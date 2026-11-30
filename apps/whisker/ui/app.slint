@@ -308,8 +308,10 @@ export struct FileItem {
     detail: string,
     kind: string,
     image: bool,
-    // A small square preview (pictures and videos), once it's loaded.
+    // A small square preview (pictures and videos, a link's preview), once it's loaded.
     thumb: image,
+    // A link (kind "LINK"): the first in its message.
+    url: string,
 }
 
 // A file in the room's files. A tap opens it (a video or sound plays big,
@@ -320,6 +322,9 @@ component FileEntry inherits Rectangle {
     // A tile over its picture (the "⋯" white on dark) rather than a row.
     in property <bool> on-picture;
     callback act(string, string);
+    callback open-link(string);
+    callback copy(string);
+    property <bool> is-link: root.file.kind == "LINK";
     out property <bool> has-hover: ta.has-hover;
     // Held long enough for the menu: the tap that ends it opens nothing.
     property <bool> held;
@@ -335,15 +340,17 @@ component FileEntry inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.held = false; } }
-        clicked => { if !root.held { root.act("open-file", root.file.id); } }
+        clicked => { if !root.held { if root.is-link { root.open-link(root.file.url); } else { root.act("open-file", root.file.id); } } }
     }
     cm := ContextMenuArea {
         Menu {
-            MenuItem {
+            if root.is-link: MenuItem { title: "Open link"; activated => { root.open-link(root.file.url); } }
+            if root.is-link: MenuItem { title: "Copy link"; activated => { root.copy(root.file.url); } }
+            if !root.is-link: MenuItem {
                 title: root.file.kind == "VIDEO" || root.file.kind == "AUDIO" ? "Play" : root.file.image ? "View" : "Open";
                 activated => { root.act(root.file.kind == "FILE" ? "save" : "open-file", root.file.id); }
             }
-            MenuItem { title: "Save"; activated => { root.act("save", root.file.id); } }
+            if !root.is-link: MenuItem { title: "Save"; activated => { root.act("save", root.file.id); } }
             MenuItem { title: "Forward…"; activated => { root.act("forward", root.file.id); } }
             MenuSeparator {}
             MenuItem { title: "Go to in chat"; activated => { root.act("show-in-chat", root.file.id); } }
@@ -2469,6 +2476,12 @@ export component AppWindow inherits Window {
     // The message a reply was clicked for: scrolled to and lit, then cleared.
     in-out property <string> jump-id;
     Timer { interval: 1.8s; running: root.jump-id != ""; triggered => { root.jump-id = ""; } }
+    // The message jumped to stays where it was put while what's around it
+    // settles (pictures loading above or below moved it out of view), until
+    // the chat is scrolled by hand or a few seconds pass.
+    property <string> pin-id;
+    changed jump-id => { if root.jump-id != "" { root.pin-id = root.jump-id; } }
+    Timer { interval: 6s; running: root.pin-id != ""; triggered => { root.pin-id = ""; } }
     // The message the viewer shows (for Save / Forward).
     in property <string> viewer-id;
     // Forward to…
@@ -2542,11 +2555,12 @@ export component AppWindow inherits Window {
     // The room's files: pictures and videos, and the rest, by month.
     in property <[FileSection]> media-sections;
     in property <[FileSection]> file-sections;
+    in property <[FileSection]> link-sections;
     in property <bool> files-shown;
     // 0: Media, 1: Files.
     in-out property <int> files-tab: 0;
     in property <bool> files-loading;
-    in property <[FilesPage]> files-pages: [{ page: 1 }, { page: 1 }];
+    in property <[FilesPage]> files-pages: [{ page: 1 }, { page: 1 }, { page: 1 }];
     in property <string> files-note;
     in property <bool> members-loading;
     in-out property <string> room-info-status;
@@ -3246,6 +3260,16 @@ export component AppWindow inherits Window {
                             // a fling or wheel keeps moving after that, and going by
                             // the old place made the view leap.
                             function settle() {
+                                // Held on a message jumped to: that row puts the view in place.
+                                if root.pin-id != "" {
+                                    root.anchor-top = false;
+                                    root.stick-bottom = false;
+                                    self.content-y = max(min(0px, self.content-y), self.visible-height - self.content-height);
+                                    self.from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
+                                    self.seen-height = self.content-height;
+                                    self.seen-visible = self.visible-height;
+                                    return;
+                                }
                                 if root.anchor-top {
                                     root.anchor-top = false;
                                     self.content-y = max(min(0px, self.content-y), self.visible-height - self.content-height);
@@ -3271,6 +3295,7 @@ export component AppWindow inherits Window {
                             scrolled => {
                                 // Reading counts as use for auto-lock.
                                 root.activity();
+                                root.pin-id = "";
                                 if Prefs.touch && abs(self.content-y - self.blur-from) > 24px { root.blur-request += 1; }
                                 // The bottom of what's drawn isn't the end while newer rows aren't drawn.
                                 root.stick-bottom = !root.has-newer && self.content-y <= self.visible-height - self.content-height + 40px;
@@ -3293,6 +3318,13 @@ export component AppWindow inherits Window {
                                     changed flash => {
                                         if self.flash {
                                             root.stick-bottom = false;
+                                            msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, 80px - self.y));
+                                            msgs.from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
+                                        }
+                                    }
+                                    // Rows above it grew or came in: it's put back in place.
+                                    changed y => {
+                                        if root.pin-id == m.id {
                                             msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, 80px - self.y));
                                             msgs.from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
                                         }
@@ -4113,7 +4145,7 @@ export component AppWindow inherits Window {
                                     spacing: 4px;
                                     // A page turned: back to the top of the list, where it starts
                                     // (it stayed scrolled as far as before, often down in the members).
-                                    property <int> turned: root.files-pages[0].page * 100000 + root.files-pages[1].page;
+                                    property <int> turned: root.files-pages[0].page * 100000000 + root.files-pages[1].page * 10000 + root.files-pages[2].page;
                                     changed turned => {
                                         if !root.files-shown { return; }
                                         sv.content-y = max(min(0px, sv.visible-height - sv.content-height), -(files-box.absolute-position.y - panel-col.absolute-position.y));
@@ -4127,7 +4159,7 @@ export component AppWindow inherits Window {
                                     // a list), each by month, newest first.
                                     if root.files-shown: HorizontalLayout {
                                         spacing: 0px;
-                                        for label[t] in ["Media", "Files"]: Rectangle {
+                                        for label[t] in ["Media", "Files", "Links"]: Rectangle {
                                             height: 32px;
                                             horizontal-stretch: 1;
                                             accessible-role: tab;
@@ -4161,6 +4193,8 @@ export component AppWindow inherits Window {
                                                     file: f;
                                                     on-picture: true;
                                                     act(a, id) => { root.activity(); root.message-action(a, id); }
+                                                    open-link(l) => { root.open-link(l); }
+                                                    copy(t) => { root.copy-text(t); }
                                                     border-radius: 8px;
                                                     clip: true;
                                                     background: Theme.raised;
@@ -4195,6 +4229,8 @@ export component AppWindow inherits Window {
                                                 height: 48px;
                                                 file: f;
                                                 act(a, id) => { root.activity(); root.message-action(a, id); }
+                                                open-link(l) => { root.open-link(l); }
+                                                copy(t) => { root.copy-text(t); }
                                                 border-radius: 8px;
                                                 background: self.has-hover ? Theme.hover : transparent;
                                                 HorizontalLayout {
@@ -4227,6 +4263,51 @@ export component AppWindow inherits Window {
                                             at: root.files-pages[1];
                                             loading: root.files-loading;
                                             turn(d) => { root.activity(); root.room-files(d + "-1"); }
+                                        }
+                                    }
+                                    if root.files-shown && root.files-tab == 2: VerticalLayout {
+                                        spacing: 4px;
+                                        for sec in root.link-sections: VerticalLayout {
+                                            spacing: 2px;
+                                            Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
+                                            for f in sec.items: FileEntry {
+                                                height: 48px;
+                                                file: f;
+                                                act(a, id) => { root.activity(); root.message-action(a, id); }
+                                                open-link(l) => { root.open-link(l); }
+                                                copy(t) => { root.copy-text(t); }
+                                                border-radius: 8px;
+                                                background: self.has-hover ? Theme.hover : transparent;
+                                                HorizontalLayout {
+                                                    padding-left: 6px;
+                                                    padding-right: 40px;
+                                                    spacing: 10px;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        Rectangle {
+                                                            width: 38px;
+                                                            height: 30px;
+                                                            border-radius: 6px;
+                                                            clip: true;
+                                                            background: Theme.raised;
+                                                            if f.thumb.width == 0: Text { text: f.kind; font-size: 9px; font-weight: 800; color: Theme.muted; }
+                                                            if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
+                                                        }
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        horizontal-stretch: 1;
+                                                        Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; }
+                                                        Text { text: f.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if root.link-sections.length == 0 && !root.files-loading: Text { text: "No links found yet."; font-size: 12px; color: Theme.muted; }
+                                        if root.files-pages[2].page > 1 || root.files-pages[2].older: FilesPager {
+                                            at: root.files-pages[2];
+                                            loading: root.files-loading;
+                                            turn(d) => { root.activity(); root.room-files(d + "-2"); }
                                         }
                                     }
                                     if root.files-loading: Text { text: "Looking for files…"; font-size: 12px; color: Theme.muted; }
@@ -4849,10 +4930,14 @@ export component AppWindow inherits Window {
                     reject
                 }
             }
+            // Just opened: the tap that opened it (from the files, say) isn't
+            // also taken as a tap on it.
+            property <bool> fresh: true;
+            Timer { interval: 500ms; running: parent.fresh; triggered => { parent.fresh = false; } }
             big-area := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { Player.toggle(Player.id); }
-                double-clicked => { Player.set-large(false); }
+                clicked => { if !parent.fresh { Player.toggle(Player.id); } }
+                double-clicked => { if !parent.fresh { Player.set-large(false); } }
             }
             // Clear of the phone's status and navigation bars (their buttons
             // were over the video's own).

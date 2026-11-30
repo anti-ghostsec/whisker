@@ -1806,7 +1806,9 @@ component RoomRow inherits Rectangle {
         if !root.item.open && root.item.unread > 0: VerticalLayout { alignment: center; Pill { text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; } }
     }
     if !root.item.space && !root.item.header: HorizontalLayout {
-        padding-left: 8px + root.item.depth * 16px;
+        // In a space: past the folder's arrow too, so the room sits under
+        // its space's picture (it was level with a sub-space, as if beside it).
+        padding-left: 8px + root.item.depth * 16px + (root.item.depth > 0 ? 20px : 0px);
         padding-right: 10px;
         spacing: 10px;
         VerticalLayout { alignment: center; Avatar { initial: root.item.initial; hue: root.item.hue; image: root.item.avatar; size: 40px; } }

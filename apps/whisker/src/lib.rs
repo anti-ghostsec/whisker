@@ -271,6 +271,11 @@ struct State {
     /// show, or too big): a click opens the viewer, which says why or shows
     /// a smaller copy, rather than fetching the same file again.
     picture_unreadable: HashSet<OwnedEventId>,
+    /// Why a preview couldn't be loaded, as said under it.
+    picture_errors: HashMap<OwnedEventId, String>,
+    /// When each failed preview gave up, so it's tried again on its own
+    /// later (a server that was down when it was shown is often back).
+    picture_failed_at: HashMap<OwnedEventId, Instant>,
     /// Decoded image previews, by event.
     pictures: HashMap<OwnedEventId, Option<Pixels>>,
     /// Previews of web links (YouTube and others), by event.
@@ -574,6 +579,22 @@ type Attempt = (MediaSource, Option<u32>, Preview);
 
 /// Times a preview is tried before it shows as failed.
 const PREVIEW_TRIES: u8 = 6;
+/// Longest a preview tried again waits for its server.
+const PATIENT_PREVIEW: Duration = Duration::from_secs(180);
+/// How long a failed preview waits before it's tried again when shown.
+const RETRY_FAILED_PREVIEW: Duration = Duration::from_secs(60);
+
+/// A download error, short enough to show under a picture: the server's
+/// own words where it gave any.
+fn short_reason(e: &str) -> String {
+    let e = e.trim();
+    let e = e.strip_prefix("the media request failed: ").unwrap_or(e);
+    let mut out: String = e.chars().take(140).collect();
+    if out.len() < e.len() {
+        out.push('…');
+    }
+    out
+}
 
 /// Previews downloading at once, across the whole app. Each batch used to
 /// get its own few, so a busy room sent dozens of requests at once and
@@ -993,7 +1014,23 @@ impl Ctl {
         self.fetch_link_cards(key, items);
         let items = &self.resolve_links(key, items);
         let wanted: Vec<(OwnedEventId, Vec<Attempt>)> = {
-            let st = self.st.lock().unwrap();
+            let mut guard = self.st.lock().unwrap();
+            let st = &mut *guard;
+            // Failed a while ago (not unreadable, just not fetched): tried
+            // again whenever it's shown, at most once a minute. A failure
+            // used to stay until clicked, so pictures from while a server
+            // was down never came back.
+            let again: Vec<OwnedEventId> = items
+                .iter()
+                .filter(|m| matches!(st.pictures.get(&m.event_id), Some(None)) && !st.picture_unreadable.contains(&m.event_id))
+                .filter(|m| st.picture_failed_at.get(&m.event_id).is_none_or(|t| t.elapsed() >= RETRY_FAILED_PREVIEW))
+                .map(|m| m.event_id.clone())
+                .collect();
+            for id in again {
+                st.pictures.remove(&id);
+                st.picture_tries.remove(&id);
+                st.picture_failed_at.remove(&id);
+            }
             let mut loading = self.loading.lock().unwrap();
             // Newest first: those are the ones in view when a room opens.
             items
@@ -1035,6 +1072,16 @@ impl Ctl {
                     // The whole GIF couldn't be fetched (a busy server), so a
                     // still preview stands in: it's fetched again later.
                     let mut animation_missed = None;
+                    // What went wrong last, shown under the picture if it
+                    // never loads.
+                    let mut why = None;
+                    // Tried before and the server didn't answer: this time it
+                    // gets as long as a file being saved does (up to a few
+                    // minutes), as a slow server, or one still fetching the
+                    // file from another server, starts answering late. A
+                    // forward, which waits like that, got the very file a
+                    // preview had given up on.
+                    let patient = c.st.lock().unwrap().picture_tries.get(&id).is_some_and(|n| *n > 0);
                     for (src, thumb, what) in attempts {
                         if let (Preview::Remote, MediaSource::Plain(mxc)) = (what, &src) {
                             let poster = files::look_at_video(&client, mxc, true).await.and_then(|(_, p)| p);
@@ -1049,7 +1096,16 @@ impl Ctl {
                             }
                             continue;
                         }
-                        match timeline::download_in(&client, &room, &src, thumb).await {
+                        let fetch = timeline::download_in(&client, &room, &src, thumb);
+                        let got = if patient {
+                            match tokio::time::timeout(PATIENT_PREVIEW, whisker_core::media_fetch::with_progress(Default::default(), fetch)).await {
+                                Ok(r) => r,
+                                Err(_) => Err(anyhow::anyhow!("the server took too long to answer")),
+                            }
+                        } else {
+                            fetch.await
+                        };
+                        match got {
                             Ok(b) => {
                                 decoded = tokio::task::spawn_blocking(move || match what {
                                     Preview::Video => (poster_of(&b).and_then(|jpeg| decode(&jpeg, 720, 600, false)), None),
@@ -1069,6 +1125,7 @@ impl Ctl {
                             }
                             Err(e) => {
                                 failed = true;
+                                why = Some(format!("{e:#}"));
                                 tracing::warn!(
                                     "couldn't fetch a preview of {id} ({}): {e:#}",
                                     media_address(&src)
@@ -1110,6 +1167,12 @@ impl Ctl {
                         let mut st = c.st.lock().unwrap();
                         if decoded.0.is_none() && !failed {
                             st.picture_unreadable.insert(id.clone());
+                            st.picture_errors.insert(id.clone(), "Whisker can't read this kind of picture".into());
+                        } else if decoded.0.is_none() {
+                            st.picture_errors.insert(id.clone(), why.map(|w| short_reason(&w)).unwrap_or_default());
+                            st.picture_failed_at.insert(id.clone(), Instant::now());
+                        } else {
+                            st.picture_errors.remove(&id);
                         }
                         st.pictures.insert(id.clone(), decoded.0);
                         if let Some(f) = decoded.1 {
@@ -1262,6 +1325,7 @@ impl Ctl {
             let mut st = self.st.lock().unwrap();
             st.pictures.remove(&m.event_id);
             st.picture_tries.remove(&m.event_id);
+            st.picture_errors.remove(&m.event_id);
         }
         self.update_message(key, &m.event_id);
         self.fetch_pictures(key, &[m]);
@@ -2054,6 +2118,7 @@ impl Ctl {
                 MsgRow {
                     picture: st.pictures.get(&m.event_id).cloned().flatten(),
                     picture_failed: matches!(st.pictures.get(&m.event_id), Some(None)),
+                    picture_error: st.picture_errors.get(&m.event_id).cloned().unwrap_or_default(),
                     link_card: st.link_cards.get(&m.event_id).cloned(),
                     frames: st.animations.get(&m.event_id).cloned(),
                     mine: me.as_ref() == Some(&m.sender),
@@ -2510,6 +2575,8 @@ impl Ctl {
             st.animations.remove(id);
             st.link_cards.remove(id);
             st.picture_tries.remove(id);
+            st.picture_errors.remove(id);
+            st.picture_failed_at.remove(id);
         }
     }
 

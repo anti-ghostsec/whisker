@@ -330,6 +330,8 @@ pub struct MsgRow {
     pub picture: Option<Pixels>,
     /// Its preview couldn't be loaded.
     pub picture_failed: bool,
+    /// Why, when it's known.
+    pub picture_error: String,
     /// Animated pictures: all frames.
     pub frames: Option<Frames>,
     /// People whose read receipt lands on this message: (name, avatar).
@@ -451,7 +453,7 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     let loaded = |m: &Option<OwnedMxcUri>| m.as_ref().is_some_and(|m| matches!(pixels.lock().unwrap().get(m), Some(Some(_))));
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", r.item).hash(&mut h);
-    (r.mine, r.first, r.picture_failed, &r.day, &r.reply, &r.readers, &r.reactions, &r.thread, r.trust, &r.poll).hash(&mut h);
+    (r.mine, r.first, r.picture_failed, &r.picture_error, &r.day, &r.reply, &r.readers, &r.reactions, &r.thread, r.trust, &r.poll).hash(&mut h);
     r.picture.as_ref().map(|p| (p.width(), p.height())).hash(&mut h);
     // Videos are sized by this setting.
     (r.item.media.as_ref().is_some_and(|m| m.kind == MediaKind::Video) && LARGE_VIDEOS.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
@@ -604,6 +606,7 @@ impl Models {
             media_info: s(media_info),
             picture: r.picture.as_ref().map(|p| Image::from_rgba8(p.clone())).unwrap_or_default(),
             picture_failed: r.picture_failed,
+            picture_error: s(&r.picture_error),
             frames: ModelRc::new(VecModel::from(
                 r.frames.as_ref().map(|f| f.0.iter().map(|p| Image::from_rgba8(p.clone())).collect::<Vec<_>>()).unwrap_or_default(),
             )),

@@ -243,6 +243,8 @@ export struct MessageItem {
     picture: image,
     // Its preview couldn't be loaded (click to try again).
     picture-failed: bool,
+    // Why, when it's known ("" otherwise).
+    picture-error: string,
     // Animated GIF/WebP: every frame, shown in turn (looping).
     frames: [image],
     frame-ms: int,
@@ -1159,7 +1161,16 @@ component MessageRow inherits Rectangle {
                             }
                             if root.item.picture.width > 0 && root.item.frames.length == 0: Image { source: root.item.picture; width: parent.width; height: parent.height; image-fit: cover; }
                             if root.item.frames.length > 0: Image { source: root.item.frames[min(parent.frame, root.item.frames.length - 1)]; width: parent.width; height: parent.height; image-fit: cover; }
-                            if root.item.media == 1 && root.item.picture.width == 0: Text { text: root.item.picture-failed ? "Couldn't load the image.\nClick to try again." : "Loading image…"; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                            if root.item.media == 1 && root.item.picture.width == 0: Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                text: root.item.picture-failed ? "Couldn't load the image" + (root.item.picture-error == "" ? "." : ": " + root.item.picture-error) + "\nClick to try again." : "Loading image…";
+                                color: Theme.muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                             property <bool> here: root.item.media == 2 && Player.id == root.item.id;
                             if pic.here && !Player.large && Player.frame.width > 0: Image { source: Player.frame; width: parent.width; height: parent.height; image-fit: contain; }
                             if root.item.media == 2 && !(pic.here && Player.playing): Rectangle {

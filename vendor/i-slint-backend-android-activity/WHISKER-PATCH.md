@@ -147,17 +147,20 @@ hears back what's typed, how tall the text is and whether it's focused.
   as flags: set with the rest of its attributes they didn't take). With
   Android's own top view in it, the Cut / Copy / Paste menu is the box's and
   shows above it; borrowed from the app's window it sat under the box, cut
-  off and out of reach. While the menu is up the window has room above the
-  box for it, and a tap outside the box puts it away.
-- The window covers the whole box inside its edge (the padding `box_place`
-  is given too), so a finger anywhere in it reaches the text.
-- The text box in it is only as tall as its text (up to the most Whisker
-  passes), measured free of the window's height and set at its bottom: the
-  line being typed stays where it is while the box grows or shrinks.
-- The window is placed by its bottom (learned from where it lands), so a box
-  that grows or shrinks only changes size, which Android shows together with
-  what's drawn at that size; moving its top too showed the old picture a frame
-  early at the new top. Where it goes is applied once a frame.
+  off and out of reach. A tap outside the box puts the menu away.
+- The window stays one size (as tall as the box gets, and room for the menu
+  above it) and is placed by its bottom; only the box takes a finger, set
+  through the window's content insets (`addOnComputeInternalInsetsListener`,
+  reached by reflection; its touchable region is denied to apps). On phones a
+  window changing size showed its old picture for a frame: the text jumped as
+  the box grew, shrank, or made room for the menu. Without the insets the
+  window is sized to the box, as before.
+- Android draws the box itself (its colour, rounded corners and edge while
+  typing; Whisker passes the colours and stops drawing its own): drawn apart,
+  the box's edge and its text moved a frame apart.
+- The text box is only as tall as its text (up to the most Whisker passes, at
+  least the box's least), at the window's bottom; its padding is the box's,
+  so a finger anywhere in the box reaches the text.
 - The height reported back is the text box's own measured height (the hint
   included when empty), less its padding.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text

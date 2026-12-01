@@ -976,6 +976,71 @@ public class SlintAndroidJavaHelper {
     private int mBoxScreenBottom, mBoxBottom, mBoxHeight;
     private boolean mBoxShowing;
     private boolean mBoxFocusable;
+    // Whether the window takes a finger only on the box (Android's own way
+    // for this isn't public: reached by reflection, and without it the
+    // window is sized to the box instead).
+    private boolean mBoxTouchArea;
+    private int mBoxFill, mBoxEdge;
+
+    // Only the box takes a finger (and the room above it while the menu is
+    // up): the rest of the window lets taps through to the chat.
+    private void boxTouchArea(View root) {
+        try {
+            Class<?> listener = Class.forName("android.view.ViewTreeObserver$OnComputeInternalInsetsListener");
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(listener.getClassLoader(),
+                    new Class<?>[] { listener }, (self, method, args) -> {
+                        switch (method.getName()) {
+                            case "onComputeInternalInsets": {
+                                if (!mBoxTouchArea) {
+                                    return null;
+                                }
+                                // The window less its top: what's above the box
+                                // (or above the menu's room while it's up).
+                                try {
+                                    Object info = args[0];
+                                    android.graphics.Rect inset = (android.graphics.Rect) info.getClass()
+                                            .getField("contentInsets").get(info);
+                                    EditText box = mBox;
+                                    int top = box.getTop() - (mBoxMenuUp ? mBoxFrame.mMenuRoom : 0);
+                                    inset.set(0, Math.max(0, top), 0, 0);
+                                    info.getClass().getMethod("setTouchableInsets", int.class).invoke(info, 1);
+                                } catch (Throwable e) {
+                                    android.util.Log.w("Whisker", "message box: no touch area of its own", e);
+                                    mBoxTouchArea = false;
+                                    root.post(() -> boxLayout());
+                                }
+                                return null;
+                            }
+                            case "equals":
+                                return self == args[0];
+                            case "hashCode":
+                                return System.identityHashCode(self);
+                            case "toString":
+                                return "Whisker message box";
+                            default:
+                                return null;
+                        }
+                    });
+            android.view.ViewTreeObserver.class.getMethod("addOnComputeInternalInsetsListener", listener)
+                    .invoke(root.getViewTreeObserver(), proxy);
+            mBoxTouchArea = true;
+        } catch (Throwable e) {
+            android.util.Log.w("Whisker", "message box: no touch area of its own", e);
+            mBoxTouchArea = false;
+        }
+    }
+
+    // The box itself: its colour, rounded corners and (while typing) edge.
+    private void boxCard() {
+        android.graphics.drawable.GradientDrawable card = new android.graphics.drawable.GradientDrawable();
+        card.setColor(mBoxFill);
+        card.setCornerRadius(mBoxPadY * 1.2f);
+        if (mBox.hasFocus()) {
+            card.setStroke(Math.max(1, Math.round(mBoxPadY / 10f)), mBoxEdge);
+        }
+        mBox.setBackground(card);
+        mBox.setPadding(mBoxPadX, mBoxPadY, mBoxPadX, mBoxPadY);
+    }
 
     private android.view.WindowManager.LayoutParams boxParams(int x, int y, int w, int h) {
         android.view.WindowManager.LayoutParams p = new android.view.WindowManager.LayoutParams(
@@ -994,9 +1059,16 @@ public class SlintAndroidJavaHelper {
         // The whole box inside its edge, so a finger anywhere in it (its
         // padding too) lands on the text box.
         p.x = at[0] + x - mBoxPadX;
-        int room = mBoxMenuUp ? mBoxFrame.mMenuRoom : 0;
+        // One size the whole time (as tall as the box gets, and room for the
+        // Cut / Copy / Paste menu above it), only the box itself taking a
+        // finger (see boxTouchArea): on phones a window changing size showed
+        // its old picture for a frame, and the text jumped as the box grew,
+        // shrank, or made room for the menu. Without a touch area of its own
+        // the window is only as big as the box.
         p.width = w + 2 * mBoxPadX;
-        p.height = h + 2 * mBoxPadY + room;
+        p.height = mBoxTouchArea
+                ? mBoxMost + 2 * mBoxPadY + mBoxFrame.mMenuRoom
+                : h + 2 * mBoxPadY + (mBoxMenuUp ? mBoxFrame.mMenuRoom : 0);
         int bottom = at[1] + y + h + mBoxPadY;
         if (mBoxScreenBottom == 0) {
             android.graphics.Point size = new android.graphics.Point();
@@ -1082,7 +1154,10 @@ public class SlintAndroidJavaHelper {
             }
         });
         box.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> reportBoxHeight());
-        box.setOnFocusChangeListener((v, focused) -> boxFocused(focused));
+        box.setOnFocusChangeListener((v, focused) -> {
+            boxCard();
+            boxFocused(focused);
+        });
         // A finger on it starts typing: its window takes the focus first.
         box.setOnTouchListener((v, ev) -> {
             if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && !mBoxFocusable) {
@@ -1127,7 +1202,11 @@ public class SlintAndroidJavaHelper {
                 return;
             }
             mBoxMenuUp = up;
-            boxLayout();
+            if (mBoxTouchArea) {
+                frame.requestLayout();
+            } else {
+                boxLayout();
+            }
             if (up) {
                 // Placed again once the window has the room.
                 frame.postDelayed(frame::menuMoved, 60);
@@ -1156,6 +1235,21 @@ public class SlintAndroidJavaHelper {
         decor.setPadding(0, 0, 0, 0);
         // The box is placed exactly: no room made for the system's bars.
         decor.setOnApplyWindowInsetsListener((v, insets) -> insets.consumeSystemWindowInsets());
+        // Each time the window's shown (a new one each time), its touch area.
+        decor.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                boolean had = mBoxTouchArea;
+                boxTouchArea(v);
+                if (had != mBoxTouchArea) {
+                    v.post(() -> boxLayout());
+                }
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+            }
+        });
         mBoxDialog = dialog;
         return box;
     }
@@ -1260,8 +1354,10 @@ public class SlintAndroidJavaHelper {
             mBoxPadX = padX;
             mBoxPadY = padY;
             mBoxMost = most;
-            box.setPadding(padX, padY, padX, padY);
+            box.setMinHeight(4 * padY);
             box.setMaxHeight(most + 2 * padY);
+            boxCard();
+            boxLayout();
         }
         if (mBoxShowing && x == mBoxX && y == mBoxSlintY && w == mBoxW && h == mBoxH) {
             return;
@@ -1298,9 +1394,13 @@ public class SlintAndroidJavaHelper {
         }
     }
 
-    public void box_style(int textColor, int hintColor, int highlightColor, float textPx, String hint) {
+    public void box_style(int textColor, int hintColor, int highlightColor, int fillColor, int edgeColor,
+            float textPx, String hint) {
         mActivity.runOnUiThread(() -> {
             EditText box = box();
+            mBoxFill = fillColor;
+            mBoxEdge = edgeColor;
+            boxCard();
             box.setTextColor(textColor);
             box.setHintTextColor(hintColor);
             box.setHighlightColor(highlightColor);

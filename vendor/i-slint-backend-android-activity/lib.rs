@@ -260,7 +260,7 @@ pub mod native_box {
     #[derive(Default)]
     struct Last {
         place: Option<(bool, i32, i32, i32, i32, i32)>,
-        style: Option<(i32, i32, i32, u32, String)>,
+        style: Option<([i32; 5], u32, String)>,
         /// The text as typed in the box (and as last set).
         text: Option<String>,
     }
@@ -302,14 +302,15 @@ pub mod native_box {
     }
 
     /// Colours (ARGB), the text size (logical pixels) and what it says when empty.
-    pub fn style(text: u32, hint_color: u32, highlight: u32, text_size: f32, hint: &str) {
+    /// `colors`: text, hint, selection, the box's own and its edge (ARGB).
+    pub fn style(colors: [u32; 5], text_size: f32, hint: &str) {
         with_window(|win, scale| {
             let px = text_size * scale;
-            let s = (text as i32, hint_color as i32, highlight as i32, px.to_bits(), hint.to_owned());
+            let s = (colors.map(|c| c as i32), px.to_bits(), hint.to_owned());
             if LAST.with_borrow(|l| l.style.as_ref() == Some(&s)) {
                 return;
             }
-            let _ = win.java_helper.box_style(s.0, s.1, s.2, px, hint);
+            let _ = win.java_helper.box_style(s.0, px, hint);
             LAST.with_borrow_mut(|l| l.style = Some(s));
         });
     }

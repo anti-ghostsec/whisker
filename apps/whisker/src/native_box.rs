@@ -12,8 +12,9 @@ use slint::ComponentHandle;
 pub fn install(ui: &AppWindow) {
     let nb = ui.global::<NativeBox>();
     nb.on_place(android::place);
-    nb.on_style(|text, hint_color, highlight, size, hint| {
-        android::style(text.as_argb_encoded(), hint_color.as_argb_encoded(), highlight.as_argb_encoded(), size, &hint);
+    nb.on_style(|text, hint_color, highlight, fill, edge, size, hint| {
+        let c = |c: slint::Color| c.as_argb_encoded();
+        android::style([c(text), c(hint_color), c(highlight), c(fill), c(edge)], size, &hint);
     });
     nb.on_set_text(|text, cursor| android::set_text(&text, usize::try_from(cursor).ok()));
     nb.on_focus(android::focus);

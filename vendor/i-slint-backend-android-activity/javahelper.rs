@@ -149,7 +149,7 @@ bind_java_type! {
         },
         fn box_style {
             name = "box_style",
-            sig = (text_color: jint, hint_color: jint, highlight_color: jint, text_px: jfloat, hint: JString),
+            sig = (text_color: jint, hint_color: jint, highlight_color: jint, fill_color: jint, edge_color: jint, text_px: jfloat, hint: JString),
         },
         fn box_set_text {
             name = "box_set_text",
@@ -752,10 +752,12 @@ impl JavaHelper {
         self.with_jni_env(|env, helper| helper.box_place(env, shown, x, y, w, h, most, pad.0, pad.1))
     }
 
-    pub fn box_style(&self, text: i32, hint_color: i32, highlight: i32, text_px: f32, hint: &str) -> Result<(), jni::errors::Error> {
+    /// `colors`: text, hint, selection, the box's own and its edge.
+    pub fn box_style(&self, colors: [i32; 5], text_px: f32, hint: &str) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| {
             let hint = JString::new(env, hint)?;
-            helper.box_style(env, text, hint_color, highlight, text_px, &hint)
+            let [text, hint_color, highlight, fill, edge] = colors;
+            helper.box_style(env, text, hint_color, highlight, fill, edge, text_px, &hint)
         })
     }
 

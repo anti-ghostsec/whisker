@@ -947,7 +947,8 @@ impl Ctl {
     }
 
     fn status(&self, msg: impl Into<String>) {
-        let msg = msg.into();
+        // A send refused by the SDK for this session's trust says how to fix it.
+        let msg = whisker_core::verify::explain_send_error(&msg.into());
         self.ui(move |u| u.set_status(s(msg)));
     }
 
@@ -3882,7 +3883,7 @@ impl Ctl {
     async fn watch_own_verified(&self, account: AccountId) {
         let Some(client) = self.mgr.client(account).await else { return };
         for _ in 0..30 {
-            let verified = matches!(client.encryption().get_own_device().await, Ok(Some(d)) if d.is_cross_signed_by_owner());
+            let verified = whisker_core::verify::own_session(&client).await == 2;
             if verified {
                 let id = account.to_string();
                 self.ui(move |u| {
@@ -6885,11 +6886,7 @@ impl Ctl {
         let has_dm = client.get_dm_room(&user).is_some();
         // 2 verified, 1 can be verified, 0 nothing to verify.
         let verified = if me.as_ref() == Some(&user) {
-            match client.encryption().get_own_device().await {
-                Ok(Some(d)) if d.is_cross_signed_by_owner() => 2,
-                Ok(Some(_)) => 1,
-                _ => 0,
-            }
+            i32::from(whisker_core::verify::own_session(&client).await)
         } else {
             match client.encryption().request_user_identity(&user).await {
                 Ok(Some(i)) if i.has_verification_violation() => 3,
@@ -8471,11 +8468,7 @@ impl Ctl {
             }
             account_data = Some((a.clone(), label, proxy));
             if let Some(client) = self.mgr.client(aid).await {
-                let verified = match client.encryption().get_own_device().await {
-                    Ok(Some(d)) if d.is_cross_signed_by_owner() => 2,
-                    Ok(Some(_)) => 1,
-                    _ => 0,
-                };
+                let verified = i32::from(whisker_core::verify::own_session(&client).await);
                 session = (verified, client.device_id().map(|d| d.to_string()).unwrap_or_default());
                 // What this device already knows, so the page opens at once;
                 // asking the server (a keys query) happens after it's shown.
@@ -8626,8 +8619,15 @@ impl Ctl {
     async fn recover(&self, key: String) {
         let Some(id) = self.settings_account() else { return };
         self.settings_msg("Restoring keys…");
-        self.settings_msg(match self.mgr.recover(id, &key).await {
-            Ok(()) => "Keys restored. Older encrypted messages will show when you reopen a room.".to_owned(),
+        let r = self.mgr.recover(id, &key).await;
+        if r.is_ok() {
+            // The recovery key also makes this session trust the account's
+            // keys: the page says verified as soon as it does.
+            let c = self.clone();
+            self.spawn(async move { c.watch_own_verified(id).await });
+        }
+        self.settings_msg(match r {
+            Ok(()) => "Keys restored, and this session is verified with them. Older encrypted messages will show when you reopen a room.".to_owned(),
             Err(e) => format!("Couldn't restore keys: {e:#}"),
         });
         let mut st = self.st.lock().unwrap();

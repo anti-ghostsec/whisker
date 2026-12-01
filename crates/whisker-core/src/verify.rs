@@ -25,6 +25,39 @@ pub enum VerifyState {
     Cancelled(String),
 }
 
+/// How far this session is verified: 2 verified, 1 not (yet), 0 nothing to
+/// say (no device keys). Verified means both that the account's keys have
+/// signed this session *and* that this session trusts those keys (it got
+/// them from the recovery key or an emoji check). A session can have the
+/// signature without the trust (after the account's keys were reset, say),
+/// and then the SDK refuses to send encrypted messages from it ("your device
+/// is not verified"): it mustn't be called verified then.
+pub async fn own_session(client: &Client) -> u8 {
+    let Ok(Some(device)) = client.encryption().get_own_device().await else { return 0 };
+    let trusted = match client.user_id() {
+        Some(me) => client.encryption().get_user_identity(me).await.ok().flatten().is_some_and(|i| i.is_verified()),
+        None => false,
+    };
+    if device.is_cross_signed_by_owner() && trusted { 2 } else { 1 }
+}
+
+/// What a message that couldn't go out says, in plain words where the SDK's
+/// are cryptic; unchanged otherwise.
+pub fn explain_send_error(msg: &str) -> String {
+    const UNVERIFIED: &str = "Encryption failed because your device is not verified";
+    const NO_KEYS: &str = "Encryption failed because cross-signing is not set up on your account";
+    if msg.contains(UNVERIFIED) {
+        return msg.replace(
+            UNVERIFIED,
+            "this session doesn't trust your account's keys yet (they may have been reset on another session), so it can't send encrypted messages. To fix it, go to Settings → your account and enter your recovery key under \"Read older encrypted messages\", or verify with another session",
+        );
+    }
+    if msg.contains(NO_KEYS) {
+        return msg.replace(NO_KEYS, "your account has no verification keys yet. Set them up in Settings → your account");
+    }
+    msg.to_owned()
+}
+
 /// Whether we've verified `user` (`None`: they have no cross-signing keys,
 /// so there's nothing to verify yet).
 pub async fn is_verified(client: &Client, user: &UserId) -> Option<bool> {
@@ -258,4 +291,15 @@ pub async fn vouch(client: &Client, other: &UserId) -> Result<()> {
         id.verify().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod send_error_tests {
+    #[test]
+    fn unverified_sends_say_how_to_fix_it() {
+        let m = super::explain_send_error("couldn't send: Encryption failed because your device is not verified");
+        assert!(m.starts_with("couldn't send: this session doesn't trust"));
+        assert!(m.contains("recovery key"));
+        assert_eq!(super::explain_send_error("timed out"), "timed out");
+    }
 }

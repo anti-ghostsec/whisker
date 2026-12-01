@@ -734,6 +734,88 @@ class BoxFrame extends FrameLayout {
         mActivity = activity;
     }
 
+    // Room above the box while the Cut / Copy / Paste menu is up (Android
+    // keeps the menu inside the box's window, and a box a line or three
+    // tall has no room above the words for it): told when it comes and goes.
+    java.util.function.Consumer<Boolean> mOnMenu;
+    int mMenuRoom;
+    private ActionMode mMenu;
+
+    void endMenu() {
+        if (mMenu != null) {
+            mMenu.finish();
+        }
+    }
+
+    void menuMoved() {
+        if (mMenu != null) {
+            mMenu.invalidateContentRect();
+        }
+    }
+
+    @Override
+    public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback, int type) {
+        if (type != ActionMode.TYPE_FLOATING) {
+            return super.startActionModeForChild(originalView, callback, type);
+        }
+        ActionMode.Callback2 wrapped = new ActionMode.Callback2() {
+            @Override
+            public boolean onCreateActionMode(ActionMode mode, android.view.Menu menu) {
+                boolean made = callback.onCreateActionMode(mode, menu);
+                if (made) {
+                    mMenu = mode;
+                    if (mOnMenu != null) {
+                        mOnMenu.accept(true);
+                    }
+                }
+                return made;
+            }
+
+            @Override
+            public boolean onPrepareActionMode(ActionMode mode, android.view.Menu menu) {
+                return callback.onPrepareActionMode(mode, menu);
+            }
+
+            @Override
+            public boolean onActionItemClicked(ActionMode mode, android.view.MenuItem item) {
+                return callback.onActionItemClicked(mode, item);
+            }
+
+            @Override
+            public void onDestroyActionMode(ActionMode mode) {
+                callback.onDestroyActionMode(mode);
+                if (mMenu == mode) {
+                    mMenu = null;
+                    if (mOnMenu != null) {
+                        mOnMenu.accept(false);
+                    }
+                }
+            }
+
+            @Override
+            public void onGetContentRect(ActionMode mode, View view, android.graphics.Rect outRect) {
+                if (callback instanceof ActionMode.Callback2) {
+                    ((ActionMode.Callback2) callback).onGetContentRect(mode, view, outRect);
+                } else {
+                    super.onGetContentRect(mode, view, outRect);
+                }
+            }
+        };
+        return super.startActionModeForChild(originalView, wrapped, type);
+    }
+
+    // A tap in the room above the box (empty while the menu is up) puts the
+    // menu away, as a tap anywhere else outside it does.
+    @Override
+    public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+        if (ev.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && mMenu != null
+                && getChildCount() > 0 && ev.getY() < getChildAt(0).getTop()) {
+            mMenu.finish();
+            return true;
+        }
+        return super.onInterceptTouchEvent(ev);
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         if (event.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK && mOnBack != null) {
@@ -743,20 +825,6 @@ class BoxFrame extends FrameLayout {
             return true;
         }
         return super.dispatchKeyEvent(event);
-    }
-
-    @Override
-    public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback, int type) {
-        View decor = mActivity.getWindow().getDecorView();
-        if (decor instanceof android.view.ViewGroup) {
-            return ((android.view.ViewGroup) decor).startActionModeForChild(originalView, callback, type);
-        }
-        return super.startActionModeForChild(originalView, callback, type);
-    }
-
-    @Override
-    public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback) {
-        return startActionModeForChild(originalView, callback, ActionMode.TYPE_PRIMARY);
     }
 }
 
@@ -897,6 +965,15 @@ public class SlintAndroidJavaHelper {
     // turns text selection off in popups ("TextView does not support text
     // selection"), so a long press selected nothing.
     private BoxFrame mBoxFrame;
+    // The box's window is a dialog's (with no frame, dimming or focus of
+    // its own): a window with Android's own top view, so the Cut / Copy /
+    // Paste menu is the box's and shows above it. Borrowed from the app's
+    // window, the menu sat under the box, cut off and out of reach.
+    private android.app.Dialog mBoxDialog;
+    private boolean mBoxMenuUp;
+    // Where the bottom edge its window is placed from is (the screen's,
+    // first guessed then learned), and where its bottom should be.
+    private int mBoxScreenBottom, mBoxBottom, mBoxHeight;
     private boolean mBoxShowing;
     private boolean mBoxFocusable;
 
@@ -905,7 +982,11 @@ public class SlintAndroidJavaHelper {
                 android.view.WindowManager.LayoutParams.TYPE_APPLICATION);
         p.token = mActivity.getWindow().getAttributes().token;
         p.format = android.graphics.PixelFormat.TRANSLUCENT;
-        p.gravity = Gravity.TOP | Gravity.START;
+        // Placed by its bottom: a box that grows or shrinks then only changes
+        // size, which Android shows together with what's drawn at the new
+        // size. Moving its top as well showed the old picture a frame early
+        // at the new top: the text (or the room's name) jumped and settled.
+        p.gravity = Gravity.BOTTOM | Gravity.START;
         // Where the app's own window starts on the screen: Slint's places
         // are from there.
         int[] at = new int[2];
@@ -913,12 +994,21 @@ public class SlintAndroidJavaHelper {
         // The whole box inside its edge, so a finger anywhere in it (its
         // padding too) lands on the text box.
         p.x = at[0] + x - mBoxPadX;
-        p.y = at[1] + y - mBoxPadY;
+        int room = mBoxMenuUp ? mBoxFrame.mMenuRoom : 0;
         p.width = w + 2 * mBoxPadX;
-        p.height = h + 2 * mBoxPadY;
+        p.height = h + 2 * mBoxPadY + room;
+        int bottom = at[1] + y + h + mBoxPadY;
+        if (mBoxScreenBottom == 0) {
+            android.graphics.Point size = new android.graphics.Point();
+            mActivity.getWindowManager().getDefaultDisplay().getRealSize(size);
+            mBoxScreenBottom = size.y;
+        }
+        p.y = mBoxScreenBottom - bottom;
+        mBoxBottom = bottom;
+        mBoxHeight = p.height;
         p.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                 | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 | (mBoxFocusable ? 0 : android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         if (Build.VERSION.SDK_INT >= 28) {
             p.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -929,11 +1019,27 @@ public class SlintAndroidJavaHelper {
         return p;
     }
 
+    // The box's window's place and flags (with no limits, the screen's edges
+    // weren't the edges for the Cut / Copy / Paste menu, which ran off the
+    // right of the screen).
+    private void boxAttributes(android.view.WindowManager.LayoutParams p) {
+        android.view.Window win = mBoxDialog.getWindow();
+        win.setAttributes(p);
+        // Its flags only take when set as flags.
+        int mask = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+        win.setFlags(p.flags & mask, mask);
+    }
+
     private void boxLayout() {
         if (!mBoxShowing) {
             return;
         }
-        mActivity.getWindowManager().updateViewLayout(mBoxFrame, boxParams(mBoxX, mBoxY, mBoxW, mBoxH));
+        boxAttributes(boxParams(mBoxX, mBoxY, mBoxW, mBoxH));
     }
     // Text being set from Rust: not said back.
     private boolean mBoxSetting;
@@ -1001,6 +1107,56 @@ public class SlintAndroidJavaHelper {
         };
         mBox = box;
         mBoxFrame = frame;
+        frame.mMenuRoom = Math.round(80 * mActivity.getResources().getDisplayMetrics().density);
+        // The bottom it's placed from may not be the screen's (a bar under
+        // the app): learned from where the window landed.
+        frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (!mBoxShowing || v.getHeight() != mBoxHeight) {
+                return;
+            }
+            int[] on = new int[2];
+            v.getLocationOnScreen(on);
+            int off = on[1] + v.getHeight() - mBoxBottom;
+            if (off != 0) {
+                mBoxScreenBottom += off;
+                boxLayout();
+            }
+        });
+        frame.mOnMenu = up -> {
+            if (mBoxMenuUp == up) {
+                return;
+            }
+            mBoxMenuUp = up;
+            boxLayout();
+            if (up) {
+                // Placed again once the window has the room.
+                frame.postDelayed(frame::menuMoved, 60);
+                frame.postDelayed(frame::menuMoved, 200);
+            }
+        };
+        android.app.Dialog dialog = new android.app.Dialog(mActivity, android.R.style.Theme_Translucent_NoTitleBar) {
+            // A tap outside the box (on the chat) puts the Cut / Copy / Paste
+            // menu away, as it would in one window.
+            @Override
+            public boolean onTouchEvent(android.view.MotionEvent ev) {
+                if (ev.getActionMasked() == android.view.MotionEvent.ACTION_OUTSIDE) {
+                    frame.endMenu();
+                }
+                return super.onTouchEvent(ev);
+            }
+        };
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setContentView(frame);
+        android.view.Window win = dialog.getWindow();
+        win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        View decor = win.getDecorView();
+        decor.setPadding(0, 0, 0, 0);
+        // The box is placed exactly: no room made for the system's bars.
+        decor.setOnApplyWindowInsetsListener((v, insets) -> insets.consumeSystemWindowInsets());
+        mBoxDialog = dialog;
         return box;
     }
 
@@ -1072,7 +1228,8 @@ public class SlintAndroidJavaHelper {
                     }
                     mBoxFocusable = false;
                     mBoxAnchored = false;
-                    mActivity.getWindowManager().removeViewImmediate(mBoxFrame);
+                    mBoxMenuUp = false;
+                    mBoxDialog.dismiss();
                     mBoxShowing = false;
                 }
                 return;
@@ -1135,7 +1292,8 @@ public class SlintAndroidJavaHelper {
         if (mBoxShowing) {
             boxLayout();
         } else if (mActivity.getWindow().getAttributes().token != null) {
-            mActivity.getWindowManager().addView(mBoxFrame, boxParams(x, y, w, h));
+            boxAttributes(boxParams(x, y, w, h));
+            mBoxDialog.show();
             mBoxShowing = true;
         }
     }

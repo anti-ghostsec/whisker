@@ -143,15 +143,21 @@ hears back what's typed, how tall the text is and whether it's focused.
 
 ### The message box doesn't jump, and has no magnifier
 
-- The message box's window covers the whole box inside its edge (the padding
-  `box_place` is given too), so a finger anywhere in it reaches the text.
+- The message box's window is a dialog's (no frame, no dimming, its flags set
+  as flags: set with the rest of its attributes they didn't take). With
+  Android's own top view in it, the Cut / Copy / Paste menu is the box's and
+  shows above it; borrowed from the app's window it sat under the box, cut
+  off and out of reach. While the menu is up the window has room above the
+  box for it, and a tap outside the box puts it away.
+- The window covers the whole box inside its edge (the padding `box_place`
+  is given too), so a finger anywhere in it reaches the text.
 - The text box in it is only as tall as its text (up to the most Whisker
-  passes), measured free of the window's height and set at its bottom. The
-  app and this window are drawn apart, a frame or so from each other: the line
-  being typed stays where it is while the box grows or shrinks around it.
-- Where the box goes is applied once a frame, so its top and height move
-  together; a box that only changes height keeps its bottom until its new top
-  arrives.
+  passes), measured free of the window's height and set at its bottom: the
+  line being typed stays where it is while the box grows or shrinks.
+- The window is placed by its bottom (learned from where it lands), so a box
+  that grows or shrinks only changes size, which Android shows together with
+  what's drawn at that size; moving its top too showed the old picture a frame
+  early at the new top. Where it goes is applied once a frame.
 - The height reported back is the text box's own measured height (the hint
   included when empty), less its padding.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text

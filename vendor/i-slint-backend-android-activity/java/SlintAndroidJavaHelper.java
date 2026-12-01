@@ -971,9 +971,6 @@ public class SlintAndroidJavaHelper {
     // window, the menu sat under the box, cut off and out of reach.
     private android.app.Dialog mBoxDialog;
     private boolean mBoxMenuUp;
-    // Where the bottom edge its window is placed from is (the screen's,
-    // first guessed then learned), and where its bottom should be.
-    private int mBoxScreenBottom, mBoxBottom, mBoxHeight;
     private boolean mBoxShowing;
     private boolean mBoxFocusable;
     // Whether the window takes a finger only on the box (Android's own way
@@ -1047,11 +1044,7 @@ public class SlintAndroidJavaHelper {
                 android.view.WindowManager.LayoutParams.TYPE_APPLICATION);
         p.token = mActivity.getWindow().getAttributes().token;
         p.format = android.graphics.PixelFormat.TRANSLUCENT;
-        // Placed by its bottom: a box that grows or shrinks then only changes
-        // size, which Android shows together with what's drawn at the new
-        // size. Moving its top as well showed the old picture a frame early
-        // at the new top: the text (or the room's name) jumped and settled.
-        p.gravity = Gravity.BOTTOM | Gravity.START;
+        p.gravity = Gravity.TOP | Gravity.START;
         // Where the app's own window starts on the screen: Slint's places
         // are from there.
         int[] at = new int[2];
@@ -1069,15 +1062,11 @@ public class SlintAndroidJavaHelper {
         p.height = mBoxTouchArea
                 ? mBoxMost + 2 * mBoxPadY + mBoxFrame.mMenuRoom
                 : h + 2 * mBoxPadY + (mBoxMenuUp ? mBoxFrame.mMenuRoom : 0);
-        int bottom = at[1] + y + h + mBoxPadY;
-        if (mBoxScreenBottom == 0) {
-            android.graphics.Point size = new android.graphics.Point();
-            mActivity.getWindowManager().getDefaultDisplay().getRealSize(size);
-            mBoxScreenBottom = size.y;
-        }
-        p.y = mBoxScreenBottom - bottom;
-        mBoxBottom = bottom;
-        mBoxHeight = p.height;
+        // From the box's bottom (the text sits at the window's bottom). Placed
+        // from the screen's bottom instead, the edge it went from had to be
+        // learned, and on a phone it was learned wrong: the box sat a row low,
+        // over the Send button.
+        p.y = at[1] + y + h + mBoxPadY - p.height;
         p.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | android.view.WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                 | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -1183,20 +1172,6 @@ public class SlintAndroidJavaHelper {
         mBox = box;
         mBoxFrame = frame;
         frame.mMenuRoom = Math.round(80 * mActivity.getResources().getDisplayMetrics().density);
-        // The bottom it's placed from may not be the screen's (a bar under
-        // the app): learned from where the window landed.
-        frame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (!mBoxShowing || v.getHeight() != mBoxHeight) {
-                return;
-            }
-            int[] on = new int[2];
-            v.getLocationOnScreen(on);
-            int off = on[1] + v.getHeight() - mBoxBottom;
-            if (off != 0) {
-                mBoxScreenBottom += off;
-                boxLayout();
-            }
-        });
         frame.mOnMenu = up -> {
             if (mBoxMenuUp == up) {
                 return;

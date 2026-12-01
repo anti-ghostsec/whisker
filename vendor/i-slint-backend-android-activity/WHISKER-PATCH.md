@@ -149,7 +149,8 @@ hears back what's typed, how tall the text is and whether it's focused.
   shows above it; borrowed from the app's window it sat under the box, cut
   off and out of reach. A tap outside the box puts the menu away.
 - The window stays one size (as tall as the box gets, and room for the menu
-  above it) and is placed by its bottom; only the box takes a finger, set
+  above it), placed from the app's window's top (from the screen's bottom it
+  sat a row low on a phone); only the box takes a finger, set
   through the window's content insets (`addOnComputeInternalInsetsListener`,
   reached by reflection; its touchable region is denied to apps). On phones a
   window changing size showed its old picture for a frame: the text jumped as

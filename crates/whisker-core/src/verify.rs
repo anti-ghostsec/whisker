@@ -35,7 +35,13 @@ pub enum VerifyState {
 pub async fn own_session(client: &Client) -> u8 {
     let Ok(Some(device)) = client.encryption().get_own_device().await else { return 0 };
     let trusted = match client.user_id() {
-        Some(me) => client.encryption().get_user_identity(me).await.ok().flatten().is_some_and(|i| i.is_verified()),
+        // What this device knows first; when that isn't trusted, the
+        // server is asked again, as its copy of the account's keys may be
+        // out of date.
+        Some(me) => {
+            client.encryption().get_user_identity(me).await.ok().flatten().is_some_and(|i| i.is_verified())
+                || client.encryption().request_user_identity(me).await.ok().flatten().is_some_and(|i| i.is_verified())
+        }
         None => false,
     };
     if device.is_cross_signed_by_owner() && trusted { 2 } else { 1 }
@@ -56,6 +62,14 @@ pub fn explain_send_error(msg: &str) -> String {
         return msg.replace(NO_KEYS, "your account has no verification keys yet. Set them up in Settings → your account");
     }
     msg.to_owned()
+}
+
+/// Why a verification stopped, in plain words where the SDK's are cryptic.
+fn explain_cancel(reason: &str) -> String {
+    if reason.to_lowercase().contains("mac") {
+        return "The two sessions see different keys for your account, so they can't verify each other (\"MAC mismatch\"). If this is your own account, use \"Reset verification\" on the session that can't send (Settings → your account; it needs your account password), then verify your other sessions from it.".to_owned();
+    }
+    reason.to_owned()
 }
 
 /// Whether we've verified `user` (`None`: they have no cross-signing keys,
@@ -152,7 +166,7 @@ async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<Clien
                 return;
             }
             VerificationRequestState::Cancelled(info) => {
-                let _ = tx.send(event(account, &user, &flow, VerifyState::Cancelled(info.reason().to_owned())));
+                let _ = tx.send(event(account, &user, &flow, VerifyState::Cancelled(explain_cancel(info.reason()))));
                 return;
             }
             _ => {}
@@ -187,7 +201,7 @@ async fn watch_sas(sas: SasVerification, flow: String, tx: broadcast::Sender<Cli
             SasState::KeysExchanged { emojis: None, .. } => Some(VerifyState::Cancelled("their device only offers number comparison".into())),
             SasState::Confirmed => Some(VerifyState::Confirmed),
             SasState::Done { .. } => Some(VerifyState::Done),
-            SasState::Cancelled(info) => Some(VerifyState::Cancelled(info.reason().to_owned())),
+            SasState::Cancelled(info) => Some(VerifyState::Cancelled(explain_cancel(info.reason()))),
             _ => None,
         };
         if let Some(s) = ui {

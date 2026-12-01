@@ -1169,8 +1169,8 @@ component AccountPage inherits VerticalLayout {
         }
     }
     if root.account.session-verified == 1 && root.account.has-identity: Card {
-        title: "Lost every other session and your recovery key?";
-        subtitle: "Start over with new verification keys made here. Your other sessions and anyone who verified you will need to verify again, and the key backup on your server is deleted, so older messages you have no keys for stay unreadable.";
+        title: "Can't verify? Start over";
+        subtitle: "For when you've lost every other session and your recovery key, or verifying fails (\"MAC mismatch\"). Start over with new verification keys made here: this session can send again at once. Your other sessions and anyone who verified you will need to verify again, and the key backup on your server is deleted, so older messages you have no keys for stay unreadable.";
         rpw := Input { password: true; placeholder: "Account password"; }
         HorizontalLayout { alignment: start; Btn { text: "Reset verification"; enabled: rpw.text != ""; clicked => { root.profile-edit("reset-identity", root.account.id, rpw.text); rpw.text = ""; } } }
     }

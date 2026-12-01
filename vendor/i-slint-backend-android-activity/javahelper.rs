@@ -145,7 +145,7 @@ bind_java_type! {
         },
         fn box_place {
             name = "box_place",
-            sig = (shown: jboolean, x: jint, y: jint, w: jint, h: jint, most: jint),
+            sig = (shown: jboolean, x: jint, y: jint, w: jint, h: jint, most: jint, pad_x: jint, pad_y: jint),
         },
         fn box_style {
             name = "box_style",
@@ -748,8 +748,8 @@ impl JavaHelper {
         })
     }
 
-    pub fn box_place(&self, shown: bool, x: i32, y: i32, w: i32, h: i32, most: i32) -> Result<(), jni::errors::Error> {
-        self.with_jni_env(|env, helper| helper.box_place(env, shown, x, y, w, h, most))
+    pub fn box_place(&self, shown: bool, x: i32, y: i32, w: i32, h: i32, most: i32, pad: (i32, i32)) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| helper.box_place(env, shown, x, y, w, h, most, pad.0, pad.1))
     }
 
     pub fn box_style(&self, text: i32, hint_color: i32, highlight: i32, text_px: f32, hint: &str) -> Result<(), jni::errors::Error> {

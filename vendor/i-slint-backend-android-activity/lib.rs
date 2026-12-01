@@ -294,7 +294,10 @@ pub mod native_box {
                 return;
             }
             LAST.with_borrow_mut(|l| l.place = Some(at));
-            let _ = win.java_helper.box_place(at.0, at.1, at.2, at.3, at.4, at.5);
+            // The box's padding around its text (Whisker's composer: 14 by 10):
+            // the box's window covers it too, so a finger there reaches the text.
+            let pad = ((14.0 * scale).round() as i32, (10.0 * scale).round() as i32);
+            let _ = win.java_helper.box_place(at.0, at.1, at.2, at.3, at.4, at.5, pad);
         });
     }
 

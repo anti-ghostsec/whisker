@@ -910,10 +910,12 @@ public class SlintAndroidJavaHelper {
         // are from there.
         int[] at = new int[2];
         mActivity.getWindow().getDecorView().getLocationOnScreen(at);
-        p.x = at[0] + x;
-        p.y = at[1] + y;
-        p.width = w;
-        p.height = h;
+        // The whole box inside its edge, so a finger anywhere in it (its
+        // padding too) lands on the text box.
+        p.x = at[0] + x - mBoxPadX;
+        p.y = at[1] + y - mBoxPadY;
+        p.width = w + 2 * mBoxPadX;
+        p.height = h + 2 * mBoxPadY;
         p.flags = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
@@ -984,11 +986,12 @@ public class SlintAndroidJavaHelper {
             return false;
         });
         BoxFrame frame = new BoxFrame(mActivity);
-        // Only as tall as its text (up to the most it gets): while the box
-        // is still a line short, a new line waits below its edge instead of
-        // the text scrolling up inside it and back down once it grows.
+        // Only as tall as its text (up to the most it gets), at the box's
+        // bottom: the line being typed stays where it is while the box
+        // grows or shrinks around it (the app and this window are drawn
+        // apart, a frame or so from each other).
         frame.addView(box, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START));
         // Back while typing: the typing ends (the box stays), and Back goes
         // on to the app.
         frame.mOnBack = () -> {
@@ -1039,11 +1042,15 @@ public class SlintAndroidJavaHelper {
             return;
         }
         mBox.post(() -> {
-            Layout layout = mBox.getLayout();
-            if (layout == null) {
+            if (mBox.getLayout() == null) {
                 return;
             }
-            int h = layout.getHeight() + mBox.getCompoundPaddingTop() + mBox.getCompoundPaddingBottom();
+            // As tall as it wants to be (with the hint when empty), less
+            // its padding (the box's own).
+            int h = mBox.getMeasuredHeight() - mBox.getPaddingTop() - mBox.getPaddingBottom();
+            if (h <= 0) {
+                return;
+            }
             if (h != mBoxReported) {
                 mBoxReported = h;
                 boxHeight(h);
@@ -1052,13 +1059,11 @@ public class SlintAndroidJavaHelper {
     }
 
     // Where the box goes, in the window's pixels; put away when not shown.
-    public void box_place(boolean shown, int x, int y, int w, int h, int most) {
+    public void box_place(boolean shown, int x, int y, int w, int h, int most, int padX, int padY) {
         mActivity.runOnUiThread(() -> {
             EditText box = box();
-            if (shown && most > 0 && box.getMaxHeight() != most) {
-                box.setMaxHeight(most);
-            }
             if (!shown) {
+                mBoxPending = false;
                 if (mBoxShowing) {
                     if (box.hasFocus()) {
                         mActivity.getSystemService(InputMethodManager.class)
@@ -1072,40 +1077,67 @@ public class SlintAndroidJavaHelper {
                 }
                 return;
             }
-            if (mBoxShowing && x == mBoxX && y == mBoxSlintY && w == mBoxW && h == mBoxH) {
-                return;
-            }
-            // A new line (or a paste) makes the box taller before its top
-            // moves up: until the top comes, it grows upward from its bottom,
-            // so the text never shows below the box.
-            boolean grewOnly = mBoxShowing && !mBoxAnchored && h != mBoxH && y == mBoxSlintY
-                    && x == mBoxX && w == mBoxW;
-            int bottom = mBoxY + mBoxH;
-            mBoxSlintY = y;
-            mBoxX = x;
-            mBoxW = w;
-            mBoxH = h;
-            mBoxY = grewOnly ? bottom - h : y;
-            mBoxAnchored = grewOnly;
-            if (grewOnly) {
-                // The top normally comes within a frame or two; if it never
-                // does, the box goes where it was told.
-                final int want = y;
-                mBoxFrame.postDelayed(() -> {
-                    if (mBoxAnchored && mBoxShowing && mBoxSlintY == want) {
-                        mBoxAnchored = false;
-                        mBoxY = want;
-                        boxLayout();
-                    }
-                }, 150);
-            }
-            if (mBoxShowing) {
-                boxLayout();
-            } else if (mActivity.getWindow().getAttributes().token != null) {
-                mActivity.getWindowManager().addView(mBoxFrame, boxParams(x, y, w, h));
-                mBoxShowing = true;
+            mBoxWant = new int[] { x, y, w, h, most, padX, padY };
+            // Slint says where the top and the height are one at a time: both
+            // go to the box's window together, once a frame.
+            if (!mBoxPending) {
+                mBoxPending = true;
+                android.view.Choreographer.getInstance().postFrameCallback(t -> boxApply());
             }
         });
+    }
+
+    private boolean mBoxPending;
+    private int[] mBoxWant;
+    private int mBoxPadX, mBoxPadY, mBoxMost;
+
+    private void boxApply() {
+        if (!mBoxPending) {
+            return;
+        }
+        mBoxPending = false;
+        EditText box = box();
+        int x = mBoxWant[0], y = mBoxWant[1], w = mBoxWant[2], h = mBoxWant[3];
+        int most = mBoxWant[4], padX = mBoxWant[5], padY = mBoxWant[6];
+        if (padX != mBoxPadX || padY != mBoxPadY || most != mBoxMost) {
+            mBoxPadX = padX;
+            mBoxPadY = padY;
+            mBoxMost = most;
+            box.setPadding(padX, padY, padX, padY);
+            box.setMaxHeight(most + 2 * padY);
+        }
+        if (mBoxShowing && x == mBoxX && y == mBoxSlintY && w == mBoxW && h == mBoxH) {
+            return;
+        }
+        // Only the height changed (the top still to come): the box keeps
+        // its bottom, where the text sits, until the top comes.
+        boolean grewOnly = mBoxShowing && !mBoxAnchored && h != mBoxH && y == mBoxSlintY
+                && x == mBoxX && w == mBoxW;
+        int bottom = mBoxY + mBoxH;
+        mBoxSlintY = y;
+        mBoxX = x;
+        mBoxW = w;
+        mBoxH = h;
+        mBoxY = grewOnly ? bottom - h : y;
+        mBoxAnchored = grewOnly;
+        if (grewOnly) {
+            // The top normally comes within a frame or two; if it never
+            // does, the box goes where it was told.
+            final int want = y;
+            mBoxFrame.postDelayed(() -> {
+                if (mBoxAnchored && mBoxShowing && mBoxSlintY == want) {
+                    mBoxAnchored = false;
+                    mBoxY = want;
+                    boxLayout();
+                }
+            }, 150);
+        }
+        if (mBoxShowing) {
+            boxLayout();
+        } else if (mActivity.getWindow().getAttributes().token != null) {
+            mActivity.getWindowManager().addView(mBoxFrame, boxParams(x, y, w, h));
+            mBoxShowing = true;
+        }
     }
 
     public void box_style(int textColor, int hintColor, int highlightColor, float textPx, String hint) {

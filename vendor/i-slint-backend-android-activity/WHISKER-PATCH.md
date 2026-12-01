@@ -143,11 +143,16 @@ hears back what's typed, how tall the text is and whether it's focused.
 
 ### The message box doesn't jump, and has no magnifier
 
-- The text box inside the message box's window is only as tall as its text
-  (up to the most Whisker passes to `box_place`), measured free of the
-  window's height. While the window is still a line short after a new line or
-  a paste, the new line waits below the edge instead of the text scrolling up
-  and back down. A box that only changes height grows from its bottom until
-  its new top arrives.
+- The message box's window covers the whole box inside its edge (the padding
+  `box_place` is given too), so a finger anywhere in it reaches the text.
+- The text box in it is only as tall as its text (up to the most Whisker
+  passes), measured free of the window's height and set at its bottom. The
+  app and this window are drawn apart, a frame or so from each other: the line
+  being typed stays where it is while the box grows or shrinks around it.
+- Where the box goes is applied once a frame, so its top and height move
+  together; a box that only changes height keeps its bottom until its new top
+  arrives.
+- The height reported back is the text box's own measured height (the hint
+  included when empty), less its padding.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text
   box that isn't rotated.

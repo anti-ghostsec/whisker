@@ -2,10 +2,12 @@
 //! to the phone's files, and the certificate authorities the user added to
 //! the phone.
 //!
-//! Whisker has no Java code of its own, so it can't get answers back from
-//! other screens (Android's file picker hands its choice to Java code). It
-//! asks for storage access instead and lists folders itself (see
-//! [`crate::picker`]).
+//! Whisker's Java code is the helper in its copy of Slint's Android backend
+//! (vendor/i-slint-backend-android-activity). Besides its own list of the
+//! phone's folders ([`crate::picker`]), Whisker can ask another app for
+//! files ([`pick_from_apps`]) and hand files to apps from memory
+//! ([`hand_out`]), so a file going between Whisker and another app (Enclave,
+//! say) never sits unencrypted in the phone's storage.
 
 use jni::JNIEnv;
 use jni::objects::{JObject, JObjectArray, JString, JValue};
@@ -277,6 +279,7 @@ pub struct Saved {
     /// Android's address for it (Android 10 and later), for sharing.
     uri: Option<String>,
     /// Its path (older Android).
+    #[allow(dead_code)]
     path: Option<PathBuf>,
 }
 
@@ -432,43 +435,6 @@ fn media_store_delete(uri: &str) {
     });
 }
 
-/// Opens Android's Share menu for a saved file, to send it to another app.
-pub fn share(file: &Saved, mime: &str) -> bool {
-    with_env(|env, activity| {
-        let uri = if let Some(u) = &file.uri {
-            let text = env.new_string(u)?;
-            env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&text)])?.l()?
-        } else if let Some(p) = &file.path {
-            // Older Android: a plain file address, which Android only lets
-            // apps hand on once its check for them is off.
-            let builder = env.new_object("android/os/StrictMode$VmPolicy$Builder", "()V", &[])?;
-            let policy = env.call_method(&builder, "build", "()Landroid/os/StrictMode$VmPolicy;", &[])?.l()?;
-            env.call_static_method("android/os/StrictMode", "setVmPolicy", "(Landroid/os/StrictMode$VmPolicy;)V", &[JValue::Object(&policy)])?;
-            let path = env.new_string(p.to_string_lossy())?;
-            let f = env.new_object("java/io/File", "(Ljava/lang/String;)V", &[JValue::Object(&path)])?;
-            env.call_static_method("android/net/Uri", "fromFile", "(Ljava/io/File;)Landroid/net/Uri;", &[JValue::Object(&f)])?.l()?
-        } else {
-            return Ok(false);
-        };
-        let action = env.new_string("android.intent.action.SEND")?;
-        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])?;
-        let kind = env.new_string(mime)?;
-        env.call_method(&intent, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&kind)])?;
-        let extra = env.new_string("android.intent.extra.STREAM")?;
-        env.call_method(&intent, "putExtra", "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;", &[JValue::Object(&extra), JValue::Object(&uri)])?;
-        // Lets the app it goes to read it.
-        let label = env.new_string("")?;
-        let clip = env.call_static_method("android/content/ClipData", "newRawUri", "(Ljava/lang/CharSequence;Landroid/net/Uri;)Landroid/content/ClipData;", &[JValue::Object(&label), JValue::Object(&uri)])?.l()?;
-        env.call_method(&intent, "setClipData", "(Landroid/content/ClipData;)V", &[JValue::Object(&clip)])?;
-        env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(1)])?;
-        let title = env.new_string("Share")?;
-        let chooser = env.call_static_method("android/content/Intent", "createChooser", "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;", &[JValue::Object(&intent), JValue::Object(&title)])?.l()?;
-        env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&chooser)])?;
-        Ok(true)
-    })
-    .unwrap_or(false)
-}
-
 /// Hands a saved APK (a Whisker update, already checked) to Android's
 /// installer, which asks before it installs anything.
 pub fn install(file: &Saved) -> bool {
@@ -501,4 +467,263 @@ fn string(env: &mut JNIEnv, o: JObject) -> R<Option<String>> {
     }
     let s = JString::from(o);
     Ok(Some(env.get_string(&s)?.into()))
+}
+
+
+/// A class of Whisker's Java helper. Looked up through the activity's class
+/// loader: a thread Rust started only sees Android's own classes otherwise.
+fn helper<'a>(env: &mut JNIEnv<'a>, activity: &JObject, name: &str) -> R<jni::objects::JClass<'a>> {
+    let loader = env.call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(format!("dev.slint.android.{name}"))?;
+    let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
+    Ok(class.into())
+}
+
+/// Files picked from another app, by the path Whisker sees each at (kept in
+/// `whisker_core::memfiles`).
+static PICKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Asks another app for files (Android lists those that can give one:
+/// Files, a gallery, Enclave…). Blocks until the user is done; empty when
+/// they cancel.
+///
+/// Each file is read into memory, never written to the phone's storage. It
+/// gets a path of its own name in Whisker's folder that doesn't exist on
+/// disk: what sends or reads picked files by path finds it in memory (see
+/// `whisker_core::memfiles`). [`release_picked`] lets it go.
+pub fn pick_from_apps(title: &str, multi: bool, mimes: &[&str]) -> Vec<PathBuf> {
+    let got = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let title = env.new_string(title)?;
+        let kinds = env.new_object_array(mimes.len() as i32, "java/lang/String", JObject::null())?;
+        for (i, m) in mimes.iter().enumerate() {
+            let m = env.new_string(m)?;
+            env.set_object_array_element(&kinds, i as i32, m)?;
+        }
+        env.call_static_method(
+            &class,
+            "pickFromApps",
+            "(Landroid/app/Activity;Ljava/lang/String;Z[Ljava/lang/String;)V",
+            &[JValue::Object(activity), JValue::Object(&title), JValue::Bool(multi.into()), JValue::Object(&kinds)],
+        )?;
+        let answer = env.call_static_method(&class, "awaitPicked", "()[Ljava/lang/Object;", &[])?.l()?;
+        let answer = JObjectArray::from(answer);
+        let fds = jni::objects::JIntArray::from(env.get_object_array_element(&answer, 0)?);
+        let names = JObjectArray::from(env.get_object_array_element(&answer, 1)?);
+        let n = env.get_array_length(&fds)? as usize;
+        let mut raw = vec![0i32; n];
+        env.get_int_array_region(&fds, 0, &mut raw)?;
+        let mut out = Vec::with_capacity(n);
+        for (i, fd) in raw.into_iter().enumerate() {
+            let name = env.get_object_array_element(&names, i as i32)?;
+            out.push((fd, string(env, name)?.unwrap_or_else(|| "file".into())));
+        }
+        Ok(out)
+    })
+    .unwrap_or_default();
+    let dir = app().and_then(|a| a.internal_data_path()).map(|d| d.join("picked").join(&whisker_core::vault::random_secret()[..12]));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (fd, name) in got {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        // SAFETY: the descriptor was detached from Java for us to own.
+        let mut src = unsafe { std::fs::File::from_raw_fd(fd) };
+        let Some(dir) = &dir else { continue };
+        let mut data = Vec::new();
+        if let Err(e) = src.read_to_end(&mut data) {
+            tracing::warn!("couldn't read a picked file: {e}");
+            continue;
+        }
+        let name = name.replace(['/', '\\', '\0'], "_");
+        let name = if name.trim().is_empty() { "file".to_owned() } else { name };
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((a, b)) if !a.is_empty() => (a.to_owned(), format!(".{b}")),
+            _ => (name.clone(), String::new()),
+        };
+        let Some(path) = (1..1000).map(|n| if n == 1 { dir.join(&name) } else { dir.join(format!("{stem} ({n}){ext}")) }).find(|p| !out.contains(p)) else { continue };
+        whisker_core::memfiles::insert(path.clone(), data);
+        PICKED.lock().unwrap().push(path.clone());
+        out.push(path);
+    }
+    out
+}
+
+/// Frees what [`pick_from_apps`] kept for these paths (any others are
+/// left alone).
+pub fn release_picked<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
+    let mut picked = PICKED.lock().unwrap();
+    for p in paths {
+        if let Some(i) = picked.iter().position(|q| q == p) {
+            whisker_core::memfiles::remove(&picked.remove(i));
+        }
+    }
+}
+
+/// Frees every file [`pick_from_apps`] kept (when Whisker locks).
+pub fn release_all_picked() {
+    let all: Vec<PathBuf> = std::mem::take(&mut *PICKED.lock().unwrap());
+    for p in all {
+        whisker_core::memfiles::remove(&p);
+    }
+}
+
+/// Clears what an earlier version (and run) left in Whisker's folder.
+pub fn clear_picked() {
+    if let Some(d) = app().and_then(|a| a.internal_data_path()) {
+        let _ = std::fs::remove_dir_all(d.join("picked"));
+    }
+}
+
+/// Files handed to other apps, read from here as they read them: the
+/// link's token, its bytes and when it was made.
+static HANDED: std::sync::Mutex<Vec<(String, Vec<u8>, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+/// How long a link to a handed-out file works.
+const HANDED_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// A link (content://) another app can read `data` through, from memory.
+/// It works until Whisker locks, or for half an hour.
+pub fn hand_out(name: &str, mime: &str, data: Vec<u8>) -> Option<String> {
+    end_handed(false);
+    let token = whisker_core::vault::random_secret()[..24].to_owned();
+    let mut handed = HANDED.lock().unwrap();
+    handed.push((token.clone(), data, std::time::Instant::now()));
+    let (_, bytes, _) = handed.last().unwrap();
+    let (ptr, len) = (bytes.as_ptr(), bytes.len());
+    let uri = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper$Files")?;
+        // SAFETY: the bytes stay where they are until `end_handed` has
+        // ended the link, after which Java never reads them.
+        let buf = unsafe { env.new_direct_byte_buffer(ptr.cast_mut(), len.max(1)) }?;
+        let (t, n, m) = (env.new_string(&token)?, env.new_string(name)?, env.new_string(mime)?);
+        let uri = env
+            .call_static_method(
+                &class,
+                "add",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/nio/ByteBuffer;)Ljava/lang/String;",
+                &[JValue::Object(activity), JValue::Object(&t), JValue::Object(&n), JValue::Object(&m), JValue::Object(&buf)],
+            )?
+            .l()?;
+        string(env, uri)
+    })
+    .flatten();
+    if uri.is_none() {
+        handed.pop();
+    }
+    uri
+}
+
+/// Ends the links to handed-out files (`all`, else only those older than
+/// half an hour) and frees their memory.
+pub fn end_handed(all: bool) {
+    let mut handed = HANDED.lock().unwrap();
+    let ending: Vec<String> = handed.iter().filter(|(_, _, at)| all || at.elapsed() > HANDED_FOR).map(|(t, _, _)| t.clone()).collect();
+    if ending.is_empty() {
+        return;
+    }
+    let ended = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper$Files")?;
+        for t in &ending {
+            let t = env.new_string(t)?;
+            env.call_static_method(&class, "end", "(Ljava/lang/String;)V", &[JValue::Object(&t)])?;
+        }
+        Ok(())
+    });
+    // Freed only once Java has let go of them; if it couldn't be told, the
+    // memory is kept rather than risk it being read after it's freed.
+    if ended.is_some() {
+        handed.retain(|(t, _, _)| !ending.contains(t));
+    }
+}
+
+/// An app a file can go to: "package/activity" and its name.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub id: String,
+    pub name: String,
+}
+
+fn lines(env: &mut JNIEnv, arr: JObject) -> R<Vec<(String, String)>> {
+    if arr.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = JObjectArray::from(arr);
+    let n = env.get_array_length(&arr)?;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let s = env.get_object_array_element(&arr, i)?;
+        if let Some(s) = string(env, s)?
+            && let Some((a, b)) = s.split_once('\n')
+        {
+            out.push((a.to_owned(), b.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
+/// The apps (never people or chats) that can take a file of type `mime`:
+/// to open it (`view`), or as a share.
+pub fn file_targets(view: bool, mime: &str) -> Vec<Target> {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let m = env.new_string(mime)?;
+        let arr = env.call_static_method(&class, "fileTargets", "(Landroid/app/Activity;ZLjava/lang/String;)[Ljava/lang/String;", &[JValue::Object(activity), JValue::Bool(view.into()), JValue::Object(&m)])?.l()?;
+        lines(env, arr)
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(id, name)| Target { id, name })
+    .collect()
+}
+
+/// Every app files can be sent to or opened with, for Settings: package
+/// and name, by name.
+pub fn share_apps() -> Vec<Target> {
+    let mut v: Vec<Target> = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let arr = env.call_static_method(&class, "shareApps", "(Landroid/app/Activity;)[Ljava/lang/String;", &[JValue::Object(activity)])?.l()?;
+        lines(env, arr)
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(id, name)| Target { id, name })
+    .collect();
+    v.sort_by_key(|t| t.name.to_lowercase());
+    v
+}
+
+/// An app's icon ("package" or "package/activity"), `px` square, as RGBA.
+pub fn app_icon(id: &str, px: i32) -> Option<Vec<u8>> {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let t = env.new_string(id)?;
+        let arr = env.call_static_method(&class, "appIcon", "(Landroid/app/Activity;Ljava/lang/String;I)[I", &[JValue::Object(activity), JValue::Object(&t), JValue::Int(px)])?.l()?;
+        if arr.is_null() {
+            return Ok(None);
+        }
+        let arr = jni::objects::JIntArray::from(arr);
+        let mut px_argb = vec![0i32; (px * px) as usize];
+        env.get_int_array_region(&arr, 0, &mut px_argb)?;
+        Ok(Some(px_argb.into_iter().flat_map(|p| {
+            let p = p as u32;
+            [(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]
+        }).collect()))
+    })
+    .flatten()
+}
+
+/// Hands a link from [`hand_out`] to one app (a [`Target`]'s id): to open
+/// it (`view`), or as a share.
+pub fn send_to(id: &str, view: bool, uri: &str, mime: &str, name: &str) -> bool {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let (t, u, m, n) = (env.new_string(id)?, env.new_string(uri)?, env.new_string(mime)?, env.new_string(name)?);
+        env.call_static_method(
+            &class,
+            "sendTo",
+            "(Landroid/app/Activity;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(activity), JValue::Object(&t), JValue::Bool(view.into()), JValue::Object(&u), JValue::Object(&m), JValue::Object(&n)],
+        )?
+        .z()
+    })
+    .unwrap_or(false)
 }

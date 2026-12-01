@@ -80,6 +80,36 @@ export global Filters {
     callback unblock(string, string);
 }
 
+// An app a file can go to (Android): to send it to, or to open it with.
+export struct AppChoice {
+    id: string,
+    name: string,
+    icon: image,
+    // Settings: ticked, so files may go to it.
+    on: bool,
+}
+
+// Files going to other apps on Android, from memory: never through the
+// phone's storage (see droid.rs).
+export global FileApps {
+    // Settings: the apps files may go to (none ticked: any app).
+    in-out property <bool> choosing;
+    in-out property <[AppChoice]> all;
+    in-out property <int> chosen;
+    callback choose();
+    callback toggle(int);
+    // A file to send or open: the apps offered for it.
+    in-out property <bool> offering;
+    in-out property <string> title;
+    in-out property <string> note;
+    // Opening a file Whisker can't show (Save is offered too), not sharing.
+    in-out property <bool> view;
+    in-out property <[AppChoice]> offered;
+    callback pick(int);
+    callback save();
+    callback cancel();
+}
+
 export global Prefs {
     // A touch screen (Android): no mouse, so no drag-selecting text.
     in-out property <bool> touch: false;

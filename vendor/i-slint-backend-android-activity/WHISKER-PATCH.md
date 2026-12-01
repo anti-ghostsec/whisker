@@ -166,3 +166,18 @@ hears back what's typed, how tall the text is and whether it's focused.
   included when empty), less its padding.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text
   box that isn't rotated.
+
+## Files between apps (Pick, Files)
+
+`SlintAndroidJavaHelper.java` also carries Whisker's own Java pieces, declared in
+`apps/whisker/manifest.yaml` (xbuild is patched in CI to write providers, an
+activity's theme and `<queries>`):
+
+- `Pick`: a see-through activity that asks another app for files
+  (`ACTION_GET_CONTENT` through Android's chooser) and hands back open
+  descriptors (`pickFromApps`, `awaitPicked`). Whisker reads them into memory.
+- `Files`: a content provider serving files from Whisker's memory through
+  `openProxyFileDescriptor`, so nothing is written to the phone's storage when a
+  file goes to another app. Links end when Whisker says (`end`).
+- `fileTargets`, `shareApps`, `appIcon`, `sendTo`: Whisker's own list of apps
+  (never people or chats) a file can go to.

@@ -249,6 +249,62 @@ jobs:
           t = t.replace(old, new + old)
           open(p, "w").write(t)
           EOF
+          python3 - <<'EOF'
+          # Whisker's own activity and content provider (see SlintAndroidJavaHelper's
+          # Pick and Files): an activity's theme and recents setting, and providers.
+          p = "apk/src/manifest.rs"
+          t = open(p).read()
+          old = "    #[serde(rename(serialize = \"activity\"))]\n    #[serde(default)]\n    pub activities: Vec<Activity>,\n"
+          assert t.count(old) == 1
+          t = t.replace(old, old + '    #[serde(rename(serialize = "provider"))]\n    #[serde(default)]\n    pub providers: Vec<Provider>,\n')
+          old = "    #[serde(rename(serialize = \"android:colorMode\"))]\n    pub color_mode: Option<String>,\n}\n"
+          assert t.count(old) == 1
+          t = t.replace(old, """    #[serde(rename(serialize = "android:colorMode"))]
+              pub color_mode: Option<String>,
+              #[serde(rename(serialize = "android:theme"))]
+              pub theme: Option<String>,
+              #[serde(rename(serialize = "android:excludeFromRecents"))]
+              pub exclude_from_recents: Option<bool>,
+          }
+
+          /// Android [provider element](https://developer.android.com/guide/topics/manifest/provider-element).
+          #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+          #[serde(deny_unknown_fields)]
+          pub struct Provider {
+              #[serde(rename(serialize = "android:name"))]
+              pub name: Option<String>,
+              #[serde(rename(serialize = "android:authorities"))]
+              pub authorities: Option<String>,
+              #[serde(rename(serialize = "android:exported"))]
+              pub exported: Option<bool>,
+              #[serde(rename(serialize = "android:grantUriPermissions"))]
+              pub grant_uri_permissions: Option<bool>,
+          }
+          """)
+          # <queries>: the apps Whisker may list to send a file to (Android 11 and
+          # later show an app only the apps its manifest says it looks for).
+          old = "    #[serde(default)]\n    pub application: Application,\n}\n"
+          assert t.count(old) == 1
+          t = t.replace(old, """    #[serde(default)]
+              pub queries: Option<Queries>,
+              #[serde(default)]
+              pub application: Application,
+          }
+
+          /// Android [queries element](https://developer.android.com/guide/topics/manifest/queries-element).
+          #[derive(Clone, Debug, Default, Deserialize, Serialize)]
+          #[serde(deny_unknown_fields)]
+          pub struct Queries {
+              #[serde(rename(serialize = "intent"))]
+              #[serde(default)]
+              pub intents: Vec<IntentFilter>,
+          }
+          """)
+          old = "            application: Default::default(),\n"
+          assert t.count(old) == 1
+          t = t.replace(old, "            queries: Default::default(),\n" + old)
+          open(p, "w").write(t)
+          EOF
           cargo install --path xbuild --locked
 
       - name: Build

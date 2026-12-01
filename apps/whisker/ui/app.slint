@@ -1,6 +1,6 @@
 import { ListView, ScrollView, Palette, TextEdit, Switch, ComboBox } from "std-widgets.slint";
-import { Theme, Prefs, TextTools, Avatar, AiBadge, Btn, IconBtn, Input, Pill, Keyfiles, KeyfileRow, Filters, MediaRuleRow, BlockedRow } from "theme.slint";
-export { Keyfiles, Filters, MediaRuleRow, BlockedRow }
+import { Theme, Prefs, TextTools, Avatar, AiBadge, Btn, IconBtn, Input, Pill, Keyfiles, KeyfileRow, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice } from "theme.slint";
+export { Keyfiles, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice }
 import { SettingsPage, AccountForm, AgentForm, NavItem, ModelInfo, DeviceRow } from "settings.slint";
 // Colour emoji for all text (a trimmed Noto Color Emoji: no letters, digits
 // or spaces, so text still comes from the normal fonts). See assets/fonts.
@@ -348,7 +348,7 @@ component FileEntry inherits Rectangle {
             if root.is-link: MenuItem { title: "Copy link"; activated => { root.copy(root.file.url); } }
             if !root.is-link: MenuItem {
                 title: root.file.kind == "VIDEO" || root.file.kind == "AUDIO" ? "Play" : root.file.image ? "View" : "Open";
-                activated => { root.act(root.file.kind == "FILE" ? "save" : "open-file", root.file.id); }
+                activated => { root.act("open-file", root.file.id); }
             }
             if !root.is-link: MenuItem { title: "Save"; activated => { root.act("save", root.file.id); } }
             MenuItem { title: "Forward…"; activated => { root.act("forward", root.file.id); } }
@@ -1361,7 +1361,7 @@ component MessageRow inherits Rectangle {
                             TouchArea {
                                 mouse-cursor: pointer;
                                 // Videos and audio play; other files save.
-                                clicked => { root.act(root.item.media == 2 || root.item.media == 3 ? "play" : "save", root.item.id); }
+                                clicked => { root.act(root.item.media == 2 || root.item.media == 3 ? "play" : "open-file", root.item.id); }
                                 pointer-event(e) => { root.press(e);
                                     if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); }
                                 }
@@ -2443,6 +2443,8 @@ export component AppWindow inherits Window {
     callback picker-refresh();
     callback picker-finish(bool);
     callback picker-all-files();
+    // Picking from another app (Files, a gallery, Enclave…) instead.
+    callback picker-apps();
     // Pictures in a grid (folders of mostly photos and videos) or a list.
     in-out property <bool> picker-grid;
 
@@ -2885,6 +2887,8 @@ export component AppWindow inherits Window {
         if root.viewer-open { root.viewer-open = false; return true; }
         if root.emoji-open { root.emoji-open = false; return true; }
         if root.picker-open { root.picker-finish(false); return true; }
+        if FileApps.offering { FileApps.cancel(); return true; }
+        if FileApps.choosing { FileApps.choosing = false; return true; }
         if root.select-text != "" { root.select-text = ""; return true; }
         if root.sticker-save-open { root.sticker-save-open = false; return true; }
         if root.poll-open { root.poll-open = false; return true; }
@@ -5247,6 +5251,8 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 Text { text: "Go to"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                 ComboBox { model: root.picker-places; selected => { root.picker-place(self.current-index); } }
+                // Another app's files: Files, a gallery, or a vault such as Enclave.
+                Btn { text: "From an app…"; clicked => { root.picker-apps(); } }
             }
             if root.picker-access == 0: Text {
                 text: "Whisker needs your permission to see the phone's files: allow it in the box Android shows (or in Settings → Apps → Whisker → Permissions).";
@@ -5354,6 +5360,75 @@ export component AppWindow inherits Window {
                     enabled: root.picker-count > 0;
                     clicked => { root.picker-finish(true); }
                 }
+            }
+        }
+
+        // Android: a file going to another app (shared, or opened when
+        // Whisker can't show it), read from Whisker's memory.
+        if FileApps.offering: Overlay {
+            card-width: 440px;
+            dismiss => { FileApps.cancel(); }
+            Text { text: FileApps.title; font-size: 18px; font-weight: 800; color: Theme.text; wrap: word-wrap; }
+            Text { text: FileApps.note; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+            if FileApps.offered.length > 0: ListView {
+                height: min(FileApps.offered.length * 56px, max(112px, root.height - Safe.top - Safe.bottom - 320px));
+                for a[i] in FileApps.offered: Rectangle {
+                    height: 56px;
+                    border-radius: 8px;
+                    background: offer-ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        VerticalLayout { alignment: center; Image { source: a.icon; width: 36px; height: 36px; } }
+                        Text { text: a.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    offer-ta := TouchArea { mouse-cursor: pointer; clicked => { FileApps.pick(i); } }
+                }
+            }
+            if FileApps.offered.length == 0: Text {
+                text: "No app you've allowed can take this file. Choose apps in Settings → General → Apps files can go to.";
+                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if FileApps.view: Btn { text: "Save to Download"; clicked => { FileApps.save(); } }
+                Btn { text: "Cancel"; clicked => { FileApps.cancel(); } }
+            }
+        }
+
+        // Settings: which apps files may go to.
+        if FileApps.choosing: Overlay {
+            card-width: 440px;
+            dismiss => { FileApps.choosing = false; }
+            Text { text: "Apps files can go to"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text {
+                text: FileApps.chosen == 0
+                    ? "None ticked: every app that takes files is offered when you share a file or open one Whisker can't show. Tick the ones you use, so nothing goes anywhere else by mistake."
+                    : "Only the ticked apps are offered when you share a file or open one Whisker can't show.";
+                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            }
+            ListView {
+                height: min(max(1, FileApps.all.length) * 56px, max(112px, root.height - Safe.top - Safe.bottom - 300px));
+                for a[i] in FileApps.all: Rectangle {
+                    height: 56px;
+                    border-radius: 8px;
+                    background: a.on ? Theme.accent-soft : choose-ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        VerticalLayout { alignment: center; Image { source: a.icon; width: 36px; height: 36px; } }
+                        Text { text: a.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        if a.on: Text { text: "✓"; color: Theme.accent; font-weight: 800; vertical-alignment: center; }
+                    }
+                    choose-ta := TouchArea { mouse-cursor: pointer; clicked => { FileApps.toggle(i); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                Btn { text: "Done"; primary: true; clicked => { FileApps.choosing = false; } }
             }
         }
 

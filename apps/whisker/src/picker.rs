@@ -1,7 +1,7 @@
 //! Choosing files on Android, inside Whisker: a list of the phone's folders
-//! and files. Android's own picker hands its answer to Java code, which
-//! Whisker doesn't have, so Whisker asks for storage access instead (see
-//! [`crate::droid`]) and lists the folders itself.
+//! and files, which works where Android's own picker doesn't (Motorola's
+//! Secure Folder, say). "From an app…" asks another app instead (Files, a
+//! gallery, or a vault such as Enclave), through [`crate::droid`].
 //!
 //! With the usual access Android shows only photos, videos and music here;
 //! other files (key files, documents) need "all files" access, which the
@@ -156,6 +156,30 @@ pub fn install(ui: &AppWindow) {
         }
     });
     ui.on_picker_all_files(crate::droid::ask_all_files);
+    // Another app picks instead: the list closes and its answer is this
+    // one's. What comes back is only ever in memory (see droid).
+    let w = ui.as_weak();
+    ui.on_picker_apps(move || {
+        let Some(mut st) = STATE.lock().unwrap().take() else { return };
+        let Some(tx) = st.done.take() else { return };
+        if let Some(u) = w.upgrade() {
+            u.set_picker_open(false);
+        }
+        let title = w.upgrade().map(|u| u.get_picker_title().to_string()).unwrap_or_default();
+        let mimes = mimes_for(&st.exts);
+        let multi = st.multi;
+        std::thread::spawn(move || {
+            let kinds: Vec<&str> = mimes.iter().map(String::as_str).collect();
+            let _ = tx.send(crate::droid::pick_from_apps(&title, multi, &kinds));
+        });
+    });
+}
+
+/// The types to ask other apps for, for these extensions: pictures when
+/// they're all pictures, else anything (the extensions are checked anyway
+/// where the file is used).
+fn mimes_for(exts: &[String]) -> Vec<String> {
+    if !exts.is_empty() && exts.iter().all(|e| kind_of(Path::new(&format!("a.{e}"))) == 1) { vec!["image/*".into()] } else { Vec::new() }
 }
 
 /// Lets the user choose files (one, or with `multi` several) with these

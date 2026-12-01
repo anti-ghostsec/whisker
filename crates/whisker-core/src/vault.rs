@@ -605,7 +605,13 @@ pub fn with_keyfiles(passphrase: &str, keyfiles: &[PathBuf]) -> std::io::Result<
     let mut hashes = Vec::new();
     for k in keyfiles {
         let mut bytes = Zeroizing::new(Vec::new());
-        std::fs::File::open(k)?.take(KEYFILE_BYTES).read_to_end(&mut bytes)?;
+        // Picked from another app on Android: only in memory.
+        match crate::memfiles::get(k) {
+            Some(d) => bytes.extend_from_slice(&d[..d.len().min(KEYFILE_BYTES as usize)]),
+            None => {
+                std::fs::File::open(k)?.take(KEYFILE_BYTES).read_to_end(&mut bytes)?;
+            }
+        }
         if bytes.is_empty() {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is empty, so it can't be a keyfile", k.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())));
         }

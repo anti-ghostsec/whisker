@@ -1,5 +1,5 @@
 import { ComboBox, SpinBox, Switch, TextEdit, ScrollView, ListView } from "std-widgets.slint";
-import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, Keyfiles, KeyfileRow, Filters } from "theme.slint";
+import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, Keyfiles, KeyfileRow, Filters, FileApps } from "theme.slint";
 
 // One entry in the settings sidebar. `id` is "general", "account:<id>" or "ai:<id>".
 export struct NavItem {
@@ -499,6 +499,21 @@ component GeneralPage inherits VerticalLayout {
                 checked: Prefs.allow-screenshots;
                 toggled => { root.set-allow-screenshots(self.checked); }
             }
+        }
+        // Android: where shared files and files Whisker can't open may go.
+        if Prefs.touch: HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Apps files can go to"; color: Theme.text; }
+                Text {
+                    text: (FileApps.chosen == 0 ? "Any app. " : FileApps.chosen == 1 ? "1 app. " : FileApps.chosen + " apps. ")
+                        + "Share and Open offer only these apps, never people or chats. A file goes to the app straight from Whisker's memory, never through the phone's storage.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            VerticalLayout { alignment: center; Btn { text: "Choose…"; clicked => { FileApps.choose(); } } }
         }
         HorizontalLayout {
             spacing: 8px;

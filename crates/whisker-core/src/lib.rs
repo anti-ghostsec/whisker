@@ -12,6 +12,7 @@ pub mod events;
 pub mod files;
 pub mod link_preview;
 pub mod media_fetch;
+pub mod memfiles;
 pub mod moves;
 pub mod moderation;
 pub mod mp4clean;

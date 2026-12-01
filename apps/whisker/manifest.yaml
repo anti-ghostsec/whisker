@@ -52,3 +52,30 @@ android:
                 - android.intent.category.DEFAULT
               data:
                 - mime_type: "*/*"
+        # Picking files from another app (Files, a gallery, Enclave…): opens
+        # Android's list of them over Whisker and is gone again at once.
+        - name: dev.slint.android.SlintAndroidJavaHelper$Pick
+          theme: "@android:style/Theme.Translucent.NoTitleBar"
+          exported: false
+          exclude_from_recents: true
+          config_changes: orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation
+      # Files Whisker hands to other apps, read from its memory: nothing is
+      # written to the phone's storage on the way.
+      providers:
+        - name: dev.slint.android.SlintAndroidJavaHelper$Files
+          authorities: io.github.antighostsec.whisker.files
+          exported: false
+          grant_uri_permissions: true
+    # The apps Whisker may list to send or open a file with (Android 11 and
+    # later show an app only those its manifest says it looks for).
+    queries:
+      intents:
+        - actions:
+            - android.intent.action.SEND
+          data:
+            - mime_type: "*/*"
+        - actions:
+            - android.intent.action.VIEW
+          data:
+            - scheme: content
+              mime_type: "*/*"

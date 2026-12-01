@@ -1867,6 +1867,15 @@ pub async fn upload_file(
     opts: &crate::upload::UploadOptions,
     progress: impl Fn(u8) + Send + 'static,
 ) -> Result<MessageType> {
+    // Picked from another app on Android: only in memory (see memfiles).
+    if let Some(data) = crate::memfiles::get(path) {
+        let limit = upload_limit(room).await;
+        if data.len() as u64 > limit {
+            return Err(too_big(limit));
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        return upload_bytes(room, &name, data.to_vec(), None, opts, progress).await;
+    }
     let meta = tokio::fs::metadata(path)
         .await
         .context("can't read that file")?;

@@ -134,6 +134,14 @@ operating system and the **Wisp** browser.
 - **Choosing files on Android** shows each photo and video as a picture: folders of mostly
   photos and videos open as a grid (a tick marks what's picked), others as a list with a
   small picture beside each file; the button above switches between the two.
+  "From an app…" picks from another app instead (Files, a gallery, or a vault such as
+  Enclave): what it gives is kept in memory only, never copied to the phone's storage.
+- **Files to other apps on Android, from memory.** Share (and opening a file Whisker can't
+  show, or a video the phone can't play) lists apps only, never people or chats, and only
+  the apps ticked in Settings → General → Apps files can go to, when any are. The app gets
+  a link read straight from Whisker's memory, so nothing unencrypted lands on the phone; it
+  ends when Whisker locks, or after half an hour. Nothing is saved to Download unless you
+  choose Save (it says the copy isn't encrypted).
 - **Share to Whisker** from other apps: files, pictures, text and links. Whisker asks which
   account should send it (skipped if you only have one), then which room, and opens that
   room straight away while the files go in the background: the status line counts them,

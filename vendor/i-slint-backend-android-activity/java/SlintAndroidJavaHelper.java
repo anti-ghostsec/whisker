@@ -1597,4 +1597,341 @@ public class SlintAndroidJavaHelper {
         mActivity.runOnUiThread(() -> mActivity.getSystemService(ClipboardManager.class)
                 .setPrimaryClip(ClipData.newPlainText(null, text)));
     }
+
+    // ---- Whisker: files between apps, never through the phone's storage ----
+
+    /**
+     * Asks another app for files (Files, a gallery, Enclave…): Android's list of the apps
+     * that can give one, then that app. Opens over Whisker and is gone again at once; what
+     * was picked waits in {@link #awaitPicked} as open descriptors, read in memory by Whisker.
+     */
+    public static class Pick extends Activity {
+        static final java.util.concurrent.LinkedBlockingQueue<Object[]> sPicked = new java.util.concurrent.LinkedBlockingQueue<>();
+        private boolean mDelivered;
+
+        @Override
+        protected void onCreate(android.os.Bundle saved) {
+            super.onCreate(saved);
+            // Back from being recreated: the request is still out.
+            if (saved != null && saved.getBoolean("asked")) return;
+            android.content.Intent get = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
+            get.setType("*/*");
+            get.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            get.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, getIntent().getBooleanExtra("multi", false));
+            String[] mimes = getIntent().getStringArrayExtra("mimes");
+            if (mimes != null && mimes.length > 0) get.putExtra(android.content.Intent.EXTRA_MIME_TYPES, mimes);
+            try {
+                startActivityForResult(android.content.Intent.createChooser(get, getIntent().getStringExtra("title")), 1);
+            } catch (Exception e) {
+                Log.w("Whisker", "no app to pick files from", e);
+                deliver(new int[0], new String[0]);
+            }
+        }
+
+        @Override
+        protected void onSaveInstanceState(android.os.Bundle out) {
+            super.onSaveInstanceState(out);
+            out.putBoolean("asked", true);
+        }
+
+        @Override
+        protected void onActivityResult(int request, int result, android.content.Intent data) {
+            java.util.ArrayList<android.net.Uri> uris = new java.util.ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        if (clip.getItemAt(i).getUri() != null) uris.add(clip.getItemAt(i).getUri());
+                    }
+                }
+                if (uris.isEmpty() && data.getData() != null) uris.add(data.getData());
+            }
+            // Opened here, while this activity holds the right to read them; the descriptors
+            // keep working after it's gone.
+            int[] fds = new int[uris.size()];
+            String[] names = new String[uris.size()];
+            int n = 0;
+            for (android.net.Uri u : uris) {
+                try {
+                    android.os.ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(u, "r");
+                    if (pfd == null) continue;
+                    names[n] = displayName(this, u);
+                    fds[n++] = pfd.detachFd();
+                } catch (Exception e) {
+                    Log.w("Whisker", "couldn't open a picked file", e);
+                }
+            }
+            deliver(java.util.Arrays.copyOf(fds, n), java.util.Arrays.copyOf(names, n));
+        }
+
+        private void deliver(int[] fds, String[] names) {
+            if (!mDelivered) {
+                mDelivered = true;
+                sPicked.offer(new Object[] { fds, names });
+            }
+            finish();
+            overridePendingTransition(0, 0);
+        }
+
+        @Override
+        protected void onDestroy() {
+            super.onDestroy();
+            // Gone without an answer (not just recreated): nothing was picked.
+            if (!mDelivered && !isChangingConfigurations()) {
+                mDelivered = true;
+                sPicked.offer(new Object[] { new int[0], new String[0] });
+            }
+        }
+    }
+
+    static String displayName(Context c, android.net.Uri u) {
+        try (android.database.Cursor cur = c.getContentResolver().query(u,
+                new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cur != null && cur.moveToFirst() && !cur.isNull(0)) {
+                String s = cur.getString(0);
+                if (s != null && !s.isEmpty()) return s;
+            }
+        } catch (Exception e) {
+            // No name given: the address's end is used.
+        }
+        String s = u.getLastPathSegment();
+        return s == null || s.isEmpty() ? "file" : s;
+    }
+
+    /** Opens the list of apps to pick files from (see {@link Pick}). */
+    public static void pickFromApps(Activity a, String title, boolean multi, String[] mimes) {
+        Pick.sPicked.clear();
+        android.content.Intent i = new android.content.Intent(a, Pick.class);
+        i.putExtra("title", title);
+        i.putExtra("multi", multi);
+        i.putExtra("mimes", mimes);
+        a.runOnUiThread(() -> {
+            try {
+                a.startActivity(i);
+            } catch (Exception e) {
+                Log.w("Whisker", "couldn't open the picker", e);
+                Pick.sPicked.offer(new Object[] { new int[0], new String[0] });
+            }
+        });
+    }
+
+    /** Waits for {@link Pick}'s answer: { int[] descriptors, String[] names }. */
+    public static Object[] awaitPicked() throws InterruptedException {
+        return Pick.sPicked.take();
+    }
+
+    /**
+     * Files Whisker hands to another app, read from Whisker's memory as the app reads them:
+     * nothing is written to the phone's storage. A link ends when Whisker says so (it locks,
+     * or after a while), and Whisker frees the memory only after that.
+     */
+    public static class Files extends android.content.ContentProvider {
+        static final class Item {
+            final String name, mime;
+            final java.nio.ByteBuffer data;
+            boolean ended;
+
+            Item(String name, String mime, java.nio.ByteBuffer data) {
+                this.name = name;
+                this.mime = mime;
+                this.data = data;
+            }
+        }
+
+        static final java.util.concurrent.ConcurrentHashMap<String, Item> sItems = new java.util.concurrent.ConcurrentHashMap<>();
+        private static android.os.HandlerThread sThread;
+
+        private static synchronized android.os.Handler handler() {
+            if (sThread == null) {
+                sThread = new android.os.HandlerThread("whisker-files");
+                sThread.start();
+            }
+            return new android.os.Handler(sThread.getLooper());
+        }
+
+        /** Makes a link to {@code data} (memory Whisker keeps until {@link #end}). */
+        public static String add(Context c, String token, String name, String mime, java.nio.ByteBuffer data) {
+            sItems.put(token, new Item(name, mime, data));
+            return "content://" + c.getPackageName() + ".files/" + token + "/" + android.net.Uri.encode(name);
+        }
+
+        /** Ends a link. Once it returns, nothing reads its memory any more. */
+        public static void end(String token) {
+            Item it = sItems.remove(token);
+            if (it != null) {
+                synchronized (it) {
+                    it.ended = true;
+                }
+            }
+        }
+
+        private static Item item(android.net.Uri u) {
+            List<String> seg = u.getPathSegments();
+            return seg.isEmpty() ? null : sItems.get(seg.get(0));
+        }
+
+        @Override
+        public boolean onCreate() {
+            return true;
+        }
+
+        @Override
+        public String getType(android.net.Uri u) {
+            Item it = item(u);
+            return it == null ? null : it.mime;
+        }
+
+        @Override
+        public android.database.Cursor query(android.net.Uri u, String[] projection, String s, String[] a, String o) {
+            Item it = item(u);
+            if (it == null) return null;
+            String[] cols = projection != null ? projection
+                    : new String[] { android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE };
+            android.database.MatrixCursor c = new android.database.MatrixCursor(cols, 1);
+            Object[] row = new Object[cols.length];
+            for (int i = 0; i < cols.length; i++) {
+                if (android.provider.OpenableColumns.DISPLAY_NAME.equals(cols[i])) row[i] = it.name;
+                else if (android.provider.OpenableColumns.SIZE.equals(cols[i])) row[i] = (long) it.data.capacity();
+            }
+            c.addRow(row);
+            return c;
+        }
+
+        @Override
+        public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
+            if (!"r".equals(mode)) throw new SecurityException("read only");
+            Item it = item(u);
+            if (it == null) throw new java.io.FileNotFoundException("ended");
+            android.os.storage.StorageManager sm = getContext().getSystemService(android.os.storage.StorageManager.class);
+            try {
+                return sm.openProxyFileDescriptor(android.os.ParcelFileDescriptor.MODE_READ_ONLY,
+                        new android.os.ProxyFileDescriptorCallback() {
+                            @Override
+                            public long onGetSize() {
+                                return it.data.capacity();
+                            }
+
+                            @Override
+                            public int onRead(long offset, int size, byte[] out) throws android.system.ErrnoException {
+                                synchronized (it) {
+                                    if (it.ended) throw new android.system.ErrnoException("read", android.system.OsConstants.EACCES);
+                                    long left = it.data.capacity() - offset;
+                                    if (left <= 0) return 0;
+                                    int n = (int) Math.min(size, left);
+                                    java.nio.ByteBuffer d = it.data.duplicate();
+                                    d.position((int) offset);
+                                    d.get(out, 0, n);
+                                    return n;
+                                }
+                            }
+
+                            @Override
+                            public void onRelease() {
+                            }
+                        }, handler());
+            } catch (java.io.IOException e) {
+                throw new java.io.FileNotFoundException(e.toString());
+            }
+        }
+
+        @Override
+        public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) {
+            return null;
+        }
+
+        @Override
+        public int delete(android.net.Uri u, String s, String[] a) {
+            return 0;
+        }
+
+        @Override
+        public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) {
+            return 0;
+        }
+    }
+
+    private static android.content.Intent targetsIntent(Activity a, boolean view, String mime) {
+        android.content.Intent i = new android.content.Intent(
+                view ? android.content.Intent.ACTION_VIEW : android.content.Intent.ACTION_SEND);
+        if (view) i.setDataAndType(android.net.Uri.parse("content://" + a.getPackageName() + ".files/x"), mime);
+        else i.setType(mime);
+        return i;
+    }
+
+    /**
+     * The apps (never people or chats) that can take a file of this type: "package/activity"
+     * then its name, a line each. {@code view}: those that open it, else those it can be sent to.
+     */
+    public static String[] fileTargets(Activity a, boolean view, String mime) {
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(targetsIntent(a, view, mime), 0);
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo r : found) {
+            android.content.pm.ActivityInfo ai = r.activityInfo;
+            if (ai == null || ai.packageName.equals(a.getPackageName())) continue;
+            out.add(ai.packageName + "/" + ai.name + "\n" + r.loadLabel(pm));
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** Every app that can be sent files, for Settings: "package" then its name. */
+    public static String[] shareApps(Activity a) {
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        java.util.LinkedHashMap<String, String> apps = new java.util.LinkedHashMap<>();
+        for (boolean view : new boolean[] { false, true }) {
+            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(targetsIntent(a, view, "*/*"), 0)) {
+                android.content.pm.ActivityInfo ai = r.activityInfo;
+                if (ai == null || ai.packageName.equals(a.getPackageName()) || apps.containsKey(ai.packageName)) continue;
+                CharSequence label = ai.applicationInfo != null ? ai.applicationInfo.loadLabel(pm) : r.loadLabel(pm);
+                apps.put(ai.packageName, label.toString());
+            }
+        }
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, String> e : apps.entrySet()) out.add(e.getKey() + "\n" + e.getValue());
+        return out.toArray(new String[0]);
+    }
+
+    /** An app's icon ("package" or "package/activity"), {@code px} square, as ARGB pixels. */
+    public static int[] appIcon(Activity a, String target, int px) {
+        try {
+            android.content.pm.PackageManager pm = a.getPackageManager();
+            int slash = target.indexOf('/');
+            Drawable d = slash < 0 ? pm.getApplicationIcon(target)
+                    : pm.getActivityIcon(new android.content.ComponentName(target.substring(0, slash), target.substring(slash + 1)));
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(b);
+            d.setBounds(0, 0, px, px);
+            d.draw(c);
+            int[] out = new int[px * px];
+            b.getPixels(out, 0, px, 0, 0, px, px);
+            b.recycle();
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Hands a link from {@link Files} to one app: to open ({@code view}) or as a share. */
+    public static boolean sendTo(Activity a, String target, boolean view, String uri, String mime, String name) {
+        try {
+            int slash = target.indexOf('/');
+            android.net.Uri u = android.net.Uri.parse(uri);
+            android.content.Intent i = new android.content.Intent(
+                    view ? android.content.Intent.ACTION_VIEW : android.content.Intent.ACTION_SEND);
+            if (view) {
+                i.setDataAndType(u, mime);
+            } else {
+                i.setType(mime);
+                i.putExtra(android.content.Intent.EXTRA_STREAM, u);
+            }
+            i.setClipData(new ClipData(name, new String[] { mime }, new ClipData.Item(u)));
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClassName(target.substring(0, slash), target.substring(slash + 1));
+            a.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            Log.w("Whisker", "couldn't hand the file over", e);
+            return false;
+        }
+    }
 }

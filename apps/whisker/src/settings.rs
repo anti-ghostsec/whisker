@@ -61,6 +61,10 @@ pub struct AppSettings {
     /// picture show Whisker (off: the screen stays blank in all of them).
     #[serde(default)]
     pub allow_screenshots: bool,
+    /// Android: the apps (package names) files may go to, when shared or
+    /// opened elsewhere. Empty: any app that takes files.
+    #[serde(default)]
+    pub share_apps: Vec<String>,
     /// Typst: `/typst …` sends it typeset as a picture, and ```typst code
     /// blocks in messages are shown typeset. Off by default.
     #[serde(default)]

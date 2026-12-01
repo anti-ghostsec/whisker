@@ -12,6 +12,8 @@ mod droid;
 #[cfg(target_os = "android")]
 mod native_box;
 #[cfg(target_os = "android")]
+mod file_apps;
+#[cfg(target_os = "android")]
 mod picker;
 #[cfg(any(target_os = "linux", target_os = "android", windows))]
 #[cfg_attr(target_os = "android", path = "android_player.rs")]
@@ -1789,6 +1791,14 @@ impl Ctl {
         }
         self.mgr.lock_all().await;
         spell::clear_custom();
+        // Links to files handed to other apps end, and files picked from
+        // them are let go (both only ever in memory).
+        #[cfg(target_os = "android")]
+        {
+            droid::end_handed(true);
+            droid::release_all_picked();
+            file_apps::forget();
+        }
         whisker_core::stores::shred_dir(&media_dir(self.mgr.data_dir()));
         {
             // The tag filter stays as it was (its control still shows it),
@@ -2857,7 +2867,7 @@ impl Ctl {
             st.account = Some(id);
             st.room = None;
             st.reply_to = None;
-            st.pending_files.clear();
+            release_pending(std::mem::take(&mut st.pending_files));
             st.editing = None;
             st.explore = Default::default();
         }
@@ -2925,7 +2935,7 @@ impl Ctl {
                 let mut st = self.st.lock().unwrap();
                 st.room = Some(room_id.clone());
                 st.reply_to = None;
-                st.pending_files.clear();
+                release_pending(std::mem::take(&mut st.pending_files));
                 st.editing = None;
             }
             let from = match room.invite_details().await {
@@ -2949,7 +2959,7 @@ impl Ctl {
                 st.closed_spaces.remove(&room_id);
                 st.room = Some(room_id.clone());
                 st.reply_to = None;
-                st.pending_files.clear();
+                release_pending(std::mem::take(&mut st.pending_files));
                 st.editing = None;
                 st.thread = None;
             }
@@ -3001,7 +3011,7 @@ impl Ctl {
             let mut st = self.st.lock().unwrap();
             st.room = Some(room_id.clone());
             st.reply_to = None;
-            st.pending_files.clear();
+            release_pending(std::mem::take(&mut st.pending_files));
             st.editing = None;
             st.thread = None;
             st.row_limit = Some(ROWS_FIRST);
@@ -3436,7 +3446,7 @@ impl Ctl {
             let mut st = self.st.lock().unwrap();
             st.room = Some(p.room_id.clone());
             st.reply_to = None;
-            st.pending_files.clear();
+            release_pending(std::mem::take(&mut st.pending_files));
             st.editing = None;
             st.thread = None;
             st.messages.insert(key.clone(), p.messages.clone());
@@ -3634,7 +3644,25 @@ impl Ctl {
                     return;
                 };
                 self.settings_msg("Importing keys…");
-                self.settings_msg(match client.encryption().import_room_keys(path, &value).await {
+                // Picked from another app (only in memory): the import reads a
+                // file, so it gets a copy in Whisker's own folder for that
+                // long. The file is encrypted with its passphrase anyway.
+                let copy = match whisker_core::memfiles::get(&path) {
+                    Some(d) => {
+                        let tmp = self.mgr.data_dir().join(format!("keys-{}.txt", &whisker_core::vault::random_secret()[..12]));
+                        if let Err(e) = std::fs::write(&tmp, &*d) {
+                            return self.settings_msg(format!("Couldn't read the key file: {e}"));
+                        }
+                        Some(tmp)
+                    }
+                    None => None,
+                };
+                let path = copy.clone().unwrap_or(path);
+                let r = client.encryption().import_room_keys(path, &value).await;
+                if let Some(tmp) = copy {
+                    let _ = std::fs::remove_file(tmp);
+                }
+                self.settings_msg(match r {
                     Ok(r) => format!("Imported {} of {} keys. Older encrypted messages will show when you reopen a room.", r.imported_count, r.total_count),
                     Err(e) => format!("Couldn't import keys (is the passphrase right?): {e}"),
                 });
@@ -4533,7 +4561,11 @@ impl Ctl {
                 let r = room.clone();
                 tokio::spawn(async move { r.typing_notice(false).await });
             }
+            #[cfg(target_os = "android")]
+            let picked = files.clone();
             self.send_files(room, files, text, reply_to, hidden).await;
+            #[cfg(target_os = "android")]
+            droid::release_picked(&picked);
             return;
         }
         if text.is_empty() {
@@ -5209,7 +5241,7 @@ impl Ctl {
             if let Ok(i) = usize::try_from(index)
                 && i < st.pending_files.len()
             {
-                st.pending_files.remove(i);
+                release_pending(vec![st.pending_files.remove(i)]);
             }
         }
         self.show_pending_files();
@@ -5544,6 +5576,11 @@ impl Ctl {
                     self.play_media(&key, m).await;
                 }
                 Some(MediaKind::Image) => self.view_image(&key, m).await,
+                // Whisker can't show it: on Android, which app to open it
+                // with (or Save, unencrypted) is asked, never saved at once.
+                #[cfg(target_os = "android")]
+                _ => self.offer_file(&key, m, true).await,
+                #[cfg(not(target_os = "android"))]
                 _ => self.save_media(&key, m, false).await,
             },
             "forward" => self.open_forward(key, m.event_id).await,
@@ -6149,6 +6186,12 @@ impl Ctl {
         let format = image::guess_format(&bytes).ok();
         let ext = format.and_then(|f| f.extensions_str().first().copied()).unwrap_or("png");
         let mime = format.map_or("image/png", |f| f.to_mime_type()).to_owned();
+        // Shared from memory to an app picked from Whisker's own list.
+        #[cfg(target_os = "android")]
+        if action == "share" {
+            let allowed = self.settings.lock().unwrap().share_apps.clone();
+            return file_apps::offer(self.ui.clone(), allowed, format!("{name}.{ext}"), mime, bytes, false);
+        }
         let Some(path) = save_file_as("Save picture", format!("{name}.{ext}")).await else {
             #[cfg(target_os = "android")]
             self.status("Couldn't save: Whisker's own folder can't be written to.");
@@ -6157,16 +6200,6 @@ impl Ctl {
         if let Err(e) = tokio::fs::write(&path, bytes).await {
             return self.status(format!("Couldn't save: {e}"));
         }
-        #[cfg(target_os = "android")]
-        if action == "share" {
-            return match saved_android(&path, &mime).await {
-                Ok(f) => {
-                    let opened = droid::share(&f, &mime);
-                    self.status(if opened { format!("Saved to {}.", f.shown) } else { format!("Saved to {}, but the Share menu couldn't be opened.", f.shown) });
-                }
-                Err(e) => self.status(format!("Couldn't save: {e}")),
-            };
-        }
         self.status(match finish_save(&path, &mime).await {
             Ok(shown) => format!("Saved to {shown}"),
             Err(e) => format!("Couldn't save: {e}"),
@@ -6174,6 +6207,11 @@ impl Ctl {
     }
 
     async fn save_media(&self, key: &RoomKey, m: HistoryItem, share: bool) {
+        // Shared from memory to an app picked from Whisker's own list.
+        #[cfg(target_os = "android")]
+        if share {
+            return self.offer_file(key, m, false).await;
+        }
         let Some(media) = m.media else { return };
         let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
         let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
@@ -6201,21 +6239,36 @@ impl Ctl {
             }
             return self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't save: {e:#}") });
         }
-        #[cfg(target_os = "android")]
-        if share {
-            return match saved_android(&path, &mime).await {
-                Ok(f) => {
-                    let opened = droid::share(&f, &mime);
-                    self.status(if opened { format!("Saved to {}.", f.shown) } else { format!("Saved to {}, but the Share menu couldn't be opened.", f.shown) });
-                }
-                Err(e) => self.status(format!("Couldn't save: {e}")),
-            };
-        }
         let _ = share;
         self.status(match finish_save(&path, &mime).await {
             Ok(shown) => format!("Saved to {shown}"),
             Err(e) => format!("Couldn't save: {e}"),
         });
+    }
+
+    /// Downloads a file into memory and offers the apps it can go to (see
+    /// `file_apps`): to open it (`view`, Whisker can't show it) or as a
+    /// share. Nothing is written to the phone's storage unless Save is
+    /// chosen there.
+    #[cfg(target_os = "android")]
+    async fn offer_file(&self, key: &RoomKey, m: HistoryItem, view: bool) {
+        let Some(media) = m.media else { return };
+        let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
+        let name = if name.trim().is_empty() { "file".to_owned() } else { name };
+        let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
+        let Some(client) = self.mgr.client(key.0).await else { return };
+        let progress = Arc::new(whisker_core::media_fetch::Progress::default());
+        let watching = self.watch_progress(progress.clone(), |c, pct| c.status(format!("Downloading… {pct}%")));
+        self.status("Downloading…");
+        let r = self.cancellable(whisker_core::media_fetch::with_progress(progress, timeline::download_in(&client, &key.1, &media.source, None))).await;
+        watching.abort();
+        match r {
+            Ok(bytes) => {
+                let allowed = self.settings.lock().unwrap().share_apps.clone();
+                file_apps::offer(self.ui.clone(), allowed, name, mime, bytes, view);
+            }
+            Err(e) => self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't get it: {e:#}") }),
+        }
     }
 
     /// Plays a video or audio file: in the window where Whisker can (videos
@@ -6384,8 +6437,33 @@ impl Ctl {
             let _ = (here, id);
             #[cfg(not(target_os = "android"))]
             play_file(&path, kind == MediaKind::Video);
+            // The phone's own decoders can't play it: another app may (it
+            // reads it from memory; the copy kept to play is removed).
             #[cfg(target_os = "android")]
-            self.status("This phone can't play that file's format. Hold it and choose Save to open it in another app.");
+            {
+                let bytes = tokio::fs::read(&path).await.unwrap_or_default();
+                let _ = std::fs::remove_file(&path);
+                if bytes.is_empty() {
+                    return self.status("This phone can't play that file's format.");
+                }
+                let video = kind == MediaKind::Video;
+                let mime = match ext {
+                    "mp4" | "m4v" => "video/mp4",
+                    "webm" => "video/webm",
+                    "mkv" => "video/x-matroska",
+                    "mov" => "video/quicktime",
+                    "mp3" => "audio/mpeg",
+                    "ogg" | "oga" | "opus" => "audio/ogg",
+                    "m4a" => "audio/mp4",
+                    "flac" => "audio/flac",
+                    "wav" => "audio/wav",
+                    _ if video => "video/*",
+                    _ => "audio/*",
+                };
+                let name = format!("{}.{ext}", if video { "video" } else { "audio" });
+                let allowed = self.settings.lock().unwrap().share_apps.clone();
+                file_apps::offer(self.ui.clone(), allowed, name, mime.to_owned(), bytes, true);
+            }
         }
     }
 
@@ -9252,7 +9330,17 @@ async fn pick_paths(title: &'static str, exts: &'static [&'static str], multi: b
 /// Reads a file the user picks.
 async fn pick_file(title: &'static str, exts: &'static [&'static str]) -> Option<Vec<u8>> {
     let path = pick_paths(title, exts, false).await.into_iter().next()?;
-    tokio::fs::read(path).await.ok()
+    let r = whisker_core::memfiles::read(&path).await.ok();
+    release_pending(vec![path]);
+    r
+}
+
+/// Lets go of files that were waiting to be sent: those picked from
+/// another app are kept in memory until then (see `droid::pick_from_apps`).
+fn release_pending(files: Vec<PathBuf>) {
+    #[cfg(target_os = "android")]
+    droid::release_picked(&files);
+    let _ = files;
 }
 
 /// Asks which file to open.
@@ -9820,6 +9908,9 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         let c = ctl.clone();
         ui.on_set_allow_screenshots(move |b| c.set_allow_screenshots(b));
     }
+    // Android: the apps files may go to, and the sheet that offers them.
+    #[cfg(target_os = "android")]
+    file_apps::install(&ui, ctl.settings.clone(), ctl.mgr.data_dir().to_owned());
     {
         let c = ctl.clone();
         ui.on_set_typst(move |b| c.set_typst(b));
@@ -10061,6 +10152,7 @@ fn android_main(app: slint::android::AndroidApp) {
     // This activity is the one the rest of Whisker talks to (not the
     // passing one a share starts, above).
     droid::set_app(&app);
+    droid::clear_picked();
     if !shares.is_empty() {
         share::deliver(shares);
     }

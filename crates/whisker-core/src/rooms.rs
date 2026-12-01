@@ -589,7 +589,7 @@ async fn cleaned(data: Vec<u8>) -> Result<(mime_guess::Mime, Vec<u8>)> {
 pub async fn set_avatar(client: &Client, image: Option<&std::path::Path>) -> Result<()> {
     match image {
         Some(p) => {
-            let data = tokio::fs::read(p).await.context("can't read that file")?;
+            let data = crate::memfiles::read(p).await.context("can't read that file")?;
             let (mime, data) = cleaned(data).await?;
             client.account().upload_avatar(&mime, data).await?;
         }
@@ -618,7 +618,7 @@ pub async fn set_room_avatar(room: &Room, image: Option<&std::path::Path>) -> Re
     }
     match image {
         Some(p) => {
-            let data = tokio::fs::read(p).await.context("can't read that file")?;
+            let data = crate::memfiles::read(p).await.context("can't read that file")?;
             let (mime, data) = cleaned(data).await?;
             room.upload_avatar(&mime, data, None).await?;
         }

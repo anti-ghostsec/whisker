@@ -627,7 +627,9 @@ export global NativeBox {
     // How tall its text is, and whether it has the focus (from Android).
     in-out property <length> content-height;
     in-out property <bool> focused;
-    callback place(bool, length, length, length, length);
+    // The tallest its text area gets (it scrolls inside after that).
+    in-out property <length> most;
+    callback place(bool, length, length, length, length, length);
     callback style(color, color, color, length, string);
     // The text, and the cursor (a byte; -1 leaves it).
     callback set-text(string, int);
@@ -2536,12 +2538,14 @@ export component AppWindow inherits Window {
     property <length> nb-y: NativeBox.y;
     property <length> nb-w: NativeBox.w;
     property <length> nb-h: NativeBox.h;
-    function nb-place() { NativeBox.place(root.nb-shown, NativeBox.x, NativeBox.y, NativeBox.w, NativeBox.h); }
+    function nb-place() { NativeBox.place(root.nb-shown, NativeBox.x, NativeBox.y, NativeBox.w, NativeBox.h, NativeBox.most); }
     changed nb-shown => { root.nb-place(); }
     changed nb-x => { root.nb-place(); }
     changed nb-y => { root.nb-place(); }
     changed nb-w => { root.nb-place(); }
     changed nb-h => { root.nb-place(); }
+    property <length> nb-most: NativeBox.most;
+    changed nb-most => { root.nb-place(); }
     property <string> nb-hint: NativeBox.hint;
     changed nb-hint => { NativeBox.style(Theme.text, Theme.muted, Theme.accent-soft, 14px, NativeBox.hint); }
     property <color> nb-text: Theme.text;
@@ -3761,6 +3765,7 @@ export component AppWindow inherits Window {
                                 NativeBox.y = self.absolute-position.y + 10px;
                                 NativeBox.w = self.nb-w;
                                 NativeBox.h = self.nb-h;
+                                NativeBox.most = self.tallest - 20px;
                                 NativeBox.hint = root.current-room == "" ? "" : "Message " + root.current-room-name;
                                 NativeBox.fresh = true;
                                 NativeBox.alive = true;

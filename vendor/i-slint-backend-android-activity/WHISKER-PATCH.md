@@ -140,3 +140,14 @@ hears back what's typed, how tall the text is and whether it's focused.
 - Its selection menu is started in the activity's window (a window that isn't
   the activity's has nowhere to show one: `BoxFrame.startActionModeForChild`).
 - Places from Slint are from where the activity's window starts on the screen.
+
+### The message box doesn't jump, and has no magnifier
+
+- The text box inside the message box's window is only as tall as its text
+  (up to the most Whisker passes to `box_place`), measured free of the
+  window's height. While the window is still a line short after a new line or
+  a paste, the new line waits below the edge instead of the text scrolling up
+  and back down. A box that only changes height grows from its bottom until
+  its new top arrives.
+- The text box is turned 0.0001°: Android only shows its magnifier on a text
+  box that isn't rotated.

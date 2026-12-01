@@ -259,7 +259,7 @@ pub mod native_box {
 
     #[derive(Default)]
     struct Last {
-        place: Option<(bool, i32, i32, i32, i32)>,
+        place: Option<(bool, i32, i32, i32, i32, i32)>,
         style: Option<(i32, i32, i32, u32, String)>,
         /// The text as typed in the box (and as last set).
         text: Option<String>,
@@ -277,23 +277,24 @@ pub mod native_box {
     }
 
     /// Shows the box over the window at (`x`, `y`), `w` by `h` (logical
-    /// pixels, as Slint's `absolute-position`), or hides it.
-    pub fn place(shown: bool, x: f32, y: f32, w: f32, h: f32) {
+    /// pixels, as Slint's `absolute-position`), or hides it. Its text area
+    /// is never taller than `most`.
+    pub fn place(shown: bool, x: f32, y: f32, w: f32, h: f32, most: f32) {
         with_window(|win, scale| {
             // In the box's window's frame, which (like the selection
             // handles') starts where Slint's layout does, under the status bar.
             let o = win.offset.get();
             let (ox, oy) = (o.x, o.y);
             let at = if shown {
-                (true, (x * scale).round() as i32 + ox, (y * scale).round() as i32 + oy, (w * scale).round() as i32, (h * scale).round() as i32)
+                (true, (x * scale).round() as i32 + ox, (y * scale).round() as i32 + oy, (w * scale).round() as i32, (h * scale).round() as i32, (most * scale).round() as i32)
             } else {
-                (false, 0, 0, 0, 0)
+                (false, 0, 0, 0, 0, 0)
             };
             if LAST.with_borrow(|l| l.place == Some(at)) {
                 return;
             }
             LAST.with_borrow_mut(|l| l.place = Some(at));
-            let _ = win.java_helper.box_place(at.0, at.1, at.2, at.3, at.4);
+            let _ = win.java_helper.box_place(at.0, at.1, at.2, at.3, at.4, at.5);
         });
     }
 

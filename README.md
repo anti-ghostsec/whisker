@@ -269,7 +269,10 @@ operating system and the **Wisp** browser.
   the place of the message box. Encrypted messages, and rooms whose history only members may
   read, can't be shown until you join.
 - **Create rooms** (the **+** button above the room list): private and encrypted, or public
-  with an address; invite people as you create it.
+  with an address; invite people as you create it. Its **Direct message** tab starts a chat
+  with someone known only by their address (an unknown address is caught first; a chat
+  you already have with them opens instead), encrypted, and optionally with the
+  post-quantum lock.
 - **Profiles**: click anyone's picture (in chat or the member list) to open their profile
   in a side panel: picture, name, address, role, verified status, **Message**, **Verify**,
   mention, copy address, moderation and ignore.

@@ -2744,6 +2744,8 @@ export component AppWindow inherits Window {
     in-out property <string> room-info-status;
     in-out property <bool> create-open;
     in-out property <bool> create-public: false;
+    // Create a room's "Direct message" tab.
+    in-out property <bool> create-dm: false;
     in-out property <bool> create-encrypted: true;
     in-out property <bool> create-hide-state: false;
     in-out property <bool> create-pq: false;
@@ -2876,6 +2878,8 @@ export component AppWindow inherits Window {
     callback filter-models(string);
     callback filter-image-models(string);
     callback create-room(string, string, bool, string, bool, string, bool, bool);
+    // A direct message with someone by their address: (address, encrypted, post-quantum).
+    callback start-dm(string, bool, bool);
 
     callback to-background();
     // Closes what's on top (Back on Android); false when nothing is.
@@ -5704,10 +5708,20 @@ export component AppWindow inherits Window {
         if root.create-open: Overlay {
             card-width: 420px;
             dismiss => { root.create-open = false; }
-            Text { text: "Create a room"; font-size: 18px; font-weight: 800; color: Theme.text; }
-            cname := Input { placeholder: "Room name"; }
-            ctopic := Input { placeholder: "Description (optional)"; }
+            Text { text: root.create-dm ? "Message someone" : "Create a room"; font-size: 18px; font-weight: 800; color: Theme.text; }
             HorizontalLayout {
+                spacing: 4px;
+                Tab { text: "Room"; active: !root.create-dm; clicked => { root.create-dm = false; root.create-error = ""; } }
+                Tab { text: "Direct message"; active: root.create-dm; clicked => { root.create-dm = true; root.create-public = false; root.create-encrypted = true; root.create-hide-state = false; root.create-error = ""; } }
+            }
+            cuser := Input { visible: root.create-dm; height: root.create-dm ? 38px : 0; placeholder: "Their address: @name:server"; }
+            if root.create-dm: Text {
+                text: "For someone you can't tap on: paste the address they gave you. If you already have a chat with them, it opens.";
+                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            }
+            cname := Input { visible: !root.create-dm; height: root.create-dm ? 0 : 38px; placeholder: "Room name"; }
+            ctopic := Input { visible: !root.create-dm; height: root.create-dm ? 0 : 38px; placeholder: "Description (optional)"; }
+            if !root.create-dm: HorizontalLayout {
                 spacing: 4px;
                 Tab { text: "Private (invite only)"; active: !root.create-public; clicked => { root.create-public = false; root.create-encrypted = true; } }
                 Tab { text: "Public"; active: root.create-public; clicked => { root.create-public = true; root.create-encrypted = false; root.create-hide-state = false; root.create-pq = false; } }
@@ -5723,13 +5737,13 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "End-to-end encrypted"; color: Theme.text; }
-                    Text { text: "Can't be turned off later. Usually off for big public rooms."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: root.create-dm ? "Can't be turned off later." : "Can't be turned off later. Usually off for big public rooms."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-encrypted; }
             }
             // Secure room options: only for a private, encrypted room, and
             // fixed for good once it's made.
-            if !root.create-public && root.create-encrypted: HorizontalLayout {
+            if !root.create-public && root.create-encrypted && !root.create-dm: HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -5745,21 +5759,27 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "Post-quantum lock (experimental)"; color: Theme.text; }
-                    Text { text: "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: root.create-dm ? "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the chat: they need Whisker too. Always starts a new chat. Can't be turned off later." : "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-pq; }
             }
-            cinvite := Input { placeholder: "Invite (optional): @friend:server, @other:server"; }
+            cinvite := Input { visible: !root.create-dm; height: root.create-dm ? 0 : 38px; placeholder: "Invite (optional): @friend:server, @other:server"; }
             if root.create-error != "": Text { text: root.create-error; color: Theme.danger; wrap: char-wrap; }
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
                 Btn { text: "Cancel"; clicked => { root.create-open = false; } }
-                Btn {
+                if !root.create-dm: Btn {
                     text: root.busy ? "Creating…" : "Create";
                     primary: true;
                     enabled: cname.text != "" && !root.busy;
                     clicked => { root.create-room(cname.text, ctopic.text, root.create-public, calias.text, root.create-encrypted, cinvite.text, root.create-hide-state, root.create-pq); }
+                }
+                if root.create-dm: Btn {
+                    text: root.busy ? "Starting…" : "Message";
+                    primary: true;
+                    enabled: cuser.text != "" && !root.busy;
+                    clicked => { root.start-dm(cuser.text, root.create-encrypted, root.create-pq); }
                 }
             }
         }

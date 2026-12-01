@@ -105,7 +105,7 @@ async fn creates_encrypted_private_room() {
         .await;
     let room = create_room(&client, NewRoom {
         name: "Plans".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true,
-        invite: vec!["@friend:localhost".try_into().unwrap()], secure: Default::default(),
+        invite: vec!["@friend:localhost".try_into().unwrap()], secure: Default::default(), direct: false,
     }).await.unwrap();
     assert_eq!(room.room_id(), "!new:localhost");
 }

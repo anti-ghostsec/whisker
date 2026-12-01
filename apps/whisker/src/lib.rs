@@ -4069,7 +4069,7 @@ impl Ctl {
             u.set_busy(true);
             u.set_create_error(s(""));
         });
-        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite, secure }).await;
+        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite, secure, direct: false }).await;
         self.ui(|u| u.set_busy(false));
         match res {
             Ok(room) => {
@@ -4085,6 +4085,67 @@ impl Ctl {
                 let m = format!("{e:#}");
                 self.ui(move |u| u.set_create_error(s(m)));
             }
+        }
+    }
+
+    /// "Direct message" in Create a room: a chat with someone known only by
+    /// their address. An ordinary one already open with them is opened
+    /// instead; one with the post-quantum lock is always new.
+    async fn start_dm(&self, user: String, encrypted: bool, pq: bool) {
+        let Some(account) = self.st.lock().unwrap().account else { return };
+        let Some(client) = self.mgr.client(account).await else { return };
+        let fail = |c: &Self, m: String| c.ui(move |u| u.set_create_error(s(m)));
+        let user = user.trim().to_owned();
+        let user = if user.starts_with('@') || user.is_empty() { user } else { format!("@{user}") };
+        let Ok(user) = OwnedUserId::try_from(user.as_str()) else {
+            return fail(self, format!("“{user}” isn't an address like @name:server"));
+        };
+        if client.user_id() == Some(user.as_ref()) {
+            return fail(self, "That's your own address.".to_owned());
+        }
+        let pq = pq && encrypted;
+        let existing = if pq { None } else { client.get_dm_room(&user).filter(|r| r.state() != matrix_sdk::RoomState::Left) };
+        let room = match existing {
+            Some(r) => Ok(r),
+            None => {
+                self.ui(|u| {
+                    u.set_busy(true);
+                    u.set_create_error(s(""));
+                });
+                // Somebody who doesn't exist can't be invited: said before a room is made.
+                if let Err(e) = client.account().fetch_user_profile_of(&user).await {
+                    if e.as_client_api_error().is_some_and(|c| c.status_code.as_u16() == 404) {
+                        self.ui(|u| u.set_busy(false));
+                        return fail(self, format!("{user} doesn't seem to exist. Check the address."));
+                    }
+                }
+                let secure = whisker_core::secure::Kind { pq, hidden_state: false };
+                let new = whisker_core::rooms::NewRoom {
+                    name: String::new(),
+                    topic: String::new(),
+                    public: false,
+                    alias: String::new(),
+                    encrypted,
+                    invite: vec![user.clone()],
+                    secure,
+                    direct: true,
+                };
+                let r = whisker_core::rooms::create_room(&client, new).await;
+                self.ui(|u| u.set_busy(false));
+                r
+            }
+        };
+        match room {
+            Ok(room) => {
+                self.ui(|u| {
+                    u.set_create_open(false);
+                    u.set_exploring(false);
+                    u.set_pane(2);
+                    u.set_stick_bottom(true);
+                });
+                self.select_room(room.room_id().to_string()).await;
+            }
+            Err(e) => fail(self, format!("{e:#}")),
         }
     }
 
@@ -9782,6 +9843,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.set_emoji_rows(emoji_rows(&emoji::search("")));
     ui.set_quick_reactions(ModelRc::new(VecModel::from(quick_reactions())));
     on!(on_create_room, |n, t, public, alias, enc, inv, hidden, pq| create_room);
+    on!(on_start_dm, |user, enc, pq| start_dm);
     on!(on_login, |hs, u, p, t, px, ag, reg, tok| login);
     {
         let c = ctl.clone();

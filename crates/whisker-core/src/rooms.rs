@@ -143,6 +143,9 @@ pub struct NewRoom {
     pub invite: Vec<OwnedUserId>,
     /// Secure room options (docs/SECURE_ROOMS.md), fixed for good.
     pub secure: crate::secure::Kind,
+    /// A direct message with the one person invited: no name needed, and
+    /// marked as a DM for both (other apps list it with their chats).
+    pub direct: bool,
 }
 
 /// The notice a post-quantum room starts with: other apps can read it, and
@@ -166,9 +169,13 @@ pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
         return Ok(room);
     }
     crate::secure::note_kind(&room, secure);
-    if secure.hidden_state {
+    if secure.hidden_state && (!name.is_empty() || !topic.is_empty()) {
         wait_for_hidden_state(&room).await?;
+    }
+    if secure.hidden_state && !name.is_empty() {
         room.set_name(name).await.context("the room was made, but its hidden name couldn't be set; set it again in the room's settings")?;
+    }
+    if secure.hidden_state {
         if !topic.is_empty() {
             room.set_room_topic(&topic).await.context("the room was made, but its hidden topic couldn't be set; set it again in the room's settings")?;
         }
@@ -186,7 +193,14 @@ pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
 
 /// The request that makes a room.
 fn create_request(r: NewRoom) -> Result<CreateRequest> {
-    if r.name.trim().is_empty() {
+    if r.direct {
+        if r.public {
+            bail!("a direct message can't be public");
+        }
+        if r.invite.len() != 1 {
+            bail!("a direct message is with one person: give their address, like @name:server");
+        }
+    } else if r.name.trim().is_empty() {
         bail!("give the room a name");
     }
     let secure = r.secure;
@@ -198,9 +212,10 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     // A hidden name and topic are sent encrypted once the room exists: in
     // the request, the server would make them in plain text.
     if !secure.hidden_state {
-        req.name = Some(name.clone());
+        req.name = Some(name.clone()).filter(|n| !n.is_empty());
         req.topic = Some(topic.clone()).filter(|t| !t.is_empty());
     }
+    req.is_direct = r.direct;
     req.invite = r.invite;
     if secure.any() {
         let content = serde_json::json!({ crate::secure::CREATE_KEY: secure.creation() });
@@ -213,6 +228,9 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
         if !alias.is_empty() {
             req.room_alias_name = Some(alias);
         }
+    } else if r.direct {
+        // Both of you can change its settings, as in other apps' DMs.
+        req.preset = Some(RoomPreset::TrustedPrivateChat);
     } else {
         req.preset = Some(RoomPreset::PrivateChat);
     }
@@ -875,7 +893,7 @@ mod secure_room_tests {
     use super::*;
 
     fn new(secure: crate::secure::Kind) -> NewRoom {
-        NewRoom { name: "Leak planning".into(), topic: "Thursday".into(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure }
+        NewRoom { name: "Leak planning".into(), topic: "Thursday".into(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure, direct: false }
     }
 
     /// A hidden name and topic never reach the server in plain text, and
@@ -902,5 +920,24 @@ mod secure_room_tests {
         assert!(create_request(NewRoom { encrypted: false, ..new(k) }).is_err());
         // An ordinary room says nothing of it.
         assert!(create_request(new(Default::default())).unwrap().creation_content.is_none());
+    }
+
+    /// A direct message needs no name, is with exactly one person, and is
+    /// marked as one.
+    #[test]
+    fn direct_messages() {
+        let friend: OwnedUserId = "@friend:localhost".try_into().unwrap();
+        let dm = NewRoom { name: String::new(), topic: String::new(), invite: vec![friend.clone()], direct: true, ..new(Default::default()) };
+        let req = create_request(dm).unwrap();
+        assert!(req.is_direct);
+        assert!(req.name.is_none());
+        assert_eq!(req.invite, vec![friend.clone()]);
+        assert!(matches!(req.preset, Some(RoomPreset::TrustedPrivateChat)));
+        let enc: serde_json::Value = serde_json::from_str(req.initial_state[0].json().get()).unwrap();
+        assert_eq!(enc["type"], "m.room.encryption");
+        assert!(create_request(NewRoom { name: String::new(), invite: Vec::new(), direct: true, ..new(Default::default()) }).is_err());
+        assert!(create_request(NewRoom { invite: vec![friend.clone(), friend], direct: true, ..new(Default::default()) }).is_err());
+        // A room still needs its name.
+        assert!(create_request(NewRoom { name: String::new(), ..new(Default::default()) }).is_err());
     }
 }

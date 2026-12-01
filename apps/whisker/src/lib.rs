@@ -5579,7 +5579,7 @@ impl Ctl {
                 // Whisker can't show it: on Android, which app to open it
                 // with (or Save, unencrypted) is asked, never saved at once.
                 #[cfg(target_os = "android")]
-                _ => self.offer_file(&key, m, true).await,
+                _ => self.offer_file(&key, m, file_apps::How::View).await,
                 #[cfg(not(target_os = "android"))]
                 _ => self.save_media(&key, m, false).await,
             },
@@ -6186,11 +6186,13 @@ impl Ctl {
         let format = image::guess_format(&bytes).ok();
         let ext = format.and_then(|f| f.extensions_str().first().copied()).unwrap_or("png");
         let mime = format.map_or("image/png", |f| f.to_mime_type()).to_owned();
-        // Shared from memory to an app picked from Whisker's own list.
+        // Shared from memory to an app picked from Whisker's own list; a
+        // save is asked first, with sending it to an app offered instead.
         #[cfg(target_os = "android")]
-        if action == "share" {
+        if action == "share" || action == "save" {
             let allowed = self.settings.lock().unwrap().share_apps.clone();
-            return file_apps::offer(self.ui.clone(), allowed, format!("{name}.{ext}"), mime, bytes, false);
+            let how = if action == "share" { file_apps::How::Share } else { file_apps::How::Save };
+            return file_apps::offer(self.ui.clone(), allowed, format!("{name}.{ext}"), mime, bytes, how);
         }
         let Some(path) = save_file_as("Save picture", format!("{name}.{ext}")).await else {
             #[cfg(target_os = "android")]
@@ -6207,51 +6209,46 @@ impl Ctl {
     }
 
     async fn save_media(&self, key: &RoomKey, m: HistoryItem, share: bool) {
-        // Shared from memory to an app picked from Whisker's own list.
+        // Shared from memory to an app picked from Whisker's own list. A save
+        // is asked first: the copy isn't encrypted, so sending it to an app
+        // is offered instead.
         #[cfg(target_os = "android")]
-        if share {
-            return self.offer_file(key, m, false).await;
-        }
-        let Some(media) = m.media else { return };
-        let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
-        let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
-        let Some(path) = save_file_as("Save file", name).await else {
-            #[cfg(target_os = "android")]
-            self.status("Couldn't save: Whisker's own folder can't be written to.");
-            return;
-        };
-        let Some(client) = self.mgr.client(key.0).await else { return };
-        let progress = Arc::new(whisker_core::media_fetch::Progress::default());
-        let watching = self.watch_progress(progress.clone(), |c, pct| c.status(format!("Downloading… {pct}%")));
-        self.status("Downloading…");
-        let r = self
-            .cancellable(async {
-                let bytes = whisker_core::media_fetch::with_progress(progress, timeline::download_in(&client, &key.1, &media.source, None)).await?;
-                tokio::fs::write(&path, bytes).await?;
-                anyhow::Ok(())
-            })
-            .await;
-        watching.abort();
-        if let Err(e) = r {
-            #[cfg(target_os = "android")]
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::remove_dir_all(dir);
+        return self.offer_file(key, m, if share { file_apps::How::Share } else { file_apps::How::Save }).await;
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(media) = m.media else { return };
+            let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
+            let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
+            let Some(path) = save_file_as("Save file", name).await else { return };
+            let Some(client) = self.mgr.client(key.0).await else { return };
+            let progress = Arc::new(whisker_core::media_fetch::Progress::default());
+            let watching = self.watch_progress(progress.clone(), |c, pct| c.status(format!("Downloading… {pct}%")));
+            self.status("Downloading…");
+            let r = self
+                .cancellable(async {
+                    let bytes = whisker_core::media_fetch::with_progress(progress, timeline::download_in(&client, &key.1, &media.source, None)).await?;
+                    tokio::fs::write(&path, bytes).await?;
+                    anyhow::Ok(())
+                })
+                .await;
+            watching.abort();
+            if let Err(e) = r {
+                return self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't save: {e:#}") });
             }
-            return self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't save: {e:#}") });
+            let _ = share;
+            self.status(match finish_save(&path, &mime).await {
+                Ok(shown) => format!("Saved to {shown}"),
+                Err(e) => format!("Couldn't save: {e}"),
+            });
         }
-        let _ = share;
-        self.status(match finish_save(&path, &mime).await {
-            Ok(shown) => format!("Saved to {shown}"),
-            Err(e) => format!("Couldn't save: {e}"),
-        });
     }
 
     /// Downloads a file into memory and offers the apps it can go to (see
-    /// `file_apps`): to open it (`view`, Whisker can't show it) or as a
-    /// share. Nothing is written to the phone's storage unless Save is
-    /// chosen there.
+    /// `file_apps`): to open it (Whisker can't show it), as a share, or
+    /// to confirm a save. Nothing is written to the phone's storage unless
+    /// Save is chosen there.
     #[cfg(target_os = "android")]
-    async fn offer_file(&self, key: &RoomKey, m: HistoryItem, view: bool) {
+    async fn offer_file(&self, key: &RoomKey, m: HistoryItem, how: file_apps::How) {
         let Some(media) = m.media else { return };
         let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
         let name = if name.trim().is_empty() { "file".to_owned() } else { name };
@@ -6265,7 +6262,7 @@ impl Ctl {
         match r {
             Ok(bytes) => {
                 let allowed = self.settings.lock().unwrap().share_apps.clone();
-                file_apps::offer(self.ui.clone(), allowed, name, mime, bytes, view);
+                file_apps::offer(self.ui.clone(), allowed, name, mime, bytes, how);
             }
             Err(e) => self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't get it: {e:#}") }),
         }
@@ -6462,7 +6459,7 @@ impl Ctl {
                 };
                 let name = format!("{}.{ext}", if video { "video" } else { "audio" });
                 let allowed = self.settings.lock().unwrap().share_apps.clone();
-                file_apps::offer(self.ui.clone(), allowed, name, mime.to_owned(), bytes, true);
+                file_apps::offer(self.ui.clone(), allowed, name, mime.to_owned(), bytes, file_apps::How::View);
             }
         }
     }

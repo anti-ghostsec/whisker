@@ -17,6 +17,18 @@ use std::sync::{Arc, Mutex};
 /// Icons' size, in pixels.
 pub const ICON_PX: i32 = 96;
 
+/// Why a file is offered to other apps.
+#[derive(Clone, Copy, PartialEq)]
+pub enum How {
+    /// Whisker can't show it: open it with an app, or save it.
+    View,
+    /// Shared.
+    Share,
+    /// "Save" was asked for: saving is confirmed here, with sending it to an
+    /// app (which keeps it off the phone's storage) offered instead.
+    Save,
+}
+
 /// A file waiting for the user to pick an app.
 struct Offer {
     name: String,
@@ -139,10 +151,12 @@ pub fn install(ui: &AppWindow, settings: Arc<Mutex<AppSettings>>, data_dir: Path
     }
 }
 
-/// Offers the apps a file can go to: to open it (`view`: Whisker can't
-/// show it; saving it is offered too), or as a share. `allowed` are the
-/// packages ticked in Settings (empty: any).
-pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: String, bytes: Vec<u8>, view: bool) {
+/// Offers the apps a file can go to: to open it (Whisker can't show it;
+/// saving it is offered too), as a share, or instead of saving it (saving
+/// is asked there). `allowed` are the packages ticked in Settings (empty:
+/// any).
+pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: String, bytes: Vec<u8>, how: How) {
+    let view = how == How::View;
     std::thread::spawn(move || {
         let mut targets = crate::droid::file_targets(view, &mime);
         // Nothing takes that type by name (application/octet-stream, say):
@@ -155,11 +169,15 @@ pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: Stri
         }
         let icons: Vec<Option<Vec<u8>>> = targets.iter().map(|t| crate::droid::app_icon(&t.id, ICON_PX)).collect();
         let list: Vec<(String, String, Option<Vec<u8>>)> = targets.iter().zip(icons).map(|(t, i)| (t.id.clone(), t.name.clone(), i)).collect();
-        let title = if view { format!("Open {name} with") } else { format!("Send {name} to") };
-        let note = if view {
-            "Whisker can't show this file itself. The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. Save to Download keeps an unencrypted copy other apps can read."
-        } else {
-            "The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. It can keep its own copy."
+        let title = match how {
+            How::View => format!("Open {name} with"),
+            How::Share => format!("Send {name} to"),
+            How::Save => format!("Save {name} to the phone?"),
+        };
+        let note = match how {
+            How::View => "Whisker can't show this file itself. The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. Save to Download keeps an unencrypted copy other apps can read.",
+            How::Share => "The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. It can keep its own copy.",
+            How::Save => "A saved copy is not encrypted: other apps, and anyone who gets into the phone, can read it, and it stays after Whisker locks. To keep it off the phone's storage, send it to an app below instead (it reads it from Whisker's memory, and can keep its own copy).",
         };
         *OFFER.lock().unwrap() = Some(Offer { name, mime, bytes, view, targets });
         let _ = ui.upgrade_in_event_loop(move |u| {
@@ -176,6 +194,7 @@ pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: Stri
             g.set_title(title.into());
             g.set_note(note.into());
             g.set_view(view);
+            g.set_saving(how == How::Save);
             g.set_offered(ModelRc::new(VecModel::from(offered)));
             g.set_offering(true);
             u.set_status("".into());

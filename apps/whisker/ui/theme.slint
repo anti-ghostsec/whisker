@@ -110,6 +110,8 @@ export global FileApps {
     callback cancel();
     // "From an app…": the apps files can be picked from.
     in-out property <bool> sourcing;
+    // The offer is a "Save" being confirmed.
+    in-out property <bool> saving;
     in-out property <[AppChoice]> sources;
     callback source(int);
 }

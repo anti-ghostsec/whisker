@@ -143,7 +143,8 @@ operating system and the **Wisp** browser.
   the apps ticked in Settings → General → Apps files can go to, when any are. The app gets
   a link read straight from Whisker's memory, so nothing unencrypted lands on the phone; it
   ends when Whisker locks, or after half an hour. Nothing is saved to Download unless you
-  choose Save (it says the copy isn't encrypted).
+  confirm it: Save (in a chat, the viewer, or the room's file list, which has Share too)
+  first says the copy won't be encrypted and offers sending it to an app instead.
 - **Share to Whisker** from other apps: files, pictures, text and links. Whisker asks which
   account should send it (skipped if you only have one), then which room, and opens that
   room straight away while the files go in the background: the status line counts them,

@@ -351,6 +351,7 @@ component FileEntry inherits Rectangle {
                 activated => { root.act("open-file", root.file.id); }
             }
             if !root.is-link: MenuItem { title: "Save"; activated => { root.act("save", root.file.id); } }
+            if !root.is-link && Prefs.touch: MenuItem { title: "Share…"; activated => { root.act("share", root.file.id); } }
             MenuItem { title: "Forward…"; activated => { root.act("forward", root.file.id); } }
             MenuSeparator {}
             MenuItem { title: "Go to in chat"; activated => { root.act("show-in-chat", root.file.id); } }
@@ -5394,7 +5395,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                if FileApps.view: Btn { text: "Save to Download"; clicked => { FileApps.save(); } }
+                if FileApps.view || FileApps.saving: Btn { text: FileApps.saving ? "Save anyway" : "Save to Download"; clicked => { FileApps.save(); } }
                 Btn { text: "Cancel"; clicked => { FileApps.cancel(); } }
             }
         }

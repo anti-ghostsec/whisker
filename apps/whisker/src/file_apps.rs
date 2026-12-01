@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Icons' size, in pixels.
-const ICON_PX: i32 = 96;
+pub const ICON_PX: i32 = 96;
 
 /// A file waiting for the user to pick an app.
 struct Offer {
@@ -29,7 +29,7 @@ struct Offer {
 static OFFER: Mutex<Option<Offer>> = Mutex::new(None);
 
 /// An icon read by [`crate::droid::app_icon`], as a picture.
-fn picture(rgba: Option<Vec<u8>>) -> Image {
+pub fn picture(rgba: Option<Vec<u8>>) -> Image {
     rgba.map(|p| Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p, ICON_PX as u32, ICON_PX as u32))).unwrap_or_default()
 }
 

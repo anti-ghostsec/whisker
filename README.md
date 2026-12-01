@@ -135,7 +135,9 @@ operating system and the **Wisp** browser.
   photos and videos open as a grid (a tick marks what's picked), others as a list with a
   small picture beside each file; the button above switches between the two.
   "From an app…" picks from another app instead (Files, a gallery, or a vault such as
-  Enclave): what it gives is kept in memory only, never copied to the phone's storage.
+  Enclave), from Whisker's own list of them, opened directly (Android's chooser would open
+  its Files app, which inside a Secure Folder shows only Recent). What it gives is kept in
+  memory only, never copied to the phone's storage.
 - **Files to other apps on Android, from memory.** Share (and opening a file Whisker can't
   show, or a video the phone can't play) lists apps only, never people or chats, and only
   the apps ticked in Settings → General → Apps files can go to, when any are. The app gets

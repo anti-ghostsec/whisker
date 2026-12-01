@@ -108,6 +108,10 @@ export global FileApps {
     callback pick(int);
     callback save();
     callback cancel();
+    // "From an app…": the apps files can be picked from.
+    in-out property <bool> sourcing;
+    in-out property <[AppChoice]> sources;
+    callback source(int);
 }
 
 export global Prefs {

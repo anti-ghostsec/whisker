@@ -66,8 +66,9 @@ android:
           authorities: io.github.antighostsec.whisker.files
           exported: false
           grant_uri_permissions: true
-    # The apps Whisker may list to send or open a file with (Android 11 and
-    # later show an app only those its manifest says it looks for).
+    # The apps Whisker may list to send or open a file with, or pick one
+    # from (Android 11 and later show an app only those its manifest says it
+    # looks for).
     queries:
       intents:
         - actions:
@@ -79,3 +80,10 @@ android:
           data:
             - scheme: content
               mime_type: "*/*"
+        # The apps files can be picked from ("From an app…").
+        - actions:
+            - android.intent.action.GET_CONTENT
+          categories:
+            - android.intent.category.OPENABLE
+          data:
+            - mime_type: "*/*"

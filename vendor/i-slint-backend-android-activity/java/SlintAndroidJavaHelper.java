@@ -1620,8 +1620,18 @@ public class SlintAndroidJavaHelper {
             get.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, getIntent().getBooleanExtra("multi", false));
             String[] mimes = getIntent().getStringArrayExtra("mimes");
             if (mimes != null && mimes.length > 0) get.putExtra(android.content.Intent.EXTRA_MIME_TYPES, mimes);
+            // The app the user picked from Whisker's own list ("package/activity"): opened
+            // directly. Android's chooser would open its Files app when that's the only one,
+            // and in a Secure Folder that shows nothing but Recent.
+            String target = getIntent().getStringExtra("target");
             try {
-                startActivityForResult(android.content.Intent.createChooser(get, getIntent().getStringExtra("title")), 1);
+                if (target != null) {
+                    int slash = target.indexOf('/');
+                    get.setClassName(target.substring(0, slash), target.substring(slash + 1));
+                    startActivityForResult(get, 1);
+                } else {
+                    startActivityForResult(android.content.Intent.createChooser(get, getIntent().getStringExtra("title")), 1);
+                }
             } catch (Exception e) {
                 Log.w("Whisker", "no app to pick files from", e);
                 deliver(new int[0], new String[0]);
@@ -1699,10 +1709,11 @@ public class SlintAndroidJavaHelper {
     }
 
     /** Opens the list of apps to pick files from (see {@link Pick}). */
-    public static void pickFromApps(Activity a, String title, boolean multi, String[] mimes) {
+    public static void pickFromApps(Activity a, String title, boolean multi, String[] mimes, String target) {
         Pick.sPicked.clear();
         android.content.Intent i = new android.content.Intent(a, Pick.class);
         i.putExtra("title", title);
+        i.putExtra("target", target);
         i.putExtra("multi", multi);
         i.putExtra("mimes", mimes);
         a.runOnUiThread(() -> {
@@ -1867,6 +1878,21 @@ public class SlintAndroidJavaHelper {
         List<android.content.pm.ResolveInfo> found = pm.queryIntentActivities(targetsIntent(a, view, mime), 0);
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         for (android.content.pm.ResolveInfo r : found) {
+            android.content.pm.ActivityInfo ai = r.activityInfo;
+            if (ai == null || ai.packageName.equals(a.getPackageName())) continue;
+            out.add(ai.packageName + "/" + ai.name + "\n" + r.loadLabel(pm));
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** The apps files can be picked from (Enclave, a gallery, Files…): "package/activity" then its name. */
+    public static String[] pickSources(Activity a) {
+        android.content.Intent get = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
+        get.setType("*/*");
+        get.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(get, 0)) {
             android.content.pm.ActivityInfo ai = r.activityInfo;
             if (ai == null || ai.packageName.equals(a.getPackageName())) continue;
             out.add(ai.packageName + "/" + ai.name + "\n" + r.loadLabel(pm));

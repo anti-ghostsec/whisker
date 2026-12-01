@@ -491,10 +491,11 @@ static PICKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new()
 /// gets a path of its own name in Whisker's folder that doesn't exist on
 /// disk: what sends or reads picked files by path finds it in memory (see
 /// `whisker_core::memfiles`). [`release_picked`] lets it go.
-pub fn pick_from_apps(title: &str, multi: bool, mimes: &[&str]) -> Vec<PathBuf> {
+pub fn pick_from_apps(title: &str, multi: bool, mimes: &[&str], target: &str) -> Vec<PathBuf> {
     let got = with_env(|env, activity| {
         let class = helper(env, activity, "SlintAndroidJavaHelper")?;
         let title = env.new_string(title)?;
+        let target = env.new_string(target)?;
         let kinds = env.new_object_array(mimes.len() as i32, "java/lang/String", JObject::null())?;
         for (i, m) in mimes.iter().enumerate() {
             let m = env.new_string(m)?;
@@ -503,8 +504,8 @@ pub fn pick_from_apps(title: &str, multi: bool, mimes: &[&str]) -> Vec<PathBuf> 
         env.call_static_method(
             &class,
             "pickFromApps",
-            "(Landroid/app/Activity;Ljava/lang/String;Z[Ljava/lang/String;)V",
-            &[JValue::Object(activity), JValue::Object(&title), JValue::Bool(multi.into()), JValue::Object(&kinds)],
+            "(Landroid/app/Activity;Ljava/lang/String;Z[Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(activity), JValue::Object(&title), JValue::Bool(multi.into()), JValue::Object(&kinds), JValue::Object(&target)],
         )?;
         let answer = env.call_static_method(&class, "awaitPicked", "()[Ljava/lang/Object;", &[])?.l()?;
         let answer = JObjectArray::from(answer);
@@ -673,6 +674,21 @@ pub fn file_targets(view: bool, mime: &str) -> Vec<Target> {
     .into_iter()
     .map(|(id, name)| Target { id, name })
     .collect()
+}
+
+/// The apps files can be picked from (Enclave, a gallery, Files…), by name.
+pub fn pick_sources() -> Vec<Target> {
+    let mut v: Vec<Target> = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let arr = env.call_static_method(&class, "pickSources", "(Landroid/app/Activity;)[Ljava/lang/String;", &[JValue::Object(activity)])?.l()?;
+        lines(env, arr)
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(id, name)| Target { id, name })
+    .collect();
+    v.sort_by_key(|t| t.name.to_lowercase());
+    v
 }
 
 /// Every app files can be sent to or opened with, for Settings: package

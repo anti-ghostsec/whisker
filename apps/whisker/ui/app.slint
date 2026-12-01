@@ -2886,6 +2886,7 @@ export component AppWindow inherits Window {
         if root.viewer-menu { root.viewer-menu = false; return true; }
         if root.viewer-open { root.viewer-open = false; return true; }
         if root.emoji-open { root.emoji-open = false; return true; }
+        if FileApps.sourcing { FileApps.sourcing = false; return true; }
         if root.picker-open { root.picker-finish(false); return true; }
         if FileApps.offering { FileApps.cancel(); return true; }
         if FileApps.choosing { FileApps.choosing = false; return true; }
@@ -5395,6 +5396,40 @@ export component AppWindow inherits Window {
                 alignment: end;
                 if FileApps.view: Btn { text: "Save to Download"; clicked => { FileApps.save(); } }
                 Btn { text: "Cancel"; clicked => { FileApps.cancel(); } }
+            }
+        }
+
+        // "From an app…": which app to pick files from. Opened straight
+        // away, not through Android's Files app (in a Secure Folder that
+        // shows only Recent).
+        if FileApps.sourcing: Overlay {
+            card-width: 440px;
+            dismiss => { FileApps.sourcing = false; }
+            Text { text: "Pick from"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text {
+                text: "What you pick is kept in Whisker's memory, never copied to the phone's storage. Enclave is listed once \"Let apps pick files from Enclave\" is on in its Settings.";
+                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            }
+            if FileApps.sources.length > 0: ListView {
+                height: min(FileApps.sources.length * 56px, max(112px, root.height - Safe.top - Safe.bottom - 300px));
+                for a[i] in FileApps.sources: Rectangle {
+                    height: 56px;
+                    border-radius: 8px;
+                    background: source-ta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        VerticalLayout { alignment: center; Image { source: a.icon; width: 36px; height: 36px; } }
+                        Text { text: a.name; color: Theme.text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    source-ta := TouchArea { mouse-cursor: pointer; clicked => { FileApps.source(i); } }
+                }
+            }
+            if FileApps.sources.length == 0: Text { text: "No app on this phone gives files to others."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                Btn { text: "Cancel"; clicked => { FileApps.sourcing = false; } }
             }
         }
 

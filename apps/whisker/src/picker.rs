@@ -113,6 +113,8 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The apps "From an app…" listed, in order.
+static SOURCES: Mutex<Vec<crate::droid::Target>> = Mutex::new(Vec::new());
 static UI: OnceLock<Weak<AppWindow>> = OnceLock::new();
 
 /// Wires the list's buttons.
@@ -156,13 +158,37 @@ pub fn install(ui: &AppWindow) {
         }
     });
     ui.on_picker_all_files(crate::droid::ask_all_files);
-    // Another app picks instead: the list closes and its answer is this
-    // one's. What comes back is only ever in memory (see droid).
+    // Another app picks instead: Whisker's own list of them first (not
+    // Android's chooser, which opens its Files app when that's the only one,
+    // and in a Secure Folder that shows only Recent). The chosen app opens
+    // over Whisker; its answer is this list's. What comes back is only ever
+    // in memory (see droid).
     let w = ui.as_weak();
     ui.on_picker_apps(move || {
+        let w = w.clone();
+        std::thread::spawn(move || {
+            let sources = crate::droid::pick_sources();
+            let icons: Vec<Option<Vec<u8>>> = sources.iter().map(|t| crate::droid::app_icon(&t.id, crate::file_apps::ICON_PX)).collect();
+            *SOURCES.lock().unwrap() = sources.clone();
+            let _ = w.upgrade_in_event_loop(move |u| {
+                let rows: Vec<crate::AppChoice> = sources
+                    .into_iter()
+                    .zip(icons)
+                    .map(|(t, px)| crate::AppChoice { id: t.id.into(), name: t.name.into(), on: false, icon: crate::file_apps::picture(px) })
+                    .collect();
+                let g = u.global::<crate::FileApps>();
+                g.set_sources(ModelRc::new(VecModel::from(rows)));
+                g.set_sourcing(true);
+            });
+        });
+    });
+    let w = ui.as_weak();
+    ui.global::<crate::FileApps>().on_source(move |i| {
+        let Some(target) = SOURCES.lock().unwrap().get(i as usize).map(|t| t.id.clone()) else { return };
         let Some(mut st) = STATE.lock().unwrap().take() else { return };
         let Some(tx) = st.done.take() else { return };
         if let Some(u) = w.upgrade() {
+            u.global::<crate::FileApps>().set_sourcing(false);
             u.set_picker_open(false);
         }
         let title = w.upgrade().map(|u| u.get_picker_title().to_string()).unwrap_or_default();
@@ -170,7 +196,7 @@ pub fn install(ui: &AppWindow) {
         let multi = st.multi;
         std::thread::spawn(move || {
             let kinds: Vec<&str> = mimes.iter().map(String::as_str).collect();
-            let _ = tx.send(crate::droid::pick_from_apps(&title, multi, &kinds));
+            let _ = tx.send(crate::droid::pick_from_apps(&title, multi, &kinds, &target));
         });
     });
 }

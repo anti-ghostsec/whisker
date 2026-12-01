@@ -4074,6 +4074,11 @@ impl Ctl {
         self.ui(|u| u.set_busy(false));
         match res {
             Ok(room) => {
+                // Some servers encrypt every new room whatever was asked:
+                // said, so nobody thinks it's readable without keys.
+                if !encrypted && room.latest_encryption_state().await.is_ok_and(|s| s.is_encrypted()) {
+                    self.status("Your server encrypted this room anyway (it's set to encrypt every new room). Encryption can't be turned off once it's on.");
+                }
                 self.ui(|u| {
                     u.set_create_open(false);
                     u.set_exploring(false);

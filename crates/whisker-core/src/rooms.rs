@@ -228,6 +228,16 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
         if !alias.is_empty() {
             req.room_alias_name = Some(alias);
         }
+    } else if !r.encrypted {
+        // Servers set to encrypt invite-only rooms by default (Synapse's
+        // and anoncat's `encryption_enabled_by_default_for_room_type:
+        // invite`) go by the preset, whatever the request asks: a private
+        // room asked for without encryption came out encrypted. So it's
+        // made with the public preset and made invite-only in its first
+        // state instead; it isn't listed (the visibility stays private).
+        req.preset = Some(RoomPreset::PublicChat);
+        let ev = serde_json::json!({ "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } });
+        req.initial_state.push(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&ev)?));
     } else if r.direct {
         // Both of you can change its settings, as in other apps' DMs.
         req.preset = Some(RoomPreset::TrustedPrivateChat);
@@ -240,7 +250,7 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
             content["io.element.msc4362.encrypt_state_events"] = true.into();
         }
         let ev = serde_json::json!({ "type": "m.room.encryption", "state_key": "", "content": content });
-        req.initial_state = vec![matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&ev)?)];
+        req.initial_state.push(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&ev)?));
     }
     Ok(req)
 }
@@ -920,6 +930,21 @@ mod secure_room_tests {
         assert!(create_request(NewRoom { encrypted: false, ..new(k) }).is_err());
         // An ordinary room says nothing of it.
         assert!(create_request(new(Default::default())).unwrap().creation_content.is_none());
+    }
+
+    /// A private room asked for without encryption isn't made with a preset
+    /// servers encrypt by default, but is still invite-only and unlisted.
+    #[test]
+    fn unencrypted_private_rooms_stay_unencrypted() {
+        let req = create_request(NewRoom { encrypted: false, ..new(Default::default()) }).unwrap();
+        assert!(matches!(req.preset, Some(RoomPreset::PublicChat)));
+        assert!(matches!(req.visibility, Visibility::Private));
+        let states: Vec<serde_json::Value> = req.initial_state.iter().map(|e| serde_json::from_str(e.json().get()).unwrap()).collect();
+        assert!(states.iter().any(|e| e["type"] == "m.room.join_rules" && e["content"]["join_rule"] == "invite"));
+        assert!(!states.iter().any(|e| e["type"] == "m.room.encryption"));
+        // Encrypted ones are made as before.
+        let req = create_request(new(Default::default())).unwrap();
+        assert!(matches!(req.preset, Some(RoomPreset::PrivateChat)));
     }
 
     /// A direct message needs no name, is with exactly one person, and is

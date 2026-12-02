@@ -281,9 +281,24 @@ pub async fn enable_recovery(client: &Client) -> Result<Option<String>> {
     let r = client.encryption().recovery();
     match r.state() {
         RecoveryState::Enabled => Ok(None),
-        RecoveryState::Incomplete => bail!("a recovery key already exists for this account; enter it under \"Read older encrypted messages\""),
+        // One exists but isn't known here (lost, or made before a reset): a
+        // new one replaces it.
+        RecoveryState::Incomplete => new_recovery_key(client).await.map(Some),
         _ => Ok(Some(r.enable().wait_for_backups_to_upload().await?)),
     }
+}
+
+/// Replaces the account's recovery key with a new one, made here: the old
+/// one stops working (one kept from before a reset never worked anyway).
+/// Needs this session to hold the account's signing keys, which a verified
+/// session gets from the session it verified with, or the new key couldn't
+/// unlock them.
+pub async fn new_recovery_key(client: &Client) -> Result<String> {
+    let complete = client.encryption().cross_signing_status().await.is_some_and(|s| s.is_complete());
+    if !complete {
+        bail!("this session doesn't hold your account's signing keys yet. Verify it with another session first (or wait a minute after verifying), then try again");
+    }
+    Ok(client.encryption().recovery().reset_key().await?)
 }
 
 /// Whether a recovery key is set up and unlocked on this session.

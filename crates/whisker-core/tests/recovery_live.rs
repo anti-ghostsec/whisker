@@ -40,5 +40,20 @@ async fn recovery_key_verifies_a_new_login() {
         eprintln!("{what}: recover → {r:?}; verified before {before}, after {after}");
         b.matrix_auth().logout().await.ok();
     }
+
+    // A new key made on a verified session: the old one stops working, the
+    // new one verifies a fresh login.
+    let new_key = whisker_core::verify::new_recovery_key(&a).await.unwrap();
+    assert_ne!(new_key, key);
+    let b = login(&hs, &user, &pass).await;
+    let old = b.encryption().recovery().recover(&key).await;
+    eprintln!("old key after a new one: {old:?}");
+    assert!(old.is_err(), "the old key still works");
+    b.encryption().recovery().recover(&new_key).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let after = whisker_core::verify::own_session(&b).await;
+    eprintln!("new key: verified after {after}");
+    assert_eq!(after, 2);
+    b.matrix_auth().logout().await.ok();
     a.matrix_auth().logout().await.ok();
 }

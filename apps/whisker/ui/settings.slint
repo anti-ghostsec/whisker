@@ -1162,7 +1162,16 @@ component AccountPage inherits VerticalLayout {
             Text { text: "Write this down and keep it safe. It isn't shown again."; color: Theme.danger; font-weight: 700; wrap: word-wrap; }
             Input { text: root.account.recovery-key; read-only: true; }
         }
-        if root.account.recovery-key == "" && root.account.recovery-on: Text { text: "✓ Set up"; color: Theme.ok; font-weight: 700; }
+        if root.account.recovery-key == "" && root.account.recovery-on: HorizontalLayout {
+            alignment: start;
+            spacing: 12px;
+            Text { text: "✓ Set up"; color: Theme.ok; font-weight: 700; vertical-alignment: center; }
+            Btn { text: "Make a new recovery key"; clicked => { root.profile-edit("new-recovery", root.account.id, ""); } }
+        }
+        if root.account.recovery-key == "": Text {
+            text: "Lost it, or kept one from before a reset (that one doesn't work)? Make a new one here: the old one stops working.";
+            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+        }
         if root.account.recovery-key == "" && !root.account.recovery-on: HorizontalLayout {
             alignment: start;
             Btn { text: "Make a recovery key"; clicked => { root.profile-edit("make-recovery", root.account.id, ""); } }

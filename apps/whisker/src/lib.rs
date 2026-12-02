@@ -3706,6 +3706,16 @@ impl Ctl {
                 }
                 return;
             }
+            "new-recovery" => {
+                self.settings_msg("Making a new recovery key…");
+                let key = whisker_core::verify::new_recovery_key(&client).await;
+                self.open_settings(format!("account:{aid}")).await;
+                match key {
+                    Ok(k) => self.show_recovery_key(Some(k)),
+                    Err(e) => self.settings_msg(format!("Couldn't make a new recovery key: {e:#}")),
+                }
+                return;
+            }
             "verify-self" => {
                 let Some(me) = client.user_id().map(ToOwned::to_owned) else { return };
                 self.ui(|u| {

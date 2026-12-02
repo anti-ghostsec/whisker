@@ -2253,7 +2253,14 @@ impl AccountManager {
     /// Unlocks server-side key backup so older encrypted messages can be read.
     pub async fn recover(&self, account: AccountId, recovery_key: &str) -> Result<()> {
         let c = self.client(account).await.ok_or_else(|| anyhow!("no such account"))?;
-        c.encryption().recovery().recover(recovery_key.trim()).await?;
+        c.encryption().recovery().recover(recovery_key.trim()).await.map_err(|e| {
+            // The SDK's word for a key that isn't this account's current one.
+            if format!("{e:?}").contains("MacError") {
+                anyhow!("that isn't this account's current recovery key (one kept from before a reset stops working). Make a new one on a session that's verified: Settings → the account → Recovery key → Make a new recovery key")
+            } else {
+                e.into()
+            }
+        })?;
         Ok(())
     }
 

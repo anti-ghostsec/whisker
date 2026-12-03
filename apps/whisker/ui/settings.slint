@@ -321,6 +321,8 @@ component GeneralPage inherits VerticalLayout {
     callback create-hidden(string);
     callback delete-hidden(string);
     callback lock-hidden();
+    // Destroys every vault that isn't open (a hidden one whose passphrase is forgotten).
+    callback wipe-unopened();
     callback new-ai();
     // Which group of settings shows (the page got too long for one).
     in-out property <string> tab: "general";
@@ -929,6 +931,7 @@ component GeneralPage inherits VerticalLayout {
     }
     if root.tab == "privacy": hidden-card := Card {
         in-out property <bool> confirm-delete: false;
+        in-out property <bool> confirm-wipe: false;
         title: "Hidden vaults";
         subtitle: "Accounts in a hidden vault only appear after you enter its own passphrase, and disappear when you lock. Nothing in your main vault mentions them.";
         hidden-pass := Input { password: true; placeholder: "Hidden vault passphrase"; }
@@ -957,6 +960,28 @@ component GeneralPage inherits VerticalLayout {
                 danger: true;
                 enabled: hidden-pass.text != "" || Keyfiles.hidden.length > 0;
                 clicked => { root.delete-hidden(hidden-pass.text); hidden-pass.text = ""; hidden-card.confirm-delete = false; }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: hidden-card.confirm-wipe ? "Cancel" : "Forgot a passphrase?…";
+                clicked => { hidden-card.confirm-wipe = !hidden-card.confirm-wipe; }
+            }
+        }
+        if hidden-card.confirm-wipe: Text {
+            text: "A hidden vault can't be deleted without its passphrase: nothing tells it apart from the decoys beside it. What can be done is to destroy every vault that isn't open now, decoys included (they're made again). First unlock every hidden vault you want to keep, above: any that isn't unlocked when you go on is destroyed too, for good. Accounts in the destroyed vaults can't be signed out (their keys go with them): their sessions stay listed on their servers, unusable, until you remove them from another session's list. "
+                + (Prefs.hidden-vaults == 0 ? "No hidden vault is unlocked now, so only your main vault stays." : Prefs.hidden-vaults == 1 ? "1 hidden vault is unlocked now and stays, with your main vault." : Prefs.hidden-vaults + " hidden vaults are unlocked now and stay, with your main vault.");
+            wrap: word-wrap;
+            font-size: 12px;
+            color: Theme.danger;
+        }
+        if hidden-card.confirm-wipe: HorizontalLayout {
+            alignment: start;
+            Btn {
+                text: "Destroy every vault that isn't open";
+                danger: true;
+                clicked => { root.wipe-unopened(); hidden-card.confirm-wipe = false; }
             }
         }
         if Prefs.hidden-vaults > 0: Text {
@@ -1803,6 +1828,8 @@ export component SettingsPage inherits Rectangle {
     callback create-hidden(string);
     callback delete-hidden(string);
     callback lock-hidden();
+    // Destroys every vault that isn't open (a hidden one whose passphrase is forgotten).
+    callback wipe-unopened();
 
     // On phones the sidebar and the page take turns.
     property <bool> show-nav: !narrow || selected == "";
@@ -1905,6 +1932,7 @@ export component SettingsPage inherits Rectangle {
                             create-hidden(p) => { root.create-hidden(p); }
                             delete-hidden(p) => { root.delete-hidden(p); }
                             lock-hidden => { root.lock-hidden(); }
+                            wipe-unopened => { root.wipe-unopened(); }
                             new-ai => { root.new-ai(); }
                         }
                         if root.selected != "" && root.account.id != "" && root.selected == "account:" + root.account.id: AccountPage {

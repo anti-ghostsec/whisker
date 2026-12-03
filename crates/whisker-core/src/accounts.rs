@@ -895,6 +895,28 @@ impl AccountManager {
         Ok(())
     }
 
+/// Destroys every vault that isn't open (and every decoy, which can't be
+    /// told from them): for a hidden vault whose passphrase is forgotten.
+    /// The open ones are left as they are; saves to them wait meanwhile.
+    /// Accounts in the destroyed vaults can't be signed out (their keys go
+    /// with them): their sessions stay listed on their servers, unusable.
+    pub async fn wipe_unopened(&self) -> Result<()> {
+        let inner = self.inner.write().await;
+        if inner.vaults.is_empty() {
+            bail!("no vault is open, so every vault would go");
+        }
+        let keep: std::collections::HashSet<PathBuf> = inner.vaults.values().map(|ov| ov.vault.path().to_owned()).collect();
+        let locks: Vec<Arc<std::sync::Mutex<u64>>> = inner.vaults.values().map(|ov| ov.written.clone()).collect();
+        let dir = self.vaults_dir();
+        tokio::task::spawn_blocking(move || -> Result<usize, VaultError> {
+            let _held: Vec<_> = locks.iter().map(|l| l.lock().unwrap_or_else(|e| e.into_inner())).collect();
+            vault::wipe_except(&dir, &keep)
+        })
+        .await??;
+        drop(inner);
+        Ok(())
+    }
+
     pub async fn open_vaults(&self) -> Vec<VaultId> {
         self.inner.read().await.vaults.keys().cloned().collect()
     }

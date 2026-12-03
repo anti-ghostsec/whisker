@@ -308,6 +308,39 @@ pub fn destroy(path: &Path) -> Result<(), VaultError> {
     write_decoy(path)
 }
 
+/// Destroys every vault file in `dir` except `keep` ([`destroy`]: each
+/// becomes a fresh decoy, so the folder holds as many files as before), and
+/// shreds leftover journals, which only vaults not in `keep` could still
+/// need. For a hidden vault whose passphrase is forgotten: nothing can tell
+/// it from the decoys, so all of them go, and only the vaults in `keep`
+/// (the ones open) are left. Returns how many files were rewritten.
+pub fn wipe_except(dir: &Path, keep: &std::collections::HashSet<PathBuf>) -> Result<usize, VaultError> {
+    use std::io::Write;
+    let mut n = 0;
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let p = e.path();
+        match p.extension().and_then(|x| x.to_str()) {
+            Some("vault") if !keep.contains(&p) => {
+                destroy(&p)?;
+                n += 1;
+            }
+            Some(JOURNAL_EXT) => {
+                let len = std::fs::metadata(&p)?.len() as usize;
+                let mut junk = vec![0u8; len];
+                getrandom::fill(&mut junk).map_err(|e| VaultError::Kdf(e.to_string()))?;
+                let mut f = std::fs::OpenOptions::new().write(true).open(&p)?;
+                f.write_all(&junk)?;
+                f.sync_all()?;
+                drop(f);
+                std::fs::remove_file(&p)?;
+            }
+            _ => {}
+        }
+    }
+    blend(dir)?;
+    Ok(n)
+}
+
 /// Gives every vault file in `dir` the same fixed timestamps and owner-only
 /// access (which also moves every file's change time together), so nothing
 /// shows which file was written.
@@ -721,6 +754,25 @@ mod tests {
             Vault::open::<Vec<String>>(&path, "wrong").err().unwrap(),
             VaultError::Decrypt
         ));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn wiping_keeps_only_the_open_vaults() {
+        let dir = std::env::temp_dir().join(format!("whisker-vault-{}", random_secret()));
+        let kept = dir.join("a.vault");
+        Vault::create(&kept, "kept").unwrap().save(&vec!["mine".to_string()]).unwrap();
+        let forgotten = dir.join("b.vault");
+        Vault::create(&forgotten, "forgotten").unwrap().save(&vec!["lost".to_string()]).unwrap();
+        write_decoy(&dir.join("c.vault")).unwrap();
+        std::fs::write(dir.join(format!("x.{JOURNAL_EXT}")), b"leftover").unwrap();
+        let keep = std::collections::HashSet::from([kept.clone()]);
+        assert_eq!(wipe_except(&dir, &keep).unwrap(), 2);
+        assert_eq!(Vault::open::<Vec<String>>(&kept, "kept").unwrap().1, vec!["mine"]);
+        assert!(matches!(Vault::open::<Vec<String>>(&forgotten, "forgotten").err().unwrap(), VaultError::Decrypt));
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.len(), 3, "the same files are there, the journal is gone: {names:?}");
+        assert!(names.iter().all(|n| n.ends_with(".vault")));
         std::fs::remove_dir_all(dir).ok();
     }
 

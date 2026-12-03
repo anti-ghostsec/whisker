@@ -1622,6 +1622,16 @@ impl Ctl {
         self.settings_msg("Hidden vaults locked. Their accounts are gone until you unlock them again.");
     }
 
+    /// Destroys every vault that isn't open, decoys included: for a hidden
+    /// vault whose passphrase is forgotten (see `vault::wipe_except`).
+    async fn wipe_unopened(&self) {
+        self.settings_msg("Destroying every vault that isn't open…");
+        self.settings_msg(match self.mgr.wipe_unopened().await {
+            Ok(()) => "Done. Every vault that wasn't open is now random bytes, like the decoys, and nothing opens it again. The vaults that were open are untouched.".to_owned(),
+            Err(e) => format!("Couldn't destroy them: {e:#}"),
+        });
+    }
+
     /// Deletes the hidden vault `pass` opens (unlocking it first, so its
     /// accounts can be signed out), never the main one.
     async fn delete_hidden(&self, pass: String) {
@@ -9751,6 +9761,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     on!(on_unlock_more, |p| unlock_more);
     on!(on_lock_hidden, lock_hidden);
+    on!(on_wipe_unopened, wipe_unopened);
     {
         let k = ui.global::<Keyfiles>();
         let c = ctl.clone();

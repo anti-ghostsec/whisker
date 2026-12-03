@@ -427,6 +427,13 @@ random bytes before rewriting it as a decoy. The file stays, so the folder holds
 files as before, and nothing opens it again. The main vault can't be deleted this way.
 On flash storage old blocks may linger until the device reuses them.
 
+A hidden vault whose passphrase is forgotten can't be told apart from the decoys, so it
+can't be deleted on its own. "Forgot a passphrase?…" in the same card destroys every
+vault that isn't open at that moment instead (decoys included, which are made again):
+unlock the hidden vaults you want to keep first. Any crash-recovery files go with them.
+The destroyed vaults' accounts can't be signed out, since their keys go too; their
+sessions stay listed on their servers until removed from another session.
+
 While a vault is unlocked, its stores run from a RAM-backed folder (`$XDG_RUNTIME_DIR`
 or `/dev/shm` on Linux), which is wiped when you lock. If Whisker crashes, what it left there is wiped the next
 time Whisker starts, before any passphrase is asked for: a folder per account would

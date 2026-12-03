@@ -2805,6 +2805,7 @@ export component AppWindow inherits Window {
     callback unlock(string);
     callback unlock-more(string);
     callback lock-hidden();
+    callback wipe-unopened();
     // The open profile's picture: "view", "save" or "share".
     callback profile-picture(string);
     callback create-hidden(string);
@@ -4680,6 +4681,7 @@ export component AppWindow inherits Window {
             change-passphrase(o, n) => { root.activity(); root.change-passphrase(o, n); }
             unlock-hidden(p) => { root.unlock-more(p); }
             lock-hidden => { root.activity(); root.lock-hidden(); }
+            wipe-unopened => { root.activity(); root.wipe-unopened(); }
             create-hidden(p) => { root.create-hidden(p); }
             delete-hidden(p) => { root.activity(); root.delete-hidden(p); }
         }

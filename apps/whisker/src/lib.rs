@@ -2916,6 +2916,19 @@ impl Ctl {
         self.refresh_rooms().await;
     }
 
+    /// Messages in the open room go without the post-quantum lock (other
+    /// apps can read them), or with it again.
+    fn set_pq_off(&self, off: bool) {
+        let Some((_, room_id)) = self.current() else { return };
+        whisker_core::secure::set_lock_off(&room_id, off);
+        self.ui(move |u| u.set_pq_off(off));
+        self.status(if off {
+            "Messages here now go without the post-quantum lock (only the usual encryption), so other apps can read them. Tap the padlock to lock them again; it's on again after a restart."
+        } else {
+            "Messages here have the post-quantum lock again."
+        });
+    }
+
     async fn select_room(&self, id: String) {
         let Ok(room_id) = OwnedRoomId::try_from(id) else { return };
         self.end_preview();
@@ -2938,8 +2951,17 @@ impl Ctl {
                 if let Err(e) = whisker_core::secure::announce(&r).await {
                     tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
                 }
+                if let Err(e) = whisker_core::secure::catch_up(&r).await {
+                    tracing::info!("couldn't hand earlier post-quantum room secrets out: {e:#}");
+                }
             });
         }
+        let pq = room.state() == matrix_sdk::RoomState::Joined && whisker_core::secure::kind(&room).await.pq;
+        let off = whisker_core::secure::lock_off(&room_id);
+        self.ui(move |u| {
+            u.set_current_room_pq(pq);
+            u.set_pq_off(off);
+        });
         // An invitation opens as a card with Accept / Decline.
         if room.state() == matrix_sdk::RoomState::Invited {
             {
@@ -4131,6 +4153,12 @@ impl Ctl {
         }
         let pq = pq && encrypted;
         let existing = if pq { None } else { client.get_dm_room(&user).filter(|r| r.state() != matrix_sdk::RoomState::Left) };
+        // Only a chat encrypted the way that was asked for: an encrypted DM
+        // must never quietly open an old unencrypted chat.
+        let existing = match existing {
+            Some(r) if r.latest_encryption_state().await.map(|e| e.is_encrypted()).unwrap_or(false) == encrypted => Some(r),
+            _ => None,
+        };
         let room = match existing {
             Some(r) => Ok(r),
             None => {
@@ -9878,16 +9906,43 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         // A dragged account moves in the rail at once; the saved order follows.
         let c = ctl.clone();
+        // The order shown is what's saved (not "N places from where it was",
+        // which a second drag before the first was saved counted from the
+        // wrong place). Each vault's accounts stay together.
         ui.on_account_menu(move |a, id| {
             if let Some(n) = a.strip_prefix("move:").and_then(|n| n.parse::<i64>().ok()) {
-                ui::with(|m| {
-                    let Some(i) = (0..m.accounts.row_count()).find(|&i| m.accounts.row_data(i).is_some_and(|r| r.id == id)) else { return };
-                    let to = (i as i64 + n).clamp(0, m.accounts.row_count() as i64 - 1) as usize;
-                    if to != i {
-                        let row = m.accounts.remove(i);
-                        m.accounts.insert(to, row);
+                let vaults = c.st.lock().unwrap().account_vaults.clone();
+                let vault_of = |rid: &str| rid.parse::<AccountId>().ok().and_then(|x| vaults.get(&x).cloned());
+                let shown = ui::with(|m| {
+                    let rows = m.accounts.row_count();
+                    let i = (0..rows).find(|&i| m.accounts.row_data(i).is_some_and(|r| r.id == id))?;
+                    let mine = vault_of(&id);
+                    let same = |k: usize| m.accounts.row_data(k).is_some_and(|r| vault_of(&r.id) == mine);
+                    let (mut lo, mut hi) = (i, i);
+                    while lo > 0 && same(lo - 1) {
+                        lo -= 1;
                     }
-                });
+                    while hi + 1 < rows && same(hi + 1) {
+                        hi += 1;
+                    }
+                    let to = (i as i64 + n).clamp(lo as i64, hi as i64) as usize;
+                    if to == i {
+                        return None;
+                    }
+                    let row = m.accounts.remove(i);
+                    m.accounts.insert(to, row);
+                    Some((0..m.accounts.row_count()).filter_map(|k| m.accounts.row_data(k)?.id.parse::<AccountId>().ok()).collect::<Vec<_>>())
+                })
+                .flatten();
+                if let Some(shown) = shown {
+                    let c2 = c.clone();
+                    c.spawn(async move {
+                        if let Err(e) = c2.mgr.set_account_order(&shown).await {
+                            c2.status(format!("{e:#}"));
+                        }
+                    });
+                }
+                return;
             }
             let c2 = c.clone();
             let (a, id) = (a.to_string(), id.to_string());
@@ -9895,6 +9950,10 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         });
     }
     on!(on_room_menu, |a, id| room_menu);
+    {
+        let c = ctl.clone();
+        ui.on_set_pq_off(move |off| c.set_pq_off(off));
+    }
     on!(on_move_room, |id, dy| move_room);
     on!(on_explore_search, |srv, q| explore_search);
     on!(on_explore_join, |t| explore_join);

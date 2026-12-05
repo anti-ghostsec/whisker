@@ -2817,6 +2817,11 @@ export component AppWindow inherits Window {
     callback search-rooms(string);
     callback send(string);
     callback attach();
+    // The open room has the post-quantum lock, and whether its messages go
+    // without it for now (see secure::set_lock_off).
+    in property <bool> current-room-pq;
+    in property <bool> pq-off;
+    callback set-pq-off(bool);
     // "Create a poll" dialog.
     in-out property <bool> poll-open;
     in-out property <string> poll-question;
@@ -3748,6 +3753,10 @@ export component AppWindow inherits Window {
                             alignment: end;
                             AttachBtn { file => { root.activity(); root.attach(); } poll => { root.activity(); root.open-poll(); } sheet => { root.activity(); root.attach-open = true; } }
                         }
+                        if !root.narrow && root.current-room-pq: VerticalLayout {
+                            alignment: end;
+                            IconBtn { padlock: true; size: 38px; active: !root.pq-off; clicked => { root.activity(); root.set-pq-off(!root.pq-off); } }
+                        }
                         Rectangle {
                             horizontal-stretch: 1;
                             // Grows with what's typed (on phones up to 40% of the
@@ -3992,6 +4001,7 @@ export component AppWindow inherits Window {
                         padding-bottom: 10px;
                         spacing: 6px;
                         AttachBtn { file => { root.activity(); root.attach(); } poll => { root.activity(); root.open-poll(); } sheet => { root.activity(); root.attach-open = true; } }
+                        if root.current-room-pq: IconBtn { padlock: true; size: 38px; active: !root.pq-off; clicked => { root.activity(); root.set-pq-off(!root.pq-off); } }
                         IconBtn { sticker: true; size: 38px; active: root.stickers-open; clicked => { root.activity(); root.open-stickers(); } }
                         if !Prefs.touch: IconBtn {
                             icon: "☺";
@@ -5761,7 +5771,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "Post-quantum lock (experimental)"; color: Theme.text; }
-                    Text { text: root.create-dm ? "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the chat: they need Whisker too. Always starts a new chat. Can't be turned off later." : "A second lock on every message (ML-KEM-768), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: root.create-dm ? "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the chat: they need Whisker too. Always starts a new chat. Can't be turned off later." : "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-pq; }
             }

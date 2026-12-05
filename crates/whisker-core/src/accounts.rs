@@ -37,6 +37,14 @@ struct OpenVault {
     version: u64,
     /// The version in the file (see [`AccountManager::save_vault`]).
     written: Arc<std::sync::Mutex<u64>>,
+    /// When it was opened, counting up: the account list shows each
+    /// vault's accounts together, the main vault's (opened first) on top.
+    opened: u64,
+}
+
+fn next_opened() -> u64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn store_key(id: AccountId) -> String {
@@ -136,6 +144,9 @@ pub struct AccountManager {
     addresses: Arc<tokio::sync::Mutex<crate::addresses::Store>>,
     /// Whether the daily address list check is running.
     address_checks: Arc<std::sync::atomic::AtomicBool>,
+    /// Held while accounts are put in a new order, so two drags in a row
+    /// don't each start from the other's half-saved order.
+    order_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct LoginRequest<'a> {
@@ -214,6 +225,7 @@ impl AccountManager {
             media_in_vault: Arc::default(),
             addresses: Arc::default(),
             address_checks: Arc::default(),
+            order_lock: Arc::default(),
             data_dir,
             inner: Arc::default(),
             latest: Arc::default(),
@@ -578,7 +590,7 @@ impl AccountManager {
             Ok(v)
         })
         .await??;
-        self.inner.write().await.vaults.insert(id.clone(), OpenVault { vault, profile, attachments: Attachments::new(), version: 0, written: Default::default() });
+        self.inner.write().await.vaults.insert(id.clone(), OpenVault { vault, profile, attachments: Attachments::new(), version: 0, written: Default::default(), opened: next_opened() });
         self.ensure_snapshotter();
         Ok(id)
     }
@@ -691,7 +703,7 @@ impl AccountManager {
             if let Some(kept) = profile.extras.get(crate::addresses::VAULT_KEY) {
                 self.addresses.lock().await.adopt(kept);
             }
-            self.inner.write().await.vaults.insert(id.clone(), OpenVault { vault, profile, attachments, version: 0, written: Default::default() });
+            self.inner.write().await.vaults.insert(id.clone(), OpenVault { vault, profile, attachments, version: 0, written: Default::default(), opened: next_opened() });
             // All at once: one slow account shouldn't hold up the rest. Each
             // waits a moment first (up to 3 s, at random), so the servers
             // don't see a vault's accounts connect in the same instant.
@@ -1313,8 +1325,12 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                 let raw = match crate::secure::take(&room, &raw, info.as_ref()).await {
                     crate::secure::Taken::Plain => raw,
                     crate::secure::Taken::Used => return,
-                    t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed) => {
-                        let body = if matches!(t, crate::secure::Taken::Waiting) { crate::secure::WAITING } else { crate::secure::UNSEALED };
+                    t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed | crate::secure::Taken::Untrusted) => {
+                        let body = match t {
+                            crate::secure::Taken::Waiting => crate::secure::WAITING,
+                            crate::secure::Taken::Untrusted => crate::secure::UNTRUSTED,
+                            _ => crate::secure::UNSEALED,
+                        };
                         let (Ok(Some(id)), Ok(Some(sender)), Ok(Some(ts))) = (raw.get_field::<OwnedEventId>("event_id"), raw.get_field::<OwnedUserId>("sender"), raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts")) else { return };
                         let m = Msg { body: body.into(), is_text: false, is_notice: false, reply_to: None, media: None, thread: None, pills: Vec::new(), shield: None, poll: None };
                         publish(&tx, &latest, account, &room, id, &sender, m, ts).await;
@@ -1376,7 +1392,32 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     let mut rooms: Vec<OwnedRoomId> = infos.into_iter().map(|i| i.room_id).collect();
                     rooms.sort();
                     rooms.dedup();
+                    // A hidden name whose key just came: open it now.
+                    let mut renamed = false;
+                    for id in &rooms {
+                        if let Some(room) = keys_client.get_room(id)
+                            && room.name().is_none()
+                        {
+                            renamed |= crate::secure::repair_hidden_state(&room).await.unwrap_or(false);
+                        }
+                    }
                     let _ = keys_tx.send(ClientEvent::RoomKeys { account, rooms });
+                    if renamed {
+                        let _ = keys_tx.send(ClientEvent::AccountsChanged);
+                    }
+                }
+            }));
+            // Hidden names that couldn't be opened when they synced: tried
+            // again soon after starting, then now and then (keys come from
+            // the backup or other devices later).
+            let (names_client, names_tx) = (sync_client.clone(), tx.clone());
+            let _names = AbortOnDrop(tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                loop {
+                    if crate::secure::repair_all_hidden_state(&names_client).await {
+                        let _ = names_tx.send(ClientEvent::AccountsChanged);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                 }
             }));
             // Lazy-load members: the first sync of a big account stays small and fast.
@@ -1413,6 +1454,9 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                         async move {
                             // Room events that just happened (in the timeline, not the
                             // room's full state) become notices: "Alice joined".
+                            for room_id in resp.rooms.left.keys() {
+                                crate::secure::left(&c, room_id);
+                            }
                             for (room_id, update) in &resp.rooms.joined {
                                 let Some(room) = c.get_room(room_id) else { continue };
                                 // Our own join (from an invite, or back after leaving).
@@ -1430,6 +1474,20 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                                     tokio::spawn(async move {
                                         if let Err(e) = crate::secure::announce(&room).await {
                                             tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
+                                        }
+                                    });
+                                }
+                                // Someone else joined: a hidden name is said again for them.
+                                let others_joined = update.timeline.events.iter().any(|ev| {
+                                    use matrix_sdk::ruma::events::room::member::{MembershipChange, SyncRoomMemberEvent};
+                                    matches!(ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>(), Ok(SyncRoomMemberEvent::Original(m))
+                                        if m.state_key != me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted))
+                                });
+                                if others_joined {
+                                    let room = room.clone();
+                                    tokio::spawn(async move {
+                                        if let Err(e) = crate::secure::resay_hidden_state(&room).await {
+                                            tracing::info!("couldn't say a hidden name again: {e:#}");
                                         }
                                     });
                                 }
@@ -1751,13 +1809,13 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
 
     /// Moves an account one place up (`-1`) or down (`1`) in the list.
     pub async fn move_account(&self, id: AccountId, delta: i32) -> Result<()> {
-        let order: Vec<AccountId> = self.accounts().await.into_iter().map(|a| a.id).collect();
+        let _held = self.order_lock.lock().await;
+        let mut order: Vec<AccountId> = self.accounts().await.into_iter().map(|a| a.id).collect();
         let Some(i) = order.iter().position(|a| *a == id) else { bail!("no such account") };
         let j = (i as i64 + delta as i64).clamp(0, order.len() as i64 - 1) as usize;
         if i == j {
             return Ok(());
         }
-        let mut order = order;
         let moved = order.remove(i);
         order.insert(j, moved);
         self.renumber(&order).await?;
@@ -1765,17 +1823,53 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         Ok(())
     }
 
+    /// Puts the accounts in `shown` in that order, as the list shows them
+    /// after a drag. Accounts the list doesn't show (another tag picked)
+    /// keep their places, and `shown` fills the places its accounts had.
+    /// Each vault's accounts stay together, in the order they have in
+    /// `shown`.
+    pub async fn set_account_order(&self, shown: &[AccountId]) -> Result<()> {
+        let _held = self.order_lock.lock().await;
+        let mut order: Vec<AccountId> = self.accounts().await.into_iter().map(|a| a.id).collect();
+        let wanted: Vec<AccountId> = shown.iter().copied().filter(|a| order.contains(a)).collect();
+        let slots: Vec<usize> = (0..order.len()).filter(|&i| wanted.contains(&order[i])).collect();
+        if slots.len() != wanted.len() {
+            bail!("the same account is listed twice");
+        }
+        for (slot, id) in slots.into_iter().zip(wanted) {
+            order[slot] = id;
+        }
+        self.renumber(&order).await?;
+        let _ = self.events.send(ClientEvent::AccountsChanged);
+        Ok(())
+    }
+
     /// Numbers accounts 0, 1, 2, … in `order`, counting each vault on its
     /// own, so no vault's numbers have gaps left by another's accounts.
+    /// All at once: the list is never read with half of them renumbered
+    /// (which showed accounts in a jumble, and a drag then started from it).
     async fn renumber(&self, order: &[AccountId]) -> Result<()> {
-        let vaults: HashMap<AccountId, VaultId> = self.inner.read().await.live.iter().map(|(id, l)| (*id, l.vault.clone())).collect();
-        let mut next: HashMap<VaultId, u32> = HashMap::new();
-        for acc in order {
-            let Some(v) = vaults.get(acc) else { continue };
-            let n = next.entry(v.clone()).or_default();
-            let pos = *n;
-            *n += 1;
-            self.mutate_account_quiet(*acc, |r| r.position = pos).await?;
+        let mut per_vault: HashMap<VaultId, Vec<(AccountId, u32)>> = HashMap::new();
+        {
+            let mut inner = self.inner.write().await;
+            let mut next: HashMap<VaultId, u32> = HashMap::new();
+            for acc in order {
+                let Some(live) = inner.live.get_mut(acc) else { continue };
+                let n = next.entry(live.vault.clone()).or_default();
+                live.record.position = *n;
+                per_vault.entry(live.vault.clone()).or_default().push((*acc, *n));
+                *n += 1;
+            }
+        }
+        for (vault, places) in per_vault {
+            self.mutate_profile(&vault, |p| {
+                for r in p.accounts.iter_mut() {
+                    if let Some((_, pos)) = places.iter().find(|(a, _)| *a == r.id) {
+                        r.position = *pos;
+                    }
+                }
+            })
+            .await?;
         }
         Ok(())
     }
@@ -2008,7 +2102,13 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                 tags: a.record.tags.clone(),
             })
             .collect();
-        v.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| a.display_name.cmp(&b.display_name)));
+        let opened = |v: &VaultId| inner.vaults.get(v).map_or(u64::MAX, |o| o.opened);
+        v.sort_by(|a, b| {
+            (opened(&a.vault), a.position)
+                .cmp(&(opened(&b.vault), b.position))
+                .then_with(|| a.display_name.cmp(&b.display_name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         v
     }
 

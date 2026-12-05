@@ -163,6 +163,7 @@ pub fn parse_users(s: &str) -> Result<Vec<OwnedUserId>> {
 pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
     let secure = r.secure;
     let (name, topic) = (r.name.trim().to_owned(), r.topic.trim().to_owned());
+    let invited = r.invite.clone();
     let req = create_request(r)?;
     let room = client.create_room(req).await.map_err(|e| anyhow!("couldn't create the room: {e}"))?;
     if !secure.any() {
@@ -171,6 +172,10 @@ pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
     crate::secure::note_kind(&room, secure);
     if secure.hidden_state && (!name.is_empty() || !topic.is_empty()) {
         wait_for_hidden_state(&room).await?;
+        // The hidden name's key goes to the members known when it's sent:
+        // sent before the invitations synced, those invited never got it
+        // and saw a list of names instead.
+        wait_for_invited(&room, &invited).await;
     }
     if secure.hidden_state && !name.is_empty() {
         room.set_name(name).await.context("the room was made, but its hidden name couldn't be set; set it again in the room's settings")?;
@@ -253,6 +258,27 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
         req.initial_state.push(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&ev)?));
     }
     Ok(req)
+}
+
+/// Waits (a little) until the SDK knows everyone invited, so keys go to
+/// them too.
+async fn wait_for_invited(room: &Room, invited: &[OwnedUserId]) {
+    use matrix_sdk::ruma::events::room::member::MembershipState;
+    for _ in 0..40 {
+        let mut all = true;
+        for u in invited {
+            if !matches!(room.get_member_no_sync(u).await, Ok(Some(m)) if matches!(m.membership(), MembershipState::Invite | MembershipState::Join)) {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return;
+        }
+        let _ = room.sync_members().await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tracing::warn!("{}: not every invitation synced; those invited may not see the hidden name until it's set again", room.room_id());
 }
 
 /// Waits (a little) until the SDK knows a room's state is encrypted: what's

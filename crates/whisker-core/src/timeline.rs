@@ -587,6 +587,11 @@ async fn read_space_children_via(space: &Room) -> Vec<(OwnedRoomId, Vec<matrix_s
 /// The room's name; uses the name cached by the last sync when there is one
 /// (computing it from members is slow on big accounts).
 pub async fn room_name(room: &Room) -> String {
+    // Its own name first: one opened after the sync (see
+    // `secure::repair_hidden_state`) isn't in the cached one yet.
+    if let Some(n) = room.name().filter(|n| !n.trim().is_empty()) {
+        return plain_name(&n);
+    }
     let name = match room.cached_display_name() {
         Some(n) => n.to_string(),
         None => match room.display_name().await {
@@ -852,8 +857,12 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
                 &opened
             }
             crate::secure::Taken::Used => continue,
-            t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed) => {
-                let body = if matches!(t, crate::secure::Taken::Waiting) { crate::secure::WAITING } else { crate::secure::UNSEALED };
+            t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed | crate::secure::Taken::Untrusted) => {
+                let body = match t {
+                            crate::secure::Taken::Waiting => crate::secure::WAITING,
+                            crate::secure::Taken::Untrusted => crate::secure::UNTRUSTED,
+                            _ => crate::secure::UNSEALED,
+                        };
                 let (Ok(Some(event_id)), Ok(Some(sender)), Ok(Some(ts))) =
                     (ev.raw().get_field::<OwnedEventId>("event_id"), ev.raw().get_field::<OwnedUserId>("sender"), ev.raw().get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"))
                 else {
@@ -878,7 +887,7 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
                     member: None,
                     thread: None,
                     pills: Vec::new(),
-                    shield: shield(ev.encryption_info().map(|i| &**i)),
+                    shield: shield(ev.encryption_info().map(|i| &**i)).or_else(|| crate::secure::off_note(ev.raw())),
                     details: Vec::new(),
                     dev_only: false,
                     poll: None,
@@ -976,7 +985,7 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
             member: None,
             thread,
             pills,
-            shield: shield(ev.encryption_info().map(|i| &**i)),
+            shield: shield(ev.encryption_info().map(|i| &**i)).or_else(|| crate::secure::off_note(ev.raw())),
             details: Vec::new(),
             dev_only: false,
             poll: None,

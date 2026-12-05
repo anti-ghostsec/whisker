@@ -169,7 +169,9 @@ enum Failed {
 
 /// The server said the file is too large for this ("M_TOO_LARGE", 413).
 fn too_large(e: &Failed) -> bool {
-    matches!(e, Failed::Refused(s) if s.contains("M_TOO_LARGE") || s.starts_with("[413 "))
+    // Synapse says it with a 502 when another server's file is bigger than
+    // it takes.
+    matches!(e, Failed::Refused(s) | Failed::ServerError(s) if s.contains("M_TOO_LARGE") || s.starts_with("[413 "))
 }
 
 /// Whether a download failed because the server won't handle a file that
@@ -243,9 +245,14 @@ impl WithFallback {
             {
                 Ok(d) => return Ok(d),
                 Err(e @ Failed::Unreachable(_)) => return Err(e),
-                // Too big for the server to make a preview of (or give
-                // whole this way): asking elsewhere won't change that.
-                Err(e) if too_large(&e) => return Err(e),
+                // Too big for the server to make a preview of: asking
+                // elsewhere won't change that.
+                Err(e) if too_large(&e) && !matches!(format, MediaFormat::File) => return Err(e),
+                // A whole file too big for it: servers (Synapse) won't pass
+                // on another server's files bigger than they'd take as an
+                // upload, so no app gets it through them. Its own server
+                // may still give it out.
+                Err(e) if too_large(&e) => return self.too_large_file(client, uri, server, &home, &tail, e).await,
                 Err(e) => first = Some(e),
             }
         }
@@ -300,6 +307,30 @@ impl WithFallback {
         }
         no_copy.insert(key, Instant::now());
         Err(first)
+    }
+
+    /// The account's server won't give a file this big: its own server is
+    /// asked, if allowed; otherwise the error says what would get it.
+    async fn too_large_file(&self, client: &Client, uri: &MxcUri, server: &ServerName, home: &reqwest::Url, tail: &str, e: Failed) -> Result<Vec<u8>, Failed> {
+        if home.host_str() == Some(server.as_str()) {
+            return Err(e);
+        }
+        if !self.asks_file_servers() {
+            return Err(Failed::Refused(format!(
+                "{e} (your server won't pass on files this big from {server}; turning on \"Ask a file's own server\" in Settings lets Whisker fetch it from {server} itself)"
+            )));
+        }
+        let Some(base) = self.origin(client, server).await.filter(|b| b.origin() != home.origin()) else {
+            return Err(Failed::Refused(format!("{e} (your server won't pass on files this big, and {server} couldn't be found)")));
+        };
+        let url = base.join(&format!("_matrix/media/v3/{tail}?allow_remote=false")).map_err(|x| Failed::Refused(x.to_string()))?;
+        match get(client, url, None).await {
+            Ok(d) => {
+                tracing::debug!("{uri}: fetched from its own server, as the account's server won't pass on files this big");
+                Ok(d)
+            }
+            Err(again) => Err(Failed::Refused(format!("{e} (your server won't pass on files this big, and {server} didn't give it either: {again})"))),
+        }
     }
 
     /// Other servers in the room the file is being fetched for (see
@@ -653,6 +684,37 @@ mod tests {
                 .unwrap(),
             b"woof"
         );
+    }
+
+    /// A file bigger than the account's server passes on (Synapse's upload
+    /// limit applies to other servers' files too) comes from its own server
+    /// when that's allowed, and says how to get it when it isn't.
+    #[tokio::test]
+    async fn too_large_file_comes_from_its_own_server() {
+        let mock = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        Mock::given(path_regex("^/_matrix/"))
+            .respond_with(ResponseTemplate::new(502).set_body_json(serde_json::json!({"errcode": "M_TOO_LARGE", "error": "File too large"})))
+            .mount(mock.server())
+            .await;
+        let origin = wiremock::MockServer::start().await;
+        Mock::given(path("/_matrix/media/v3/download/other.org/movie"))
+            .and(wiremock::matchers::query_param("allow_remote", "false"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(b"film".to_vec(), "video/mp4"))
+            .mount(&origin)
+            .await;
+        for on in [true, false] {
+            let client = mock.client_builder().build().await;
+            let fetcher = WithFallback { ask_file_servers: Some(on), ..Default::default() };
+            fetcher.set_origin("other.org", reqwest::Url::parse(&format!("{}/", origin.uri())).unwrap());
+            client.set_media_fetcher(std::sync::Arc::new(fetcher)).await;
+            let got = client.media().get_media_content(&file("movie"), false).await;
+            if on {
+                assert_eq!(got.unwrap(), b"film");
+            } else {
+                let e = format!("{:#}", got.unwrap_err());
+                assert!(e.contains("Ask a file's own server"), "{e}");
+            }
+        }
     }
 
     /// With the setting off, the file's own server is never contacted.

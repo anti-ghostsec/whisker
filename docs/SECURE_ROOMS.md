@@ -8,7 +8,7 @@ room.
   "encrypted state events"). Element can read these rooms with its labs
   option turned on; other apps show a room with no name.
 - **Post-quantum lock** (Whisker only). Every message gets a second lock,
-  ML-KEM-768 (FIPS 203), under the usual Megolm encryption. Apps other than
+  ML-KEM-1024 (FIPS 203), under the usual Megolm encryption. Apps other than
   Whisker can't read these rooms at all. When they join, they're shown a
   notice that says so.
 
@@ -41,7 +41,12 @@ What it doesn't protect against:
 
 ### Keys
 
-Each Whisker device, for each account, has its own ML-KEM-768 key pair
+Each Whisker device, for each account, has its own ML-KEM-1024 key pair
+(FIPS 203's strongest level, NIST category 5, the one CNSA 2.0 asks for).
+Before 0.41.68 it was ML-KEM-768: the same 64-byte seed gives the new key,
+which is announced again in every room after updating. Copies made for an
+old key still open; none are made for one any more, so a device still on an
+older Whisker gets no new secrets until it updates
 (RustCrypto `ml-kem`; Whisker doesn't implement the primitive itself).
 
 - **Where the private half lives.** Only its 64-byte seed is kept, inside
@@ -70,18 +75,28 @@ with a random id. Each secret is called an epoch.
 - `kem`: an ML-KEM encapsulation to that device's key;
 - `wrapped`: the secret under XChaCha20-Poly1305. The key is
   HKDF-SHA256 of the shared secret, with info
-  `"whisker pq v1 wrap" | room | epoch | sender | recipient`.
+  `"whisker pq v1 wrap-1024" | room | epoch | sender | recipient`
+  (`wrap` for copies made for ML-KEM-768 keys before 0.41.68).
 
 A big room needs several of these events, because each event must stay
 under the server's size limit.
 
-**When a new epoch starts.** Before sending, Whisker compares the devices
+**When a new epoch starts.** After a week, or before sending, Whisker compares the devices
 that should be able to read with those the current epoch went to. If anyone
 left or was removed, or anyone new appeared (a new member or a new device),
 it starts a new epoch.
 
 - People who leave can't read what comes after.
-- People who join, and new devices, can't read what came before.
+- People who join can't read what came before.
+- **Keys that turn up late.** Each epoch remembers who was in the room
+  (joined or invited) when it was made. When a device of one of them
+  announces its key later (someone invited who hadn't joined when the
+  first messages went out, an account that wasn't open, a new device of a
+  member), the epoch's maker hands that device the epochs it should have,
+  one `org.whisker.pq.keys` event each, under the same checks as any
+  reader. Before, those messages stayed "waiting for their post-quantum
+  key" for good. Only the maker of an epoch can hand it out, so it has to
+  be online once after the key turns up.
 - Two people may start an epoch at the same moment. Both stay valid,
   because every epoch has its own id.
 
@@ -123,6 +138,14 @@ a warning in its place. Unwrapped reactions, votes and call signalling are
 dropped. A wrapped message is opened only when Megolm says it really came
 from the sender it names, so nobody can replay someone else's.
 
+**Sending without the lock, by choice.** The padlock by the message box
+turns the lock off for the open room's messages (until it's tapped again,
+or Whisker restarts). They go with Megolm only, so other apps can read
+them, and their content carries `"org.whisker.pq.off": true`. Whisker shows
+such a message, with a note, only when Megolm says it really came from its
+sender; anything else unwrapped still shows only the warning. Reactions,
+votes and call signalling stay wrapped.
+
 ### The room itself
 
 - The `m.room.create` content says `"org.whisker.secure": {"v": 1, "pq": true}`.
@@ -154,9 +177,26 @@ from the sender it names, so nobody can replay someone else's.
 - Devices must be cross-signed by their owner to receive a room's secrets.
   A device its owner hasn't verified can't read the room.
 
-- A new device of yours doesn't get your old epochs, so it can't read the
-  room's earlier messages. A later version can pass them between your own
-  cross-signed devices, under ML-KEM.
+- Epochs made before version 0.41.68 don't say who was in the room, so
+  they aren't handed to devices whose keys turn up late.
+- A hidden name or topic sent before someone joined can't be read by them
+  (they only get keys from when they joined, as in any Matrix room). The
+  room's creator says them again when someone joins, and a name whose key
+  arrives late is read again from the server (the SDK gives up on
+  encrypted state it can't open when it syncs).
 - The post-quantum lock covers events only, not the room's state.
 - No outside review yet. Get the design and code checked by someone who
   knows cryptography before relying on it.
+
+## Leaving and rotating
+
+- **Leaving a room** (or being removed) forgets everything kept for it:
+  its secrets, its members' keys, and that it was a secure room, so an
+  unlocked vault doesn't list every secure room ever joined. Its messages
+  can't be read here again.
+- **Room secrets last a week** at most: then a new one starts, so a secret
+  that leaks opens only that week's messages.
+- **Who sent it.** Keys, secrets and sealed messages are taken only from a
+  sender whose identity is the one first seen, or one verified since: a
+  reset nobody verified (which a server can make, with a device of its own)
+  is shown as a warning, never as that person.

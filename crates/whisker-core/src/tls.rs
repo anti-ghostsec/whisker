@@ -37,3 +37,33 @@ pub fn http_builder() -> reqwest::ClientBuilder {
     let b = b.tls_certs_only(roots());
     b
 }
+
+#[cfg(test)]
+mod tests {
+    /// The post-quantum hybrid is offered first, for every connection.
+    #[test]
+    fn post_quantum_key_exchange_comes_first() {
+        let groups = rustls::crypto::aws_lc_rs::default_provider().kx_groups;
+        assert_eq!(groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+    }
+
+    /// Against a real server that has it (needs the network): the hybrid
+    /// is what's agreed.
+    #[test]
+    #[ignore]
+    fn a_real_server_agrees_on_it() {
+        use std::io::{Read, Write};
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
+        let config = std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+        let mut conn = rustls::ClientConnection::new(config, "cloudflare.com".try_into().unwrap()).unwrap();
+        let mut sock = std::net::TcpStream::connect("cloudflare.com:443").unwrap();
+        let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+        tls.write_all(b"HEAD / HTTP/1.1\r\nHost: cloudflare.com\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = Vec::new();
+        let _ = tls.read_to_end(&mut out);
+        let group = conn.negotiated_key_exchange_group().unwrap().name();
+        eprintln!("agreed: {group:?}");
+        assert_eq!(group, rustls::NamedGroup::X25519MLKEM768);
+    }
+}

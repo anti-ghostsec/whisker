@@ -260,6 +260,39 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     Ok(req)
 }
 
+/// Moves a chat to one with the post-quantum lock: a new room with the
+/// same name and topic (hidden again if they were), everyone in this one
+/// invited, and a notice here saying where it went. A chat with one person
+/// becomes a new direct chat with them. This room is left as it is.
+pub async fn move_to_pq(client: &Client, room: &Room) -> Result<Room> {
+    use matrix_sdk::RoomMemberships;
+    let me = room.own_user_id().to_owned();
+    let invite: Vec<OwnedUserId> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.into_iter().map(|m| m.user_id().to_owned()).filter(|u| *u != me).collect();
+    if invite.is_empty() {
+        bail!("nobody else is in this chat to move with");
+    }
+    let direct = invite.len() == 1 && room.is_direct().await.unwrap_or(false);
+    let hidden = crate::secure::kind(room).await.hidden_state;
+    let name = if direct { String::new() } else { room.name().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Post-quantum room".to_owned()) };
+    let topic = if direct { String::new() } else { room.topic().unwrap_or_default() };
+    let new = create_room(
+        client,
+        NewRoom { name, topic, public: false, alias: String::new(), encrypted: true, invite, secure: crate::secure::Kind { pq: true, hidden_state: hidden }, direct },
+    )
+    .await?;
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+    let link = format!("https://matrix.to/#/{}", new.room_id());
+    let text = if direct {
+        format!("I've moved our chat to one with Whisker's post-quantum lock: accept my invitation to carry on there (it needs Whisker). {link}")
+    } else {
+        format!("This room has moved to one with Whisker's post-quantum lock, and everyone here was invited: accept the invitation to carry on there (it needs Whisker). {link}")
+    };
+    if let Err(e) = crate::secure::send_content(room, RoomMessageEventContent::notice_plain(text), None, Some(timeline::send_config())).await {
+        tracing::info!("moved, but couldn't say so in the old chat: {e:#}");
+    }
+    Ok(new)
+}
+
 /// Waits (a little) until the SDK knows everyone invited, so keys go to
 /// them too.
 async fn wait_for_invited(room: &Room, invited: &[OwnedUserId]) {

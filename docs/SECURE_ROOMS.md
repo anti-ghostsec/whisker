@@ -200,3 +200,24 @@ votes and call signalling stay wrapped.
   sender whose identity is the one first seen, or one verified since: a
   reset nobody verified (which a server can make, with a device of its own)
   is shown as a warning, never as that person.
+
+## Elliptic curves
+
+Matrix's own encryption (Olm and Megolm, key backup, cross-signing) rests on
+elliptic curves alone: X25519 for agreeing keys (256-bit ECDH) and Ed25519 for
+signatures. Whisker can't change that protocol, so in an encrypted room
+without the post-quantum lock a note above the message box says so, with a
+way to move: **Move to a post-quantum room / chat** makes a new room with the
+same name and topic (hidden again if they were) and the lock, invites
+everyone, and posts a notice with its link in the old one. A chat with one
+person becomes a new direct chat. Nothing moves on its own, and "Not now"
+puts the note away for that room until Whisker restarts.
+
+Connections to servers offer the post-quantum hybrid key exchange
+(X25519MLKEM768) first, so recorded traffic can't be read later by breaking
+the elliptic-curve part alone; servers without it still get X25519. Their
+certificates are still checked the usual way (RSA or ECDSA).
+
+Still resting on elliptic curves alone: who a post-quantum key belongs to
+(vouched for by Ed25519 cross-signing), calls (DTLS-SRTP), update and
+address-list signatures (Ed25519), and Tor's onion addresses.

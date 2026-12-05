@@ -183,6 +183,8 @@ type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
 #[derive(Default)]
 struct State {
+    /// Rooms whose note about elliptic curves was put away (this run).
+    ecc_hidden: HashSet<RoomKey>,
     /// A newer Whisker that was found, waiting to be installed.
     update: Option<whisker_core::update::Update>,
     account: Option<AccountId>,
@@ -2916,6 +2918,35 @@ impl Ctl {
         self.refresh_rooms().await;
     }
 
+    /// The note about elliptic curves goes away for the open room (until
+    /// Whisker restarts).
+    fn hide_ecc_note(&self) {
+        let Some(key) = self.current() else { return };
+        self.st.lock().unwrap().ecc_hidden.insert(key);
+        self.ui(|u| u.set_current_room_ecc_only(false));
+    }
+
+    /// Moves the open chat to a new one with the post-quantum lock, and
+    /// opens that.
+    async fn move_to_pq(&self) {
+        let Some((_, room)) = self.current_room().await else { return };
+        let Some(account) = self.st.lock().unwrap().account else { return };
+        let Some(client) = self.mgr.client(account).await else { return };
+        self.ui(|u| u.set_moving_pq(true));
+        let r = whisker_core::rooms::move_to_pq(&client, &room).await;
+        self.ui(|u| {
+            u.set_moving_pq(false);
+            u.set_ecc_confirm(false);
+        });
+        match r {
+            Ok(new) => {
+                self.status("Moved: everyone was invited to the new chat with the post-quantum lock, and told so in the old one.");
+                self.select_room(new.room_id().to_string()).await;
+            }
+            Err(e) => self.status(format!("Couldn't move it: {e:#}")),
+        }
+    }
+
     /// Messages in the open room go without the post-quantum lock (other
     /// apps can read them), or with it again.
     fn set_pq_off(&self, off: bool) {
@@ -2956,11 +2987,18 @@ impl Ctl {
                 }
             });
         }
-        let pq = room.state() == matrix_sdk::RoomState::Joined && whisker_core::secure::kind(&room).await.pq;
+        let joined = room.state() == matrix_sdk::RoomState::Joined;
+        let pq = joined && whisker_core::secure::kind(&room).await.pq;
         let off = whisker_core::secure::lock_off(&room_id);
+        let encrypted = room.latest_encryption_state().await.map(|e| e.is_encrypted()).unwrap_or(false);
+        let ecc_only = joined && encrypted && !pq && !self.st.lock().unwrap().ecc_hidden.contains(&key);
+        let direct = room.is_direct().await.unwrap_or(false) && room.joined_members_count() + room.invited_members_count() <= 2;
         self.ui(move |u| {
             u.set_current_room_pq(pq);
             u.set_pq_off(off);
+            u.set_current_room_ecc_only(ecc_only);
+            u.set_current_room_direct(direct);
+            u.set_ecc_confirm(false);
         });
         // An invitation opens as a card with Accept / Decline.
         if room.state() == matrix_sdk::RoomState::Invited {
@@ -9954,6 +9992,11 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         let c = ctl.clone();
         ui.on_set_pq_off(move |off| c.set_pq_off(off));
     }
+    {
+        let c = ctl.clone();
+        ui.on_hide_ecc_note(move || c.hide_ecc_note());
+    }
+    on!(on_move_to_pq, move_to_pq);
     on!(on_move_room, |id, dy| move_room);
     on!(on_explore_search, |srv, q| explore_search);
     on!(on_explore_join, |t| explore_join);

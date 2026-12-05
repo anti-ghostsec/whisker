@@ -116,3 +116,44 @@ async fn first_message_and_hidden_name_reach_those_invited() {
     mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Moving an ordinary encrypted room to one with the lock: a new room with
+/// its name, everyone invited, and a notice in the old one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_room_moves_to_the_lock() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("whisker-move-{}", whisker_core::vault::random_secret()));
+    let mgr = AccountManager::new(&dir);
+    let vault = mgr.create_vault("secure live test").await.unwrap();
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let mut ids = Vec::new();
+    for who in ["carol", "dave"] {
+        let name = format!("{who}{tag}");
+        ids.push(mgr.login(LoginRequest { vault: &vault, register: true, token: Some(&token), homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap());
+    }
+    let a = mgr.client(ids[0]).await.unwrap();
+    let b = mgr.client(ids[1]).await.unwrap();
+    let dave = b.user_id().unwrap().to_owned();
+    let old = whisker_core::rooms::create_room(&a, whisker_core::rooms::NewRoom { name: "Plain room".into(), topic: "t".into(), public: false, alias: String::new(), encrypted: true, invite: vec![dave.clone()], secure: Default::default(), direct: false }).await.unwrap();
+    until("dave's invitation", || async { b.get_room(old.room_id()).is_some() }).await;
+    b.join_room_by_id(old.room_id()).await.unwrap();
+    until("dave to show as joined", || {
+        let old = old.clone();
+        let dave = dave.clone();
+        async move {
+            let _ = old.sync_members().await;
+            matches!(old.get_member_no_sync(&dave).await, Ok(Some(m)) if *m.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join)
+        }
+    })
+    .await;
+    let new = whisker_core::rooms::move_to_pq(&a, &old).await.unwrap();
+    assert!(whisker_core::secure::kind(&new).await.pq);
+    until("dave's invitation to the new room", || async { b.get_room(new.room_id()).is_some_and(|r| r.state() == matrix_sdk::RoomState::Invited) }).await;
+    eprintln!("moved to {} and dave was invited", new.room_id());
+    mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

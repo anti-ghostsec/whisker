@@ -50,6 +50,11 @@ async-trait = "0.1"
 bytes = "1"
 unsafe-libopus = "=0.2.0"
 
+# Connections to servers offer the post-quantum hybrid key exchange
+# (X25519MLKEM768) first: what's recorded now can't be read later by
+# breaking the elliptic-curve part alone. Servers without it still get X25519.
+rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -63,6 +68,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 webpki-root-certs = "1"
 
 [dev-dependencies]
+webpki-root-certs = "1"
 matrix-sdk = { workspace = true, features = ["testing"] }
 matrix-sdk-test = "0.19.1"
 wiremock = "0.6.5"

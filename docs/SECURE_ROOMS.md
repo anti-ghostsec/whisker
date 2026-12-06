@@ -138,6 +138,11 @@ a warning in its place. Unwrapped reactions, votes and call signalling are
 dropped. A wrapped message is opened only when Megolm says it really came
 from the sender it names, so nobody can replay someone else's.
 
+**A small lock on sealed messages.** Every message that came sealed (and
+was opened) has a small 🔒 by its time, or in the margin for a message
+under another from the same person, so it can be told apart from one with
+only the usual encryption.
+
 **Sending without the lock, by choice.** The padlock by the message box
 turns the lock off for the open room's messages (until it's tapped again,
 or Whisker restarts). They go with Megolm only, so other apps can read
@@ -214,10 +219,31 @@ same name and topic (hidden again if they were) and the lock, invites
 everyone, and posts a notice with its link in the old one. A chat with one
 person becomes a new direct chat. Nothing moves on its own.
 
+**The padlock in other encrypted rooms.** Rooms made without the lock
+have the same padlock by the message box, off unless turned on (it's kept
+in the vault, per room). When it's on, this device's messages, stickers
+and polls go sealed as in a room with the lock; reactions, votes and calls
+don't, so other apps can still follow them. Other apps show nothing for a
+sealed message. Whisker users in the room read it once their Whisker has
+seen your device's key, which it says there when the padlock is turned on:
+seeing it makes theirs say its own, and your device hands them the room
+secret (it has to be online once after that). Sealed messages from others
+are read there whether your padlock is on or not, and the room stays an
+ordinary one: unsealed messages are shown as usual, and only a room made
+with the lock refuses them.
+
 The same room info has an **Encryption** switch for rooms that aren't
 encrypted yet (once on, Matrix can't turn it off again).
 
 ## Your own devices
+
+A device's key often syncs before the room key that opens it, and then
+it used to be passed over until the sender next sent there (your other
+sessions said "waiting for this message's post-quantum key" for good).
+Now keys and secrets are read again when their room key comes, a device
+that can't be vouched for yet is tried again over the next few minutes,
+and a device says its key again in every room using the lock once it's
+verified.
 
 Messages are sent to the devices their owner has signed (the default key
 sharing), and that includes your own: a device you signed in on but haven't

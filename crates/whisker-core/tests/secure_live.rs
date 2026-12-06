@@ -155,7 +155,11 @@ async fn a_room_moves_to_the_lock() {
     let theirs = b.get_room(old.room_id()).unwrap();
     assert!(!whisker_core::rooms::can_move_to_pq(&theirs).await);
     assert!(whisker_core::rooms::move_to_pq(&b, &theirs).await.is_err());
-    assert!(whisker_core::rooms::can_move_to_pq(&old).await);
+    until("carol's own power level", || {
+        let old = old.clone();
+        async move { whisker_core::rooms::can_move_to_pq(&old).await }
+    })
+    .await;
     let new = whisker_core::rooms::move_to_pq(&a, &old).await.unwrap();
     assert!(whisker_core::secure::kind(&new).await.pq);
     until("dave's invitation to the new room", || async { b.get_room(new.room_id()).is_some_and(|r| r.state() == matrix_sdk::RoomState::Invited) }).await;
@@ -250,4 +254,100 @@ async fn own_second_device_gets_keys() {
     pc_mgr.lock_all().await;
     phone_mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The padlock in a room made without the lock: messages go sealed, the
+/// other member's Whisker says its key on seeing the sender's and reads
+/// them, and the room stays an ordinary one (unsealed messages still show).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn sealing_in_an_ordinary_room() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("whisker-seal-{}", whisker_core::vault::random_secret()));
+    let mgr = AccountManager::new(&dir);
+    let vault = mgr.create_vault("secure live test").await.unwrap();
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let mut ids = Vec::new();
+    for who in ["erin", "frank"] {
+        let name = format!("{who}{tag}");
+        ids.push(mgr.login(LoginRequest { vault: &vault, register: true, token: Some(&token), homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap());
+    }
+    let a = mgr.client(ids[0]).await.unwrap();
+    let b = mgr.client(ids[1]).await.unwrap();
+    for c in [&a, &b] {
+        assert!(whisker_core::verify::ensure_identity(c, Some("a long test password")).await.unwrap());
+    }
+    let frank = b.user_id().unwrap().to_owned();
+    let room = whisker_core::rooms::create_room(
+        &a,
+        whisker_core::rooms::NewRoom { name: "Ordinary".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: vec![frank.clone()], secure: Default::default(), direct: false, space: false },
+    )
+    .await
+    .unwrap();
+    until("frank's invitation", || async { b.get_room(room.room_id()).is_some() }).await;
+    b.join_room_by_id(room.room_id()).await.unwrap();
+    let theirs = b.get_room(room.room_id()).unwrap();
+    until("frank to be in the room", || {
+        let room = room.clone();
+        let frank = frank.clone();
+        async move { room.get_member_no_sync(&frank).await.ok().flatten().is_some_and(|m| *m.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join) }
+    })
+    .await;
+
+    assert!(!whisker_core::secure::lock_on(&room));
+    whisker_core::secure::set_lock_on(&room, true).unwrap();
+    assert!(whisker_core::secure::lock_on(&room));
+    let sealed = whisker_core::timeline::send_text(&room, "sealed in an ordinary room", None, &[]).await.unwrap();
+    until("frank to read the sealed message", || {
+        let theirs = theirs.clone();
+        let sealed = sealed.clone();
+        async move {
+            let Ok(ev) = theirs.event(&sealed, None).await else { return false };
+            assert!(ev.raw().json().get().contains("org.whisker.pq.message") || ev.raw().json().get().contains("m.room.encrypted"));
+            match whisker_core::secure::opened(&theirs, &ev).await {
+                Ok(raw) => raw.json().get().contains("sealed in an ordinary room"),
+                Err(e) => {
+                    eprintln!("not yet: {e:#}");
+                    false
+                }
+            }
+        }
+    })
+    .await;
+    assert!(whisker_core::secure::was_sealed(&sealed), "an opened sealed message is marked");
+    eprintln!("frank read the sealed message");
+
+    // Still an ordinary room: Frank's padlock is off, his message goes as
+    // it is, and Erin's Whisker shows it.
+    assert!(!whisker_core::secure::kind(&theirs).await.pq);
+    assert!(!whisker_core::secure::lock_on(&theirs));
+    let plain = whisker_core::timeline::send_text(&theirs, "an ordinary reply", None, &[]).await.unwrap();
+    until("erin to read the ordinary reply", || {
+        let room = room.clone();
+        let plain = plain.clone();
+        async move {
+            let Ok(ev) = room.event(&plain, None).await else { return false };
+            matches!(whisker_core::secure::opened(&room, &ev).await, Ok(raw) if raw.json().get().contains("an ordinary reply"))
+        }
+    })
+    .await;
+    assert!(!whisker_core::secure::was_sealed(&plain));
+    // Turned off: Erin's next message goes as it is.
+    whisker_core::secure::set_lock_on(&room, false).unwrap();
+    let open = whisker_core::timeline::send_text(&room, "open again", None, &[]).await.unwrap();
+    until("frank to read the open message", || {
+        let theirs = theirs.clone();
+        let open = open.clone();
+        async move {
+            let Ok(ev) = theirs.event(&open, None).await else { return false };
+            matches!(whisker_core::secure::opened(&theirs, &ev).await, Ok(raw) if raw.json().get().contains("open again"))
+        }
+    })
+    .await;
+    assert!(!whisker_core::secure::was_sealed(&open));
+    mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

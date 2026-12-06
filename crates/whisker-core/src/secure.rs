@@ -18,7 +18,7 @@ use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId, TransactionId, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Marks a secure room, in its (unchangeable) creation content.
@@ -310,6 +310,39 @@ pub fn lock_off(room: &RoomId) -> bool {
     LOCK_OFF.lock().unwrap().contains(room)
 }
 
+/// Whether this device seals its messages in `room`, made without the lock
+/// (the padlock turned on there; off unless chosen, since other apps can't
+/// read them). Kept in the vault.
+pub fn lock_on(room: &Room) -> bool {
+    ring(&room.client()).is_ok_and(|r| r.keys.lock().unwrap().uses_lock(room.room_id().as_str()))
+}
+
+/// Turns [`lock_on`] on or off for a room made without the lock.
+pub fn set_lock_on(room: &Room, on: bool) -> Result<()> {
+    let r = ring(&room.client())?;
+    let changed = r.keys.lock().unwrap().set_uses_lock(room.room_id().as_str(), on);
+    if changed {
+        r.persist();
+    }
+    Ok(())
+}
+
+/// Whether the lock is in use in a room: made with it, sealed in by this
+/// device, or someone's key seen there (so this device says its own, and
+/// can be handed what they seal).
+async fn in_use(room: &Room) -> bool {
+    kind(room).await.pq || ring(&room.client()).is_ok_and(|r| r.keys.lock().unwrap().knows(room.room_id().as_str()))
+}
+
+/// Sealed messages opened this run, by event id: shown with a small lock.
+static SEALED: LazyLock<Mutex<HashSet<OwnedEventId>>> = LazyLock::new(Default::default);
+
+/// Whether this message came sealed with the post-quantum lock (and was
+/// opened).
+pub fn was_sealed(id: &matrix_sdk::ruma::EventId) -> bool {
+    SEALED.lock().unwrap().contains(id)
+}
+
 /// The note on a message sent without the lock by choice.
 pub fn off_note(raw: &Raw<AnySyncTimelineEvent>) -> Option<crate::timeline::Shield> {
     raw.get_field::<Value>("content").ok().flatten().filter(|c| c[OFF_KEY] == true).map(|_| crate::timeline::Shield { red: false, message: "Sent without the post-quantum lock" })
@@ -322,6 +355,10 @@ pub async fn send(room: &Room, event_type: &str, content: Value, txn: Option<&Tr
     // must never go out unsealed because its creation event wasn't read.
     let encrypted = room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true);
     let pq = if encrypted { known_kind(room).await.context("couldn't check how this room was made")?.pq } else { kind(room).await.pq };
+    // A room made without the lock, with the padlock turned on: messages
+    // (not reactions, votes or calls, which other apps must still read)
+    // are sealed too.
+    let pq = pq || (encrypted && SHOWN.contains(&event_type) && lock_on(room));
     // The lock turned off for this room's messages (see `set_lock_off`):
     // still Megolm-encrypted, marked so Whisker shows them (with a note)
     // instead of as something a server put in.
@@ -426,7 +463,7 @@ async fn trusted_owner(client: &Client, ring: &Ring, user: &UserId) -> bool {
 /// Says this device's key in the room, once (again after someone new
 /// turns up, since they can't see what was said before they came).
 pub async fn announce(room: &Room) -> Result<()> {
-    if !kind(room).await.pq {
+    if !in_use(room).await {
         return Ok(());
     }
     let ring = ring(&room.client())?;
@@ -450,7 +487,7 @@ pub async fn announce(room: &Room) -> Result<()> {
 /// those who came while it was away.
 pub fn joined(room: &Room) {
     if let Ok(r) = ring(&room.client())
-        && r.keys.lock().unwrap().is_pq(room.room_id().as_str())
+        && r.keys.lock().unwrap().knows(room.room_id().as_str())
     {
         r.keys.lock().unwrap().set_announced(room.room_id().as_str(), false);
         r.persist();
@@ -556,12 +593,83 @@ pub async fn hand_earlier(room: &Room, user: &str, device: &str) -> Result<usize
     r
 }
 
+/// [`hand_earlier`], tried again a few times while the device can't be
+/// vouched for yet: its key often arrives before its owner's signature on
+/// it has reached this device, and then it got nothing until this device
+/// next sent in the room (another of your own devices waited for keys).
+async fn hand_earlier_soon(room: Room, user: String, device: String) {
+    for wait in [0u64, 5, 20, 60, 180] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        match hand_earlier(&room, &user, &device).await {
+            Ok(_) if !owed_to(&room, &user, &device) => return,
+            Ok(_) => {}
+            Err(e) => tracing::info!("couldn't hand earlier post-quantum room secrets to a device: {e:#}"),
+        }
+    }
+}
+
+/// Whether this device still owes `user`'s `device` room secrets.
+fn owed_to(room: &Room, user: &str, device: &str) -> bool {
+    let Ok(ring) = ring(&room.client()) else { return false };
+    let room_id = room.room_id().as_str();
+    let me = room.own_user_id().to_string();
+    let name = pq::device_name(user, device);
+    let k = ring.keys.lock().unwrap();
+    let Some(key) = k.keys(room_id).get(&name).cloned() else { return false };
+    !k.owed(room_id, &me, user, &format!("{name}#{}", pq::fingerprint(&key))).is_empty()
+}
+
+/// This device was verified (or its owner's identity set up): its key is
+/// said again in every room using the lock, so the others, which may have
+/// passed it over while it wasn't vouched for, hand it what it's owed.
+pub async fn announce_again(client: &Client) {
+    let Ok(ring) = ring(client) else { return };
+    let rooms: Vec<Room> = client.joined_rooms().into_iter().filter(|r| ring.keys.lock().unwrap().knows(r.room_id().as_str())).collect();
+    for room in rooms {
+        ring.keys.lock().unwrap().set_announced(room.room_id().as_str(), false);
+        ring.persist();
+        if let Err(e) = announce(&room).await {
+            tracing::info!("couldn't announce this device's post-quantum key again: {e:#}");
+        }
+    }
+}
+
+/// Rooms where an event couldn't be decrypted as it synced: when its key
+/// comes, [`reread`] looks there too (it may be someone's first key for the
+/// lock in a room made without it).
+static UNREAD: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
+
+/// An event in `room` couldn't be decrypted as it synced.
+pub fn note_undecryptable(room: &RoomId) {
+    UNREAD.lock().unwrap().insert(room.to_owned());
+}
+
+/// Room keys came for `room`: its latest keys and secrets are read again.
+/// An announced key or a handed-out secret often syncs before the room key
+/// that opens it, and the sync doesn't go back to it: the sender then
+/// never handed that device its secrets, and the device never read them.
+pub async fn reread(room: &Room) {
+    let unread = UNREAD.lock().unwrap().remove(room.room_id());
+    if !unread && !in_use(room).await {
+        return;
+    }
+    let mut opts = matrix_sdk::room::MessagesOptions::backward();
+    opts.limit = 60u32.into();
+    let Ok(page) = room.messages(opts).await else { return };
+    for ev in page.chunk.iter().rev() {
+        let ty = ev.raw().get_field::<String>("type").ok().flatten();
+        if matches!(ty.as_deref(), Some(pq::DEVICE_TYPE | pq::KEYS_TYPE)) {
+            take(room, ev.raw(), ev.encryption_info().map(|i| &**i)).await;
+        }
+    }
+}
+
 /// [`hand_earlier`] for every device whose key this device knows in the
 /// room: catches up on those that couldn't be handed them when their key
 /// turned up (not cross-signed yet, say). Only local work for those that
 /// are owed nothing.
 pub async fn catch_up(room: &Room) -> Result<usize> {
-    if !kind(room).await.pq {
+    if !in_use(room).await {
         return Ok(0);
     }
     let ring = ring(&room.client())?;
@@ -695,7 +803,15 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             Taken::Plain
         };
     }
-    mark_pq(room);
+    // (A sealed event doesn't make the room one with the lock: rooms made
+    // without it carry sealed messages too, when someone's padlock is on.
+    // Only the creation event says so.)
+    if let Ok(r) = ring(&room.client()) {
+        let news = r.keys.lock().unwrap().mark_seen(room.room_id().as_str());
+        if news {
+            r.persist();
+        }
+    }
     let sender = v["sender"].as_str().unwrap_or_default();
     let ts = v["origin_server_ts"].as_u64().unwrap_or(0);
     let content = &v["content"];
@@ -721,23 +837,25 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             }
             let new = ring.keys.lock().unwrap().learn_key(room_id, sender, device, key, ts);
             match new {
-                Ok(true) => {
+                Ok(new) => {
                     // Someone new (or a new key): they can't see this
-                    // device's key from before, so it's said again.
-                    ring.keys.lock().unwrap().set_announced(room_id, false);
-                    ring.persist();
+                    // device's key from before, so it's said again. A key
+                    // said again (its device verified since, say) is
+                    // handed what it's owed too: the first time it may
+                    // not have been vouched for yet.
+                    if new {
+                        ring.keys.lock().unwrap().set_announced(room_id, false);
+                        ring.persist();
+                    }
                     let room = room.clone();
                     let (user, device) = (sender.to_owned(), device.to_owned());
                     tokio::spawn(async move {
-                        if let Err(e) = announce(&room).await {
+                        if new && let Err(e) = announce(&room).await {
                             tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
                         }
-                        if let Err(e) = hand_earlier(&room, &user, &device).await {
-                            tracing::info!("couldn't hand earlier post-quantum room secrets to a device: {e:#}");
-                        }
+                        hand_earlier_soon(room, user, device).await;
                     });
                 }
-                Ok(false) => {}
                 Err(e) => tracing::debug!("a broken post-quantum key from {sender}: {e:#}"),
             }
             Taken::Used
@@ -800,7 +918,12 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             ev["type"] = json!(inner_type);
             ev["content"] = inner_content.clone();
             match Raw::from_json_string(ev.to_string()) {
-                Ok(r) => Taken::Opened(r),
+                Ok(r) => {
+                    if let Some(id) = v["event_id"].as_str().and_then(|i| OwnedEventId::try_from(i).ok()) {
+                        SEALED.lock().unwrap().insert(id);
+                    }
+                    Taken::Opened(r)
+                }
                 Err(_) => Taken::Waiting,
             }
         }

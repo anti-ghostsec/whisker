@@ -477,6 +477,12 @@ fn decode_within(bytes: &[u8], max_w: u32, max_h: u32, square: bool, big: bool) 
     limits.max_alloc = Some(if big { BIG_PICTURE_ALLOC } else { 256 * 1024 * 1024 });
     reader.limits(limits);
     let format = reader.format();
+    // AVIF, which the image crate can't read on its own.
+    if format.is_none() && whisker_core::avif::is_avif(bytes) {
+        let max_pixels = if big { BIG_PICTURE_ALLOC } else { 256 * 1024 * 1024 } / 4;
+        let img = whisker_core::avif::decode(bytes, max_pixels).map_err(|e| format!("its AVIF data couldn't be read ({e:#})"))?;
+        return Ok(finish(image::DynamicImage::ImageRgba8(img), max_w, max_h, square));
+    }
     let img = match reader.decode() {
         Ok(img) => img,
         Err(e) => match svg(bytes, max_w, max_h) {
@@ -490,6 +496,11 @@ fn decode_within(bytes: &[u8], max_w: u32, max_h: u32, square: bool, big: bool) 
             }
         },
     };
+    Ok(finish(img, max_w, max_h, square))
+}
+
+/// A decoded picture shrunk to fit (or filled, cut round, for a square).
+fn finish(img: image::DynamicImage, max_w: u32, max_h: u32, square: bool) -> Pixels {
     let img = if square {
         img.resize_to_fill(max_w, max_h, image::imageops::FilterType::Triangle)
     } else if img.width() > max_w || img.height() > max_h {
@@ -501,7 +512,7 @@ fn decode_within(bytes: &[u8], max_w: u32, max_h: u32, square: bool, big: bool) 
     if square {
         round(&mut img);
     }
-    Ok(Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()))
+    Pixels::clone_from_slice(img.as_raw(), img.width(), img.height())
 }
 
 /// Cuts a square picture (an avatar) to a circle with a smooth edge, so it
@@ -1129,6 +1140,8 @@ impl Ctl {
                     // What went wrong last, shown under the picture if it
                     // never loads.
                     let mut why = None;
+                    // Why what came couldn't be read as a picture.
+                    let mut unreadable_why: Option<String> = None;
                     // Tried before and the server didn't answer: this time it
                     // gets as long as a file being saved does (up to a few
                     // minutes), as a slow server, or one still fetching the
@@ -1164,15 +1177,36 @@ impl Ctl {
                                 // What came, if it isn't a picture: says what the server sent.
                                 let head: Vec<u8> = b.iter().take(64).copied().collect();
                                 let len = b.len();
-                                decoded = tokio::task::spawn_blocking(move || match what {
-                                    Preview::Video => (poster_of(&b).and_then(|jpeg| decode(&jpeg, 720, 600, false)), None),
-                                    Preview::Animated => (decode(&b, 720, 600, false), ui::decode_frames(&b, 720, 600)),
-                                    Preview::Still | Preview::Remote => (decode(&b, 720, 600, false), None),
+                                let (got, err) = tokio::task::spawn_blocking(move || {
+                                    let still = |b: &[u8]| decode_within(b, 720, 600, false, false);
+                                    match what {
+                                        Preview::Video => ((poster_of(&b).and_then(|jpeg| still(&jpeg).ok()), None), None),
+                                        Preview::Animated => {
+                                            let frames = ui::decode_frames(&b, 720, 600);
+                                            // A still that won't read where the frames
+                                            // did (a slightly broken file): the first
+                                            // frame stands in, rather than "couldn't
+                                            // load" over a playing picture.
+                                            match (still(&b), &frames) {
+                                                (Ok(px), _) => ((Some(px), frames), None),
+                                                (Err(_), Some((f, _))) => ((f.first().cloned(), frames), None),
+                                                (Err(e), None) => ((None, None), Some(e)),
+                                            }
+                                        }
+                                        Preview::Still | Preview::Remote => match still(&b) {
+                                            Ok(px) => ((Some(px), None), None),
+                                            Err(e) => ((None, None), Some(e)),
+                                        },
+                                    }
                                 })
                                 .await
-                                .unwrap_or((None, None));
+                                .unwrap_or(((None, None), None));
+                                decoded = got;
                                 if decoded.0.is_some() {
                                     break;
+                                }
+                                if let Some(e) = err {
+                                    unreadable_why = Some(e);
                                 }
                                 tracing::warn!(
                                     "a preview of {id} ({}, thumbnail {thumb:?}, scaled) isn't a picture Whisker can read: {len} bytes, starting {}",
@@ -1229,7 +1263,13 @@ impl Ctl {
                         let mut st = c.st.lock().unwrap();
                         if decoded.0.is_none() && !failed {
                             st.picture_unreadable.insert(id.clone());
-                            st.picture_errors.insert(id.clone(), "Whisker can't read this kind of picture".into());
+                            // Says which kind of picture it was and what went
+                            // wrong, so a file that doesn't show can be told apart.
+                            let note = match &unreadable_why {
+                                Some(w) => format!("Whisker can't read this picture: {w}"),
+                                None => "Whisker can't read this kind of picture".into(),
+                            };
+                            st.picture_errors.insert(id.clone(), note);
                         } else if decoded.0.is_none() {
                             st.picture_errors.insert(id.clone(), why.map(|w| short_reason(&w)).unwrap_or_default());
                             st.picture_failed_at.insert(id.clone(), Instant::now());
@@ -2994,6 +3034,29 @@ impl Ctl {
         });
     }
 
+    /// Seals messages in the open room (made without the lock), or stops.
+    async fn set_seal_on(&self, on: bool) {
+        let Some((account, room_id)) = self.current() else { return };
+        let Some(client) = self.mgr.client(account).await else { return };
+        let Some(room) = client.get_room(&room_id) else { return };
+        if let Err(e) = whisker_core::secure::set_lock_on(&room, on) {
+            self.status(format!("Couldn't change the lock: {e:#}"));
+            return;
+        }
+        self.ui(move |u| u.set_seal_on(on));
+        if on {
+            self.status("Your messages here now have the post-quantum lock too. Only Whisker can read them: other apps show nothing, and Whisker users read them once their Whisker has seen your key (you need to be online once after that).");
+            let r = room.clone();
+            self.spawn(async move {
+                if let Err(e) = whisker_core::secure::announce(&r).await {
+                    tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
+                }
+            });
+        } else {
+            self.status("Your messages here go with the usual encryption only again, so other apps can read them.");
+        }
+    }
+
     async fn select_room(&self, id: String) {
         let Ok(room_id) = OwnedRoomId::try_from(id) else { return };
         self.end_preview();
@@ -3026,6 +3089,8 @@ impl Ctl {
         let off = whisker_core::secure::lock_off(&room_id);
         let encrypted = room.latest_encryption_state().await.map(|e| e.is_encrypted()).unwrap_or(false);
         let ecc_only = joined && encrypted && !pq && !self.st.lock().unwrap().ecc_hidden.contains(&key);
+        let can_seal = joined && encrypted && !pq;
+        let seal_on = can_seal && whisker_core::secure::lock_on(&room);
         let direct = room.is_direct().await.unwrap_or(false) && room.joined_members_count() + room.invited_members_count() <= 2;
         // Your other devices send this one no keys while it isn't verified:
         // a quiet line says so (asked off the room's way, it may ask the
@@ -3043,6 +3108,8 @@ impl Ctl {
         self.ui(move |u| {
             u.set_current_room_pq(pq);
             u.set_pq_off(off);
+            u.set_current_room_can_seal(can_seal);
+            u.set_seal_on(seal_on);
             u.set_current_room_ecc_only(ecc_only);
             u.set_current_room_direct(direct);
         });
@@ -4011,6 +4078,10 @@ impl Ctl {
         for _ in 0..30 {
             let verified = whisker_core::verify::own_session(&client).await == 2;
             if verified {
+                // Others may have passed this device over while it wasn't
+                // verified: its post-quantum key is said again for them.
+                let c = client.clone();
+                self.spawn(async move { whisker_core::secure::announce_again(&c).await });
                 let id = account.to_string();
                 self.ui(move |u| {
                     if u.get_current_account().as_str() == id {
@@ -10075,6 +10146,13 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     {
         let c = ctl.clone();
+        ui.on_set_seal_on(move |on| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.set_seal_on(on).await });
+        });
+    }
+    {
+        let c = ctl.clone();
         ui.on_hide_ecc_note(move || c.hide_ecc_note());
     }
     {
@@ -11467,3 +11545,4 @@ mod tests {
         assert_eq!(move_target(&rows, 7, None, -1), Some((6, false)));
     }
 }
+

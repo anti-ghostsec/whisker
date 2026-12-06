@@ -459,6 +459,7 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     (r.item.media.as_ref().is_some_and(|m| m.kind == MediaKind::Video) && LARGE_VIDEOS.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
     r.frames.as_ref().map(|f| (f.0.len(), f.1)).hash(&mut h);
     loaded(&r.item.sender_avatar).hash(&mut h);
+    whisker_core::secure::was_sealed(&r.item.event_id).hash(&mut h);
     r.link_card.as_ref().map(|c| (c.state, &c.title, &c.description, c.picture.as_ref().map(|p| (p.width(), p.height())))).hash(&mut h);
     r.readers.iter().map(|x| loaded(&x.2)).collect::<Vec<_>>().hash(&mut h);
     r.reactions.iter().map(|x| loaded(&custom_reaction(&x.0))).collect::<Vec<_>>().hash(&mut h);
@@ -598,6 +599,7 @@ impl Models {
             bot: r.item.bot,
             bot_line: if r.item.bot { s(r.item.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(200).collect::<String>()) } else { s("") },
             edited: r.item.edited,
+            sealed: whisker_core::secure::was_sealed(&r.item.event_id),
             reply_name: s(reply_name),
             reply_text: s(reply_text),
             media,

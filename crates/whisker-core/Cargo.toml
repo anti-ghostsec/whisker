@@ -16,6 +16,9 @@ flate2 = "1.1.10"
 mime_guess = "2.0.5"
 # Metadata removal, conversion and previews of pictures before upload (the version the app uses).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
+# AVIF: the box read by Mozilla's parser, the picture by rav1d (dav1d in Rust).
+avif-parse = "2.1"
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 sha2 = "0.10.9"
 # Checking the signature on Whisker's own updates (the version matrix-sdk uses).
 ed25519-dalek = "3.0.0"

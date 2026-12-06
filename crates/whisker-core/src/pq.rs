@@ -259,6 +259,14 @@ struct KeptRoom {
     /// Whether this device's key has been announced since the last join.
     #[serde(default)]
     announced: bool,
+    /// A room made without the lock whose messages this device seals
+    /// anyway (the padlock turned on there).
+    #[serde(default)]
+    lock: bool,
+    /// Someone's sealed events or keys were seen in the room (made with
+    /// the lock or not): this device says its key there.
+    #[serde(default)]
+    seen: bool,
 }
 
 /// Everything one device keeps: its key, the rooms' secrets, and the
@@ -340,6 +348,33 @@ impl Keyring {
 
     pub fn is_pq(&self, room: &str) -> bool {
         self.rooms.get(room).is_some_and(|r| r.pq)
+    }
+
+    /// Whether this device seals its messages in a room made without the
+    /// lock.
+    pub fn uses_lock(&self, room: &str) -> bool {
+        self.rooms.get(room).is_some_and(|r| r.lock)
+    }
+
+    /// Turns sealing in a room made without the lock on or off. Whether
+    /// that changed anything.
+    pub fn set_uses_lock(&mut self, room: &str, on: bool) -> bool {
+        if !on && !self.rooms.contains_key(room) {
+            return false;
+        }
+        std::mem::replace(&mut self.room(room).lock, on) != on
+    }
+
+    /// Notes that the lock is used in a room (someone's sealed event or
+    /// key seen there). Whether that's news.
+    pub fn mark_seen(&mut self, room: &str) -> bool {
+        !std::mem::replace(&mut self.room(room).seen, true)
+    }
+
+    /// Whether anything is kept for the room (the lock used there, by this
+    /// device or someone whose key was seen).
+    pub fn knows(&self, room: &str) -> bool {
+        self.rooms.get(room).is_some_and(|r| r.pq || r.lock || r.seen || !r.keys.is_empty() || !r.epochs.is_empty())
     }
 
     /// Whether `master` is the master key `user` had when first seen (it

@@ -1320,6 +1320,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         client.add_event_handler(move |ev: OriginalSyncRoomEncryptedEvent, room: Room| {
             let (tx, latest) = (tx.clone(), latest.clone());
             async move {
+                crate::secure::note_undecryptable(room.room_id());
                 let m = Msg { body: timeline::UNDECRYPTABLE.into(), is_text: false, is_notice: false, reply_to: None, media: None, thread: None, pills: Vec::new(), shield: None, poll: None };
                 publish(&tx, &latest, account, &room, ev.event_id, &ev.sender, m, ev.origin_server_ts).await;
             }
@@ -1412,6 +1413,13 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                             && room.name().is_none()
                         {
                             renamed |= crate::secure::repair_hidden_state(&room).await.unwrap_or(false);
+                        }
+                    }
+                    // Keys and secrets of the post-quantum lock that synced
+                    // before their room key: read now.
+                    for id in &rooms {
+                        if let Some(room) = keys_client.get_room(id) {
+                            tokio::spawn(async move { crate::secure::reread(&room).await });
                         }
                     }
                     let _ = keys_tx.send(ClientEvent::RoomKeys { account, rooms });

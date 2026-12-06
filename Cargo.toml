@@ -26,7 +26,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 directories = "6.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
-matrix-sdk = { version = "0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "markdown", "socks"] }
+matrix-sdk = { version = "0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "markdown", "socks", "testing"] }
+# "testing" is for `olm_machine_for_testing` alone: a device signs its published
+# post-quantum key with its own device key (secure.rs), which matrix-sdk has no
+# other way to do. It adds functions only; nothing behaves differently.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "socks", "stream"] }
 rpassword = "7.5.4"
 serde = { version = "1.0.229", features = ["derive"] }

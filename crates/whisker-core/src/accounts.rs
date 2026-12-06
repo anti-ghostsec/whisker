@@ -774,14 +774,36 @@ impl AccountManager {
             ids.iter().filter_map(|id| inner.live.remove(id)).collect()
         };
         drop(stopped);
+        // A vault whose save fails (a full disk, say) keeps its accounts'
+        // running stores: wiped, the next unlock would go back to the copy
+        // saved before, and an encryption account set back in time is
+        // broken for good (one-time keys the server already has under the
+        // same names, sessions others use that it no longer has: every
+        // key sent to it after that is lost). Kept, the next unlock in this
+        // run carries on from them.
+        let mut unsaved = std::collections::HashSet::new();
         for v in &vaults {
-            if let Err(e) = self.persist_with(v, true).await {
-                tracing::warn!("could not save stores of vault: {e:#}");
+            let mut saved = false;
+            for attempt in 0..3 {
+                match self.persist_with(v, attempt == 0).await {
+                    Ok(()) => {
+                        saved = true;
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!("could not save stores of vault (try {}): {e:#}", attempt + 1);
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                }
+            }
+            if !saved {
+                tracing::error!("a vault's stores couldn't be saved; they're kept running here so nothing is lost when it's unlocked again");
+                unsaved.insert(v.clone());
             }
         }
         let ids: Vec<AccountId> = {
             let mut inner = self.inner.write().await;
-            let ids = vaults.iter().filter_map(|v| inner.vaults.get(v)).flat_map(|ov| ov.profile.accounts.iter().map(|a| a.id)).collect();
+            let ids = vaults.iter().filter(|v| !unsaved.contains(*v)).filter_map(|v| inner.vaults.get(v)).flat_map(|ov| ov.profile.accounts.iter().map(|a| a.id)).collect();
             for v in &vaults {
                 inner.vaults.remove(v);
             }
@@ -1428,6 +1450,9 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     }
                 }
             }));
+            // This device's post-quantum key, published in the profile so
+            // senders include it in rooms it hasn't opened (or while it's off).
+            let _published = AbortOnDrop(tokio::spawn(crate::secure::keep_published(sync_client.clone())));
             // Hidden names that couldn't be opened when they synced: tried
             // again soon after starting, then now and then (keys come from
             // the backup or other devices later).

@@ -351,3 +351,140 @@ async fn sealing_in_an_ordinary_room() {
     mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Published keys: devices that are offline, and never opened the room,
+/// still get its secret when it's made. The sender's other device (the
+/// "phone", verified with the recovery key) and another person (Gus) each
+/// publish their key and go offline; the PC makes a room with the lock,
+/// invites Gus, sends, and goes offline itself. Both then come back and
+/// read the message, with nobody there to hand them anything.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn published_keys_reach_offline_devices() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-pub-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let (name, gus_name) = (format!("hal{tag}"), format!("gus{tag}"));
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String, register: bool| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register, token: register.then_some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+
+    // The PC: an identity and a recovery key.
+    let pc_mgr = AccountManager::new(base.join("pc"));
+    let pc_vault = pc_mgr.create_vault("pc vault pass").await.unwrap();
+    let pc = pc_mgr.client(login(&pc_mgr, pc_vault, name.clone(), true).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&pc, Some("a long test password")).await.unwrap());
+    let key = whisker_core::verify::enable_recovery(&pc).await.unwrap().expect("a recovery key");
+
+    // The phone: verified, publishes, goes offline.
+    let phone_mgr = AccountManager::new(base.join("phone"));
+    let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
+    let phone = phone_mgr.client(login(&phone_mgr, phone_vault, name.clone(), false).await).await.unwrap();
+    let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
+    phone.encryption().recovery().recover(&key).await.unwrap();
+    assert!(whisker_core::secure::publish(&phone).await.unwrap(), "the phone published its key");
+    assert!(!whisker_core::secure::publish(&phone).await.unwrap(), "published once is enough");
+    let phone_device = phone.device_id().unwrap().to_owned();
+    drop(phone);
+    phone_mgr.lock_all().await;
+
+    // Gus: another person, publishes, goes offline.
+    let gus_mgr = AccountManager::new(base.join("gus"));
+    let gus_vault = gus_mgr.create_vault("gus vault pass").await.unwrap();
+    let gus = gus_mgr.client(login(&gus_mgr, gus_vault, gus_name.clone(), true).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&gus, Some("a long test password")).await.unwrap());
+    assert!(whisker_core::secure::publish(&gus).await.unwrap());
+    let gus_id = gus.user_id().unwrap().to_owned();
+    drop(gus);
+    gus_mgr.lock_all().await;
+
+    // The PC has seen the phone's signature on its device (as it would
+    // have long before a real message), and Gus's identity.
+    until("the PC to see the phone verified", || {
+        let pc = pc.clone();
+        let (user, device) = (pc.user_id().unwrap().to_owned(), phone_device.clone());
+        async move { pc.encryption().get_device(&user, &device).await.ok().flatten().is_some_and(|d| d.is_cross_signed_by_owner()) }
+    })
+    .await;
+    // The PC makes the room and sends while both are away.
+    let room = whisker_core::rooms::create_room(
+        &pc,
+        whisker_core::rooms::NewRoom { name: "Away".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: vec![gus_id.clone()], secure: whisker_core::secure::Kind { pq: true, hidden_state: false }, direct: false, space: false },
+    )
+    .await
+    .unwrap();
+    let msg = whisker_core::timeline::send_text(&room, "read me while I'm away", None, &[]).await.unwrap();
+    let room_id = room.room_id().to_owned();
+    drop(room);
+    drop(pc);
+    pc_mgr.lock_all().await;
+    eprintln!("sent {msg}; the PC is offline");
+
+    // The phone comes back and reads it.
+    let phone_mgr = AccountManager::new(base.join("phone"));
+    phone_mgr.unlock("phone vault pass").await.unwrap();
+    let phone = phone_mgr.client(phone_mgr.accounts().await[0].id).await.unwrap();
+    assert_eq!(phone.device_id(), Some(&*phone_device));
+    until("the phone to read the message", || {
+        let phone = phone.clone();
+        let (room_id, msg) = (room_id.clone(), msg.clone());
+        async move {
+            let Some(r) = phone.get_room(&room_id) else { return false };
+            let Ok(ev) = r.event(&msg, None).await else { return false };
+            match whisker_core::secure::opened(&r, &ev).await {
+                Ok(raw) => raw.json().get().contains("read me while I'm away"),
+                Err(e) => {
+                    eprintln!("phone, not yet: {e:#}");
+                    false
+                }
+            }
+        }
+    })
+    .await;
+    eprintln!("the phone read it");
+
+    // Gus comes back, joins, and reads it.
+    let gus_mgr = AccountManager::new(base.join("gus"));
+    gus_mgr.unlock("gus vault pass").await.unwrap();
+    let gus = gus_mgr.client(gus_mgr.accounts().await[0].id).await.unwrap();
+    until("gus's invitation", || async { gus.get_room(&room_id).is_some() }).await;
+    gus.join_room_by_id(&room_id).await.unwrap();
+    until("gus to read the message", || {
+        let gus = gus.clone();
+        let (room_id, msg) = (room_id.clone(), msg.clone());
+        async move {
+            let Some(r) = gus.get_room(&room_id) else { return false };
+            let Ok(ev) = r.event(&msg, None).await else { return false };
+            match whisker_core::secure::opened(&r, &ev).await {
+                Ok(raw) => raw.json().get().contains("read me while I'm away"),
+                Err(e) => {
+                    eprintln!("gus, not yet: {e:#}");
+                    false
+                }
+            }
+        }
+    })
+    .await;
+    eprintln!("gus read it");
+
+    // A published key that isn't the one its device signed is refused.
+    let gus_device = gus.device_id().unwrap().to_string();
+    assert_eq!(whisker_core::secure::published_devices(&gus, &gus_id).await, vec![gus_device.clone()]);
+    let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(whisker_core::secure::PUBLISHED_FIELD);
+    let mut map = gus.account().fetch_profile_field_of(gus_id.clone(), field).await.unwrap().unwrap().value().into_owned();
+    let k = map[&gus_device]["key"].as_str().unwrap().to_owned();
+    let forged = format!("{}{}", if k.starts_with('A') { "B" } else { "A" }, &k[1..]);
+    map[&gus_device]["key"] = forged.into();
+    gus.account().set_profile_field(matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new(whisker_core::secure::PUBLISHED_FIELD, map).unwrap()).await.unwrap();
+    assert!(whisker_core::secure::published_devices(&gus, &gus_id).await.is_empty(), "a forged key was taken");
+    // Publishing again puts the real one back.
+    assert!(whisker_core::secure::publish(&gus).await.unwrap());
+    assert_eq!(whisker_core::secure::published_devices(&gus, &gus_id).await, vec![gus_device]);
+    phone_mgr.lock_all().await;
+    gus_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}

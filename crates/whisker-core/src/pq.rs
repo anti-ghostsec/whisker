@@ -350,6 +350,14 @@ impl Keyring {
         self.rooms.get(room).is_some_and(|r| r.pq)
     }
 
+    /// Takes back [`Keyring::mark_pq`]: the room's creation event says it
+    /// was made without the lock. (Whisker up to 0.41.71 also marked a room
+    /// on any post-quantum event seen there, which a room made without the
+    /// lock carries too.) Whether it had been marked.
+    pub fn unmark_pq(&mut self, room: &str) -> bool {
+        self.rooms.get_mut(room).is_some_and(|r| std::mem::replace(&mut r.pq, false))
+    }
+
     /// Whether this device seals its messages in a room made without the
     /// lock.
     pub fn uses_lock(&self, room: &str) -> bool {
@@ -670,6 +678,10 @@ mod tests {
         assert!(bob.learn_key(ROOM, "@a:x.org", "A", &B64.encode([0u8; 10]), 30).is_err());
         // Once a room has the lock, it keeps it.
         assert!(!bob.is_pq(ROOM) && bob.mark_pq(ROOM) && !bob.mark_pq(ROOM) && bob.is_pq(ROOM));
+        // A mark the creation event contradicts is taken back, once.
+        assert!(bob.unmark_pq(ROOM) && !bob.is_pq(ROOM) && !bob.unmark_pq(ROOM));
+        assert!(!bob.unmark_pq("!never:x.org"));
+        bob.mark_pq(ROOM);
         // An identity as first seen is pinned; a new one only once verified.
         assert!(bob.pinned("@a:x.org", "M1", false));
         assert!(!bob.pinned("@a:x.org", "M2", false));

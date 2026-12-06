@@ -143,10 +143,10 @@ fn mark_pq(room: &Room) {
 /// [`kind`], or an error when the creation event can't be read: what's
 /// sent must never go out unsealed, or a name in plain text, because of
 /// that. Only the joined room's own state counts (an invitation's is made
-/// by the inviter's server), and a room once seen with the lock keeps it.
+/// by the inviter's server).
 pub async fn known_kind(room: &Room) -> Result<Kind> {
     let cached = KINDS.lock().unwrap().get(room.room_id()).copied();
-    let mut k = match cached {
+    let k = match cached {
         Some(k) => k,
         None => {
             use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState as S;
@@ -159,10 +159,18 @@ pub async fn known_kind(room: &Room) -> Result<Kind> {
             k
         }
     };
+    // The creation event decides. A mark kept from before (when it wasn't
+    // known yet, or from older versions, which marked a room on any
+    // post-quantum event seen there) gives way to it: rooms made without
+    // the lock were hiding every message as "came without the lock".
     if k.pq {
         mark_pq(room);
-    } else if seen_pq(room) {
-        k.pq = true;
+    } else if let Ok(r) = ring(&room.client()) {
+        let was = r.keys.lock().unwrap().unmark_pq(room.room_id().as_str());
+        if was {
+            tracing::info!("{} was made without the post-quantum lock; no longer treated as one with it", room.room_id());
+            r.persist();
+        }
     }
     Ok(k)
 }
@@ -410,13 +418,15 @@ async fn seal(room: &Room, event_type: &str, content: Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Whether Megolm says the event came from `user` (any of their devices
-/// with an unbroken link to them, not a key from backup or elsewhere).
+/// Whether Megolm says the event came from `user`. A key from the key
+/// backup, a key file or another of this account's devices counts too
+/// (Megolm can't tell its device then, but the message still opened with
+/// `user`'s session): those were hiding every sealed message on a device
+/// that got its keys that way. A session that names someone other than
+/// its sender, or one handed over by another member, doesn't.
 fn from_user(info: Option<&EncryptionInfo>, user: &str) -> bool {
     let Some(i) = info else { return false };
-    i.sender.as_str() == user
-        && i.forwarder.is_none()
-        && !matches!(i.verification_state, VerificationState::Unverified(VerificationLevel::MismatchedSender | VerificationLevel::None(_)))
+    i.sender.as_str() == user && i.forwarder.is_none() && !matches!(i.verification_state, VerificationState::Unverified(VerificationLevel::MismatchedSender))
 }
 
 /// Whether Megolm says an event came from `user`'s device `device`, one
@@ -427,6 +437,65 @@ fn from_device(info: Option<&EncryptionInfo>, user: &str, device: &str) -> bool 
         && i.sender_device.as_deref().map(|d| d.as_str()) == Some(device)
         && i.forwarder.is_none()
         && matches!(i.verification_state, VerificationState::Verified | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity))
+}
+
+/// [`from_device`], or, when Megolm only judged the device on what this
+/// device knew then (not signed yet, or not known), the same check against
+/// what the server says now: a key or secret often arrives before the news
+/// that its device was signed, and was then thrown away for good.
+async fn vouched(room: &Room, info: Option<&EncryptionInfo>, user: &str, device: &str) -> bool {
+    if from_device(info, user, device) {
+        return true;
+    }
+    let Some(i) = info else { return false };
+    let maybe_stale = matches!(i.verification_state, VerificationState::Unverified(VerificationLevel::UnsignedDevice | VerificationLevel::None(_)));
+    if !maybe_stale || i.sender.as_str() != user || i.sender_device.as_deref().map(|d| d.as_str()) != Some(device) || i.forwarder.is_some() {
+        return false;
+    }
+    let Ok(uid) = UserId::parse(user) else { return false };
+    let enc = room.client().encryption();
+    if enc.request_user_identity(&uid).await.is_err() {
+        return false;
+    }
+    let Ok(Some(dev)) = enc.get_device(&uid, device.into()).await else { return false };
+    // The Megolm session must really be that device's: its key is the
+    // device's Curve25519 key.
+    let sender_key = match &i.algorithm_info {
+        matrix_sdk::deserialized_responses::AlgorithmInfo::MegolmV1AesSha2 { curve25519_key, .. } => Some(curve25519_key.clone()),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    };
+    let key_matches = sender_key.is_some_and(|k| dev.curve25519_key().is_some_and(|c| c.to_base64() == k));
+    key_matches && !dev.is_blacklisted() && dev.is_cross_signed_by_owner()
+}
+
+/// Keys and secrets being looked at again (by event id).
+static RETRYING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// A key or secret refused because its device wasn't known as signed (yet):
+/// looked at again over the next few minutes, and taken once its device
+/// checks out. The news that a device was signed often comes after what it
+/// sent, and the event was otherwise thrown away for good.
+fn retry_later(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&EncryptionInfo>, user: &str, device: &str) {
+    let Some(i) = info else { return };
+    if !matches!(i.verification_state, VerificationState::Unverified(VerificationLevel::UnsignedDevice | VerificationLevel::None(_))) {
+        return;
+    }
+    let Some(id) = raw.get_field::<String>("event_id").ok().flatten() else { return };
+    if !RETRYING.lock().unwrap().insert(id.clone()) {
+        return;
+    }
+    let (room, raw, info, user, device) = (room.clone(), raw.clone(), i.clone(), user.to_owned(), device.to_owned());
+    tokio::spawn(async move {
+        for wait in [3u64, 10, 30, 90, 240] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            if vouched(&room, Some(&info), &user, &device).await {
+                Box::pin(take(&room, &raw, Some(&info))).await;
+                break;
+            }
+        }
+        RETRYING.lock().unwrap().remove(&id);
+    });
 }
 
 /// [`trusted_owner`] for an event's sender, by name.
@@ -511,18 +580,29 @@ pub fn left(client: &Client, room: &RoomId) {
 /// known key, each cross-signed by an owner identity that can be trusted.
 /// Not this device.
 async fn readers(room: &Room, ring: &Ring) -> Result<BTreeSet<String>> {
+    // Devices that published their key count even if they never said it here.
+    learn_published(room, ring).await;
     let client = room.client();
     let enc = client.encryption();
     let (me_user, me_device) = me(&client).context("not logged in")?;
     let known = ring.keys.lock().unwrap().keys(room.room_id().as_str());
     let mut out = BTreeSet::new();
-    for member in room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await? {
-        let user = member.user_id();
+    for member in member_ids(room).await? {
+        let user: &UserId = member.as_ref();
         let theirs: Vec<(&String, &Vec<u8>)> = known.iter().filter(|(n, _)| n.split_once('|').is_some_and(|(u, d)| u == user.as_str() && !(u == me_user && d == me_device))).collect();
         if theirs.is_empty() || !trusted_owner(&client, ring, user).await {
             continue;
         }
-        let devices = enc.get_user_devices(user).await?;
+        let mut devices = enc.get_user_devices(user).await?;
+        // A device not known as signed yet may only be news to this one:
+        // asked of the server again, once, before it's left out.
+        let stale = theirs.iter().any(|(n, _)| {
+            let d = n.split_once('|').map_or("", |(_, d)| d);
+            devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d)).is_none_or(|dev| !dev.is_cross_signed_by_owner())
+        });
+        if stale && enc.request_user_identity(user).await.is_ok() {
+            devices = enc.get_user_devices(user).await?;
+        }
         for (name, key) in theirs {
             let (_, d) = name.split_once('|').expect("filtered above");
             let Some(dev) = devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d)) else { continue };
@@ -554,7 +634,7 @@ async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
     }
     let device = room.client().device_id().context("not logged in")?.to_string();
     let known = ring.keys.lock().unwrap().keys(room_id);
-    let members: BTreeSet<String> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.iter().map(|m| m.user_id().to_string()).collect();
+    let members: BTreeSet<String> = member_ids(room).await?.iter().map(|m| m.to_string()).collect();
     let (epoch, secret) = ring.keys.lock().unwrap().new_epoch(room_id, &me, readers.clone(), members, now());
     ring.persist();
     let mut copies = Vec::new();
@@ -673,6 +753,7 @@ pub async fn catch_up(room: &Room) -> Result<usize> {
         return Ok(0);
     }
     let ring = ring(&room.client())?;
+    learn_published(room, &ring).await;
     let names: Vec<String> = ring.keys.lock().unwrap().keys(room.room_id().as_str()).into_keys().collect();
     let mut n = 0;
     for name in names {
@@ -811,6 +892,16 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
         if news {
             r.persist();
         }
+        // Someone uses the lock here: this device says its key (once), so
+        // it can be handed their secrets, whatever becomes of this event.
+        if !r.keys.lock().unwrap().announced(room.room_id().as_str()) {
+            let room = room.clone();
+            tokio::spawn(async move {
+                if let Err(e) = announce(&room).await {
+                    tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
+                }
+            });
+        }
     }
     let sender = v["sender"].as_str().unwrap_or_default();
     let ts = v["origin_server_ts"].as_u64().unwrap_or(0);
@@ -824,7 +915,11 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
     match ty {
         pq::DEVICE_TYPE => {
             let (Some(device), Some(key)) = (content["device_id"].as_str(), content["key"].as_str()) else { return Taken::Used };
-            if !from_device(info, sender, device) {
+            if Some(sender) == room.client().user_id().map(|u| u.as_str()) && Some(device) == room.client().device_id().map(|d| d.as_str()) {
+                return Taken::Used;
+            }
+            if !vouched(room, info, sender, device).await {
+                retry_later(room, raw, info, sender, device);
                 tracing::debug!("a post-quantum key in {room_id} said to be {sender}'s {device} isn't vouched for; not used");
                 return Taken::Used;
             }
@@ -862,7 +957,8 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
         }
         pq::KEYS_TYPE => {
             let (Some(epoch), Some(from_device_id)) = (content["epoch"].as_str(), content["sender_device"].as_str()) else { return Taken::Used };
-            if !from_device(info, sender, from_device_id) {
+            if !vouched(room, info, sender, from_device_id).await {
+                retry_later(room, raw, info, sender, from_device_id);
                 tracing::debug!("a room secret in {room_id} said to be from {sender}'s {from_device_id} isn't vouched for; not used");
                 return Taken::Used;
             }
@@ -961,4 +1057,213 @@ pub async fn unreadable_devices(room: &Room) -> Result<usize> {
         }
     }
     Ok(all.saturating_sub(readers.len()))
+}
+
+// ---------------------------------------------------------------------------
+// Published keys. Besides saying its key in each room (above, kept for apps
+// that only do that), each device publishes it once in its owner's profile
+// (MSC4133 custom field `org.whisker.pq.devices`), signed with its own Matrix
+// device key, the way its Matrix keys are published to the server. A sender
+// then knows every device's key, even one that's off or never opened the
+// room, and includes it when it makes a room secret. See docs/PQ_PROTOCOL.md.
+
+/// The profile field holding a user's devices' published keys.
+pub const PUBLISHED_FIELD: &str = "org.whisker.pq.devices";
+/// The algorithm a published key is for.
+const PUBLISHED_ALGORITHM: &str = "ML-KEM-1024";
+/// How long another user's published keys are trusted to be current.
+const PUBLISHED_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Others' published keys, checked: by user, when fetched, and
+/// `(device, key, ts)` for each device whose signature held.
+type PublishedCache = HashMap<String, (std::time::Instant, Vec<(String, String, u64)>)>;
+static PUBLISHED: LazyLock<Mutex<PublishedCache>> = LazyLock::new(Default::default);
+
+/// The JSON a device signs: the entry without `signatures` or `unsigned`, in
+/// Matrix's canonical form.
+fn signing_json(entry: &Value) -> Result<String> {
+    let mut e = entry.clone();
+    if let Some(o) = e.as_object_mut() {
+        o.remove("signatures");
+        o.remove("unsigned");
+    }
+    let canon: matrix_sdk::ruma::CanonicalJsonValue = serde_json::from_value(e).context("not canonical JSON")?;
+    Ok(canon.to_string())
+}
+
+/// This device's published entry, signed with its own device key.
+async fn own_entry(client: &Client, key: &[u8]) -> Result<Value> {
+    let (user, device) = me(client).context("not logged in")?;
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let mut entry = json!({ "v": pq::VERSION, "algorithm": PUBLISHED_ALGORITHM, "user_id": user, "device_id": device, "key": B64.encode(key), "ts": ts });
+    let message = signing_json(&entry)?;
+    let signatures = {
+        let machine = client.olm_machine_for_testing().await;
+        let machine = machine.as_ref().context("encryption isn't set up")?;
+        machine.sign(&message).await?
+    };
+    let all = serde_json::to_value(&signatures)?;
+    let key_id = format!("ed25519:{device}");
+    let sig = all[&user][&key_id].as_str().context("the device didn't sign")?.to_owned();
+    entry["signatures"] = json!({ user: { key_id: sig } });
+    Ok(entry)
+}
+
+/// Publishes this device's key in its owner's profile, unless it's there
+/// already, dropping entries for devices the account no longer has. Whether
+/// it wrote anything. Devices of one account write the same field: each
+/// checks again now and then (see [`keep_published`]), so one overwritten by
+/// another's write is put back.
+pub async fn publish(client: &Client) -> Result<bool> {
+    let ring = ring(client)?;
+    let (user, device) = me(client).context("not logged in")?;
+    let uid = UserId::parse(&user)?;
+    let key = ring.keys.lock().unwrap().public_key();
+    let account = client.account();
+    let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(PUBLISHED_FIELD);
+    let current = match account.fetch_profile_field_of(uid.clone(), field).await {
+        Ok(Some(v)) => v.value().into_owned(),
+        _ => json!({}),
+    };
+    let mut map = current.as_object().cloned().unwrap_or_default();
+    if map.get(&device).is_some_and(|e| e["key"].as_str() == Some(&B64.encode(&key))) {
+        return Ok(false);
+    }
+    // Only devices the account still has.
+    let devices = client.encryption().get_user_devices(&uid).await?;
+    map.retain(|d, _| d == &device || devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d.as_str())).is_some());
+    map.insert(device, own_entry(client, &key).await?);
+    let value = matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new(PUBLISHED_FIELD, Value::Object(map))?;
+    account.set_profile_field(value).await?;
+    tracing::info!("published this device's post-quantum key");
+    Ok(true)
+}
+
+/// [`publish`] soon after starting, then every few hours.
+pub async fn keep_published(client: Client) {
+    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    loop {
+        if let Err(e) = publish(&client).await {
+            tracing::info!("couldn't publish this device's post-quantum key (the server may not keep custom profile fields): {e:#}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3 * 3600)).await;
+    }
+}
+
+/// A user's published keys, each checked: the entry names this user and
+/// device, the device signed it with its Matrix device key, and the key is
+/// an ML-KEM-1024 one. (Whether the device is cross-signed and its owner
+/// trusted is checked where it's used, as for keys said in a room.)
+async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u64)> {
+    if let Some((at, v)) = PUBLISHED.lock().unwrap().get(user.as_str())
+        && at.elapsed() < PUBLISHED_TTL
+    {
+        return v.clone();
+    }
+    let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(PUBLISHED_FIELD);
+    let value = match client.account().fetch_profile_field_of(user.to_owned(), field).await {
+        Ok(Some(v)) => v.value().into_owned(),
+        _ => Value::Null,
+    };
+    let mut out = Vec::new();
+    if let Some(map) = value.as_object()
+        && let Ok(devices) = client.encryption().get_user_devices(user).await
+    {
+        for (device, entry) in map.iter().take(64) {
+            if entry["user_id"].as_str() != Some(user.as_str()) || entry["device_id"].as_str() != Some(device) || entry["algorithm"].as_str() != Some(PUBLISHED_ALGORITHM) {
+                continue;
+            }
+            let (Some(key), Some(ts)) = (entry["key"].as_str(), entry["ts"].as_u64()) else { continue };
+            let Some(dev) = devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(device.as_str())) else { continue };
+            let Some(signing) = dev.ed25519_key() else { continue };
+            let Some(sig) = entry["signatures"][user.as_str()][format!("ed25519:{device}")].as_str() else { continue };
+            let Ok(sig) = matrix_sdk::encryption::vodozemac::Ed25519Signature::from_base64(sig) else { continue };
+            let Ok(message) = signing_json(entry) else { continue };
+            if signing.verify(message.as_bytes(), &sig).is_err() {
+                tracing::warn!("{user}'s published post-quantum key for {device} isn't signed by that device; not used");
+                continue;
+            }
+            out.push((device.clone(), key.to_owned(), ts));
+        }
+    }
+    PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone()));
+    out
+}
+
+/// The published keys of the room's members (joined and invited) whose
+/// identity can be trusted, learned as if said in the room. Whether any was
+/// new (earlier secrets may be owed to it then).
+async fn learn_published(room: &Room, ring: &Ring) -> bool {
+    let client = room.client();
+    let Some((me_user, me_device)) = me(&client) else { return false };
+    let Ok(members) = member_ids(room).await else { return false };
+    let room_id = room.room_id().as_str();
+    let mut news = false;
+    for member in members {
+        let user: &UserId = member.as_ref();
+        let published = published_of(&client, user).await;
+        if published.is_empty() || !trusted_owner(&client, ring, user).await {
+            continue;
+        }
+        for (device, key, ts) in published {
+            if user.as_str() == me_user && device == me_device {
+                continue;
+            }
+            if let Ok(true) = ring.keys.lock().unwrap().learn_key(room_id, user.as_str(), &device, &key, ts) {
+                news = true;
+            }
+        }
+    }
+    if news {
+        ring.persist();
+    }
+    news
+}
+
+/// Forgets a user's fetched published keys (a device of theirs changed).
+pub fn forget_published(user: &UserId) {
+    PUBLISHED.lock().unwrap().remove(user.as_str());
+}
+
+/// The devices of `user` whose published key checks out (fetched afresh).
+pub async fn published_devices(client: &Client, user: &UserId) -> Vec<String> {
+    forget_published(user);
+    published_of(client, user).await.into_iter().map(|(d, _, _)| d).collect()
+}
+
+/// Who's in the room (joined or invited), as the server says now as well as
+/// this device knows: right after a room is made, the invitations haven't
+/// synced yet, and its first secret left out everyone invited. Asked of the
+/// server at most once a minute per room.
+async fn member_ids(room: &Room) -> Result<BTreeSet<matrix_sdk::ruma::OwnedUserId>> {
+    use matrix_sdk::ruma::api::client::membership::get_member_events;
+    use matrix_sdk::ruma::events::room::member::MembershipState;
+    static ASKED: LazyLock<Mutex<HashMap<OwnedRoomId, (std::time::Instant, BTreeSet<matrix_sdk::ruma::OwnedUserId>)>>> = LazyLock::new(Default::default);
+    let mut out: BTreeSet<_> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.iter().map(|m| m.user_id().to_owned()).collect();
+    let cached = ASKED.lock().unwrap().get(room.room_id()).filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60)).map(|(_, s)| s.clone());
+    let server = match cached {
+        Some(s) => s,
+        None => {
+            let req = get_member_events::v3::Request::new(room.room_id().to_owned());
+            match room.client().send(req).await {
+                Ok(res) => {
+                    let s: BTreeSet<_> = res
+                        .chunk
+                        .iter()
+                        .filter_map(|e| e.deserialize().ok())
+                        .filter(|e| matches!(e.membership(), MembershipState::Join | MembershipState::Invite))
+                        .filter_map(|e| matrix_sdk::ruma::OwnedUserId::try_from(e.state_key().as_str()).ok())
+                        .collect();
+                    ASKED.lock().unwrap().insert(room.room_id().to_owned(), (std::time::Instant::now(), s.clone()));
+                    s
+                }
+                Err(e) => {
+                    tracing::debug!("couldn't ask the server who's in a room: {e:#}");
+                    BTreeSet::new()
+                }
+            }
+        }
+    };
+    out.extend(server);
+    Ok(out)
 }

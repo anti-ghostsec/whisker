@@ -5422,10 +5422,12 @@ impl Ctl {
         let sent = match whisker_core::upload::upload(room, prepared, false, |_| {}).await {
             Ok(mut m) => {
                 // Its text is the source (what apps without pictures show,
-                // and a picture's description), not a file name.
+                // and a picture's description), as a caption: the file's
+                // name stays in `filename`, or Element shows a file to
+                // download instead of the picture (see docs/CLIENT_COMPAT.md).
                 if let matrix_sdk::ruma::events::room::message::MessageType::Image(c) = &mut m {
-                    c.body = src.chars().take(4000).collect();
-                    c.filename = None;
+                    let name = std::mem::replace(&mut c.body, src.chars().take(4000).collect());
+                    c.filename = Some(name);
                 }
                 whisker_core::upload::post_reply(room, m, reply_to.as_deref()).await.map(drop)
             }

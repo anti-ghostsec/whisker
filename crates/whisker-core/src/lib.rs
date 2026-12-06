@@ -9,6 +9,7 @@ pub mod call_media;
 pub mod calls;
 pub mod avif;
 pub mod circuit;
+pub mod compliance;
 pub mod devices;
 pub mod events;
 pub mod files;

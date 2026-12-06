@@ -1563,15 +1563,27 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                                     });
                                 }
                                 // Someone else joined: a hidden name is said again for them.
-                                let others_joined = update.timeline.events.iter().any(|ev| {
-                                    use matrix_sdk::ruma::events::room::member::{MembershipChange, SyncRoomMemberEvent};
-                                    matches!(ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>(), Ok(SyncRoomMemberEvent::Original(m))
-                                        if m.state_key != me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted))
-                                });
+                                let others: Vec<matrix_sdk::ruma::OwnedUserId> = update
+                                    .timeline
+                                    .events
+                                    .iter()
+                                    .filter_map(|ev| {
+                                        use matrix_sdk::ruma::events::room::member::{MembershipChange, SyncRoomMemberEvent};
+                                        match ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>() {
+                                            Ok(SyncRoomMemberEvent::Original(m))
+                                                if m.state_key != me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted) =>
+                                            {
+                                                Some(m.state_key.clone())
+                                            }
+                                            _ => None,
+                                        }
+                                    })
+                                    .collect();
+                                let others_joined = !others.is_empty();
                                 if others_joined {
                                     // Their published keys are looked up and handed the
                                     // room's secrets (they no longer say them in the room).
-                                    tokio::spawn(crate::secure::someone_joined(room.clone()));
+                                    tokio::spawn(crate::secure::someone_joined(room.clone(), others.clone()));
                                     let room = room.clone();
                                     tokio::spawn(async move {
                                         if let Err(e) = crate::secure::resay_hidden_state(&room).await {

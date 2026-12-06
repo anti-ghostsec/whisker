@@ -670,10 +670,13 @@ pub fn unread(room: &Room) -> u64 {
     server.saturating_sub(e.hidden)
 }
 
-/// Someone else joined `room`: their devices' published keys are fetched
+/// Others (`who`) joined `room`: their devices' published keys are fetched
 /// again and handed the room's secrets.
-pub async fn someone_joined(room: Room) {
+pub async fn someone_joined(room: Room, who: Vec<matrix_sdk::ruma::OwnedUserId>) {
     if in_use(&room).await {
+        for u in &who {
+            forget_published(u);
+        }
         hand_out_soon(room).await;
     }
 }
@@ -690,11 +693,6 @@ async fn hand_out_soon(room: Room) {
     }
     for wait in [3u64, 10, 30, 90] {
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-        if let Ok(members) = member_ids(&room).await {
-            for m in members {
-                forget_published(&m);
-            }
-        }
         if let Err(e) = catch_up(&room).await {
             tracing::info!("couldn't hand post-quantum room secrets to devices found since: {e:#}");
         }
@@ -1342,7 +1340,10 @@ const PUBLISHED_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Others' published keys, checked: by user, when fetched, and
 /// `(device, key, ts)` for each device whose signature held.
-type PublishedCache = HashMap<String, (std::time::Instant, Vec<(String, String, u64)>)>;
+/// `(when, entries, misses in a row)`: someone without the field is asked
+/// again after 30 seconds, then less and less often (up to 16 minutes), so
+/// a big room of people not using Whisker isn't asked about over and over.
+type PublishedCache = HashMap<String, (std::time::Instant, Vec<(String, String, u64)>, u32)>;
 static PUBLISHED: LazyLock<Mutex<PublishedCache>> = LazyLock::new(Default::default);
 
 /// The JSON a device signs: the entry without `signatures` or `unsigned`, in
@@ -1462,14 +1463,24 @@ pub async fn keep_published(client: Client) {
 /// an ML-KEM-1024 one. (Whether the device is cross-signed and its owner
 /// trusted is checked where it's used, as for keys said in a room.)
 async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u64)> {
-    if let Some((at, v)) = PUBLISHED.lock().unwrap().get(user.as_str())
-        && at.elapsed() < if v.is_empty() { std::time::Duration::from_secs(30) } else { PUBLISHED_TTL }
-    {
-        return v.clone();
-    }
+    let misses = {
+        let cache = PUBLISHED.lock().unwrap();
+        match cache.get(user.as_str()) {
+            Some((at, v, misses)) => {
+                let ttl = if v.is_empty() { std::time::Duration::from_secs(30 << (*misses).min(5)) } else { PUBLISHED_TTL };
+                if at.elapsed() < ttl {
+                    return v.clone();
+                }
+                *misses
+            }
+            None => 0,
+        }
+    };
+    // Asked of the user's own server, through ours: one that's slow or
+    // gone doesn't hold up sending (it was asked with no time limit).
     let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(PUBLISHED_FIELD);
-    let value = match client.account().fetch_profile_field_of(user.to_owned(), field).await {
-        Ok(Some(v)) => v.value().into_owned(),
+    let value = match tokio::time::timeout(std::time::Duration::from_secs(5), client.account().fetch_profile_field_of(user.to_owned(), field)).await {
+        Ok(Ok(Some(v))) => v.value().into_owned(),
         _ => Value::Null,
     };
     let mut out = Vec::new();
@@ -1493,7 +1504,8 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
             out.push((device.clone(), key.to_owned(), ts));
         }
     }
-    PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone()));
+    let misses = if out.is_empty() { misses.saturating_add(1) } else { 0 };
+    PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone(), misses));
     out
 }
 
@@ -1506,9 +1518,22 @@ async fn learn_published(room: &Room, ring: &Ring) -> bool {
     let Ok(members) = member_ids(room).await else { return false };
     let room_id = room.room_id().as_str();
     let mut news = false;
-    for member in members {
+    // Asked 16 at a time: one by one, a public room of hundreds took minutes
+    // (the message said "Sending" all that while).
+    use futures_util::StreamExt;
+    let all: Vec<(matrix_sdk::ruma::OwnedUserId, Vec<(String, String, u64)>)> = futures_util::stream::iter(members)
+        .map(|m| {
+            let client = client.clone();
+            async move {
+                let p = published_of(&client, &m).await;
+                (m, p)
+            }
+        })
+        .buffer_unordered(16)
+        .collect()
+        .await;
+    for (member, published) in all {
         let user: &UserId = member.as_ref();
-        let published = published_of(&client, user).await;
         if published.is_empty() || !trusted_owner(&client, ring, user).await {
             continue;
         }
@@ -1537,7 +1562,7 @@ pub async fn published_devices(client: &Client, user: &UserId) -> Vec<String> {
     // Afresh, but not more than every 30 seconds: called for every device
     // checked, it asked the server again each time (a 404 each, for anyone
     // without the field).
-    let recent = PUBLISHED.lock().unwrap().get(user.as_str()).is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30));
+    let recent = PUBLISHED.lock().unwrap().get(user.as_str()).is_some_and(|(at, _, _)| at.elapsed() < std::time::Duration::from_secs(30));
     if !recent {
         forget_published(user);
     }

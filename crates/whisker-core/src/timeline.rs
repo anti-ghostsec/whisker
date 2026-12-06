@@ -385,7 +385,7 @@ pub async fn rooms(client: &Client) -> Vec<RoomSummary> {
             avatar: room_avatar(&room).await,
             topic: room.topic(),
             encrypted: room.encryption_state().is_encrypted(),
-            unread: room.unread_notification_counts().notification_count,
+            unread: crate::secure::unread(&room),
             members: room.joined_members_count(),
             latest: None,
             pinned: room.is_favourite(),
@@ -864,7 +864,15 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
                 opened = r;
                 &opened
             }
-            crate::secure::Taken::Used => continue,
+            crate::secure::Taken::Used => {
+                // Housekeeping of the lock: kept for "Show hidden events".
+                if crate::secure::is_housekeeping(ev.raw())
+                    && let Some(item) = hidden_item(room, ev.raw(), &mut profiles).await
+                {
+                    out.push(item);
+                }
+                continue;
+            }
             t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed | crate::secure::Taken::Untrusted) => {
                 let body = match t {
                             crate::secure::Taken::Waiting => crate::secure::WAITING,
@@ -1032,7 +1040,19 @@ pub async fn hidden_item(
         return None;
     }
     let (media, thread) = hidden_parts(&content);
+    // The post-quantum lock's housekeeping, said briefly (a handed-out
+    // secret is kilobytes of key material).
+    let housekeeping = match kind.as_str() {
+        crate::pq::DEVICE_TYPE => Some(format!("said the post-quantum key of its session {}", content["device_id"].as_str().unwrap_or("?"))),
+        crate::pq::KEYS_TYPE => Some(format!(
+            "handed out a post-quantum room secret to {} session{}",
+            content["to"].as_array().map_or(0, Vec::len),
+            if content["to"].as_array().map_or(0, Vec::len) == 1 { "" } else { "s" }
+        )),
+        _ => None,
+    };
     let text = match (&media, content.get("body").and_then(serde_json::Value::as_str)) {
+        _ if housekeeping.is_some() => housekeeping.clone().unwrap_or_default(),
         // A file: its caption, if it has one, over the file itself.
         (Some((body, _)), _) => if is_caption(body) { body.clone() } else { String::new() },
         (None, Some(b)) => b.to_owned(),

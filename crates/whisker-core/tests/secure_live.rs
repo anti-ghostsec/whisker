@@ -319,6 +319,13 @@ async fn sealing_in_an_ordinary_room() {
     .await;
     assert!(whisker_core::secure::was_sealed(&sealed), "an opened sealed message is marked");
     eprintln!("frank read the sealed message");
+    // The secret went to Frank's device directly: nothing of the lock's
+    // housekeeping is in the room for others to see or count as unread.
+    let page = room.messages(matrix_sdk::room::MessagesOptions::backward()).await.unwrap();
+    for ev in &page.chunk {
+        let ty = ev.raw().get_field::<String>("type").ok().flatten().unwrap_or_default();
+        assert!(ty != "org.whisker.pq.keys" && ty != "org.whisker.pq.device", "housekeeping in the room: {ty}");
+    }
 
     // Still an ordinary room: Frank's padlock is off, his message goes as
     // it is, and Erin's Whisker shows it.
@@ -480,9 +487,11 @@ async fn published_keys_reach_offline_devices() {
     let forged = format!("{}{}", if k.starts_with('A') { "B" } else { "A" }, &k[1..]);
     map[&gus_device]["key"] = forged.into();
     gus.account().set_profile_field(matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new(whisker_core::secure::PUBLISHED_FIELD, map).unwrap()).await.unwrap();
+    whisker_core::secure::forget_published(&gus_id);
     assert!(whisker_core::secure::published_devices(&gus, &gus_id).await.is_empty(), "a forged key was taken");
     // Publishing again puts the real one back.
     assert!(whisker_core::secure::publish(&gus).await.unwrap());
+    whisker_core::secure::forget_published(&gus_id);
     assert_eq!(whisker_core::secure::published_devices(&gus, &gus_id).await, vec![gus_device]);
     phone_mgr.lock_all().await;
     gus_mgr.lock_all().await;

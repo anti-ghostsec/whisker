@@ -197,6 +197,8 @@ pub fn open(room: &str, sender: &str, secret: &Secret, sealed: &Sealed) -> Resul
 const MAX_EPOCH_ID: usize = 64;
 /// Longest an epoch is sent with, in seconds, before a new one starts.
 pub const EPOCH_LIFETIME: u64 = 7 * 24 * 60 * 60;
+/// Most messages sealed with one epoch before a new one starts.
+pub const EPOCH_MESSAGES: u32 = 100;
 /// Most room secrets kept per room (a member can't grow the vault for ever).
 const MAX_EPOCHS: usize = 20_000;
 
@@ -224,6 +226,13 @@ struct KeptEpoch {
     members: BTreeSet<String>,
     #[serde(default)]
     made: u64,
+    /// For one this device made: messages sealed with it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    sent: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Drop for KeptEpoch {
@@ -434,17 +443,42 @@ impl Keyring {
         self.room(room).announced = done;
     }
 
-    /// The epoch to send with, if it went to exactly `devices`
-    /// (`user|device#fingerprint`).
-    pub fn sending(&self, room: &str, me: &str, devices: &BTreeSet<String>, now: u64) -> Option<(String, Secret)> {
+    /// The epoch to send with, and the devices among `devices`
+    /// (`user|device#fingerprint`) it still has to be handed to. None when a
+    /// new one is needed: a device it went to is no longer among them (its
+    /// owner left, or it was removed, or its key changed), it's a week old
+    /// or sealed [`EPOCH_MESSAGES`] messages, or someone new came and
+    /// `newcomers_read_back` is false (the room doesn't let new members read
+    /// what came before they joined).
+    pub fn sending(&self, room: &str, me: &str, devices: &BTreeSet<String>, now: u64, newcomers_read_back: bool) -> Option<(String, Secret, BTreeSet<String>)> {
         let r = self.rooms.get(room)?;
         let id = r.sending.as_ref()?;
         let e = r.epochs.get(&epoch_key(me, id))?;
-        // A week old: a new one, so a secret that leaks opens only so much.
-        if &e.to != devices || now.saturating_sub(e.made) > EPOCH_LIFETIME {
+        // A secret that leaks opens only so much.
+        if !e.to.is_subset(devices) || now.saturating_sub(e.made) > EPOCH_LIFETIME || e.sent >= EPOCH_MESSAGES {
             return None;
         }
-        Some((id.clone(), secret_of(e)?))
+        let new: BTreeSet<String> = devices.difference(&e.to).cloned().collect();
+        let new_users = new.iter().any(|d| !e.members.contains(d.split_once('|').map_or(d.as_str(), |(u, _)| u)));
+        if new_users && !newcomers_read_back {
+            return None;
+        }
+        Some((id.clone(), secret_of(e)?, new))
+    }
+
+    /// One more message sealed with this device's `epoch`.
+    pub fn count_sent(&mut self, room: &str, me: &str, epoch: &str) {
+        if let Some(e) = self.room(room).epochs.get_mut(&epoch_key(me, epoch)) {
+            e.sent = e.sent.saturating_add(1);
+        }
+    }
+
+    /// `user` is let in on this device's `epoch` (from `me`): a newcomer
+    /// handed the current secret.
+    pub fn add_member(&mut self, room: &str, me: &str, epoch: &str, user: &str) {
+        if let Some(e) = self.room(room).epochs.get_mut(&epoch_key(me, epoch)) {
+            e.members.insert(user.to_owned());
+        }
     }
 
     /// Makes a new epoch for `devices` (from `me`, a user id): its id and
@@ -453,7 +487,7 @@ impl Keyring {
     pub fn new_epoch(&mut self, room: &str, me: &str, devices: BTreeSet<String>, members: BTreeSet<String>, now: u64) -> (String, Secret) {
         let id = B64.encode(random::<16>());
         let secret = Secret::generate();
-        let kept = KeptEpoch { secret: B64.encode(*secret.0), to: devices, members, made: now };
+        let kept = KeptEpoch { secret: B64.encode(*secret.0), to: devices, members, made: now, sent: 0 };
         self.room(room).epochs.insert(epoch_key(me, &id), kept);
         (id, secret)
     }
@@ -473,7 +507,7 @@ impl Keyring {
         if r.epochs.contains_key(&k) || r.epochs.len() >= MAX_EPOCHS {
             return false;
         }
-        r.epochs.insert(k, KeptEpoch { secret: B64.encode(*secret.0), to: BTreeSet::new(), members: BTreeSet::new(), made: now });
+        r.epochs.insert(k, KeptEpoch { secret: B64.encode(*secret.0), to: BTreeSet::new(), members: BTreeSet::new(), made: now, sent: 0 });
         true
     }
 
@@ -607,8 +641,15 @@ mod tests {
         let devs: BTreeSet<String> = [device_name("@b:x.org", "BOB")].into();
         let (id, _) = alice.new_epoch(ROOM, "@a:x.org", devs.clone(), BTreeSet::new(), 1000);
         alice.start_sending(ROOM, &id);
-        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1000 + EPOCH_LIFETIME).is_some());
-        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1001 + EPOCH_LIFETIME).is_none());
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1000 + EPOCH_LIFETIME, true).is_some());
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1001 + EPOCH_LIFETIME, true).is_none());
+        // And for EPOCH_MESSAGES messages at most.
+        for _ in 0..EPOCH_MESSAGES - 1 {
+            alice.count_sent(ROOM, "@a:x.org", &id);
+        }
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1000, true).is_some());
+        alice.count_sent(ROOM, "@a:x.org", &id);
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1000, true).is_none());
         alice.mark_pq(ROOM);
         assert!(alice.forget_room(ROOM));
         assert!(!alice.is_pq(ROOM) && alice.epoch(ROOM, "@a:x.org", &id).is_none());
@@ -643,15 +684,23 @@ mod tests {
         let mut alice = Keyring::new();
         let mut bob = Keyring::new();
         let devs: BTreeSet<String> = [device_name("@b:x.org", "BOB")].into();
-        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1).is_none());
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1, true).is_none());
         let (id, secret) = alice.new_epoch(ROOM, "@a:x.org", devs.clone(), BTreeSet::new(), 1);
         // Not sent with until it was handed out.
-        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1).is_none());
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1, true).is_none());
         alice.start_sending(ROOM, &id);
-        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1).is_some_and(|(i, _)| i == id));
-        // Someone else in the room: a new one is needed.
+        assert!(alice.sending(ROOM, "@a:x.org", &devs, 1, true).is_some_and(|(i, _, new)| i == id && new.is_empty()));
+        // Someone new in the room: handed the current one where newcomers
+        // may read back, a new one is needed where they may not.
         let more: BTreeSet<String> = [device_name("@b:x.org", "BOB"), device_name("@c:x.org", "C")].into();
-        assert!(alice.sending(ROOM, "@a:x.org", &more, 1).is_none());
+        assert!(alice.sending(ROOM, "@a:x.org", &more, 1, false).is_none());
+        assert!(alice.sending(ROOM, "@a:x.org", &more, 1, true).is_some_and(|(i, _, new)| i == id && new == [device_name("@c:x.org", "C")].into()));
+        // A new device of someone already in: handed it either way.
+        alice.add_member(ROOM, "@a:x.org", &id, "@b:x.org");
+        let phone: BTreeSet<String> = [device_name("@b:x.org", "BOB"), device_name("@b:x.org", "PHONE")].into();
+        assert!(alice.sending(ROOM, "@a:x.org", &phone, 1, false).is_some());
+        // Someone gone: a new one.
+        assert!(alice.sending(ROOM, "@a:x.org", &BTreeSet::new(), 1, true).is_none());
         // Handed over, kept, opened; only for its owner's messages.
         let copy = wrap(ROOM, &id, "@a:x.org", "@b:x.org", "BOB", &bob.public_key(), &secret).unwrap();
         let got = unwrap(&bob.device_key().unwrap(), ROOM, &id, "@a:x.org", &copy).unwrap();

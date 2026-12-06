@@ -1352,6 +1352,10 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         // as what they say), for "Show hidden events".
         let tx = self.events.clone();
         let latest = self.latest.clone();
+        // Post-quantum room secrets handed to this device.
+        client.add_event_handler(move |raw: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnyToDeviceEvent>, c: Client, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| async move {
+            crate::secure::take_to_device(&c, &raw, info.as_ref()).await;
+        });
         client.add_event_handler(move |raw: matrix_sdk::ruma::serde::Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>, room: Room, info: Option<matrix_sdk::deserialized_responses::EncryptionInfo>| {
             let (tx, latest) = (tx.clone(), latest.clone());
             async move {
@@ -1359,7 +1363,20 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                 // opened and then handled as what they are.
                 let raw = match crate::secure::take(&room, &raw, info.as_ref()).await {
                     crate::secure::Taken::Plain => raw,
-                    crate::secure::Taken::Used => return,
+                    crate::secure::Taken::Used => {
+                        // Housekeeping of the lock: kept for "Show hidden events".
+                        if crate::secure::is_housekeeping(&raw)
+                            && raw.get_field::<String>("sender").ok().flatten().as_deref() != Some(room.own_user_id().as_str())
+                        {
+                            crate::secure::note_hidden_unread(room.room_id(), &raw);
+                        }
+                        if crate::secure::is_housekeeping(&raw)
+                            && let Some(item) = timeline::hidden_item(&room, &raw, &mut HashMap::new()).await
+                        {
+                            let _ = tx.send(ClientEvent::Notice { account, room_id: room.room_id().to_owned(), item: Box::new(item) });
+                        }
+                        return;
+                    }
                     t @ (crate::secure::Taken::Waiting | crate::secure::Taken::Unsealed | crate::secure::Taken::Untrusted) => {
                         let body = match t {
                             crate::secure::Taken::Waiting => crate::secure::WAITING,
@@ -1480,7 +1497,12 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     {
                         tracing::info!("couldn't ask for device lists again: {e:#}");
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+                    // Devices whose published post-quantum key turned up
+                    // since get the room secrets they're owed (nothing is
+                    // announced in rooms to set that off any more).
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    crate::secure::catch_up_all(&fresh_client).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(29 * 60)).await;
                 }
             }));
             // Lazy-load members: the first sync of a big account stays small and fast.
@@ -1547,6 +1569,9 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                                         if m.state_key != me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted))
                                 });
                                 if others_joined {
+                                    // Their published keys are looked up and handed the
+                                    // room's secrets (they no longer say them in the room).
+                                    tokio::spawn(crate::secure::someone_joined(room.clone()));
                                     let room = room.clone();
                                     tokio::spawn(async move {
                                         if let Err(e) = crate::secure::resay_hidden_state(&room).await {
@@ -2401,7 +2426,13 @@ impl AccountManager {
         use matrix_sdk::ruma::events::receipt::ReceiptThread;
         let c = self.client(account).await.ok_or_else(|| anyhow!("no such account"))?;
         let room = c.get_room(room_id).ok_or_else(|| anyhow!("no such room"))?;
-        let latest = self.latest.lock().unwrap().get(&(account, room_id.clone())).map(|l| l.event_id.clone());
+        let latest = self.latest.lock().unwrap().get(&(account, room_id.clone())).map(|l| (l.event_id.clone(), u64::from(l.ts.get())));
+        // Hidden events of the lock after the newest message are read too,
+        // or the server keeps counting them as unread.
+        let latest = match (latest, crate::secure::newest_hidden(room_id)) {
+            (Some(l), Some(h)) => Some(if h.1 > l.1 { h.0 } else { l.0 }),
+            (l, h) => l.or(h).map(|x| x.0),
+        };
         if let Some(ev) = latest {
             let to = self.inner.read().await.live.get(&account).map(|a| a.record.read_receipts_to.clone()).unwrap_or_default();
             let public = !to.is_empty() && {

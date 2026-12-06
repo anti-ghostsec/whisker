@@ -1,0 +1,252 @@
+# Whisker's post-quantum lock: the protocol
+
+This page is for people writing another Matrix client that wants to read and
+send messages under Whisker's post-quantum lock. What the lock protects
+against, and how it looks in Whisker, is in [SECURE_ROOMS.md](SECURE_ROOMS.md).
+
+Everything here sits **on top of** normal Matrix end-to-end encryption:
+every event below is also Megolm-encrypted (room events) or Olm-encrypted
+(to-device messages). A reader needs both broken to read a message.
+
+Version: `v: 1` in every event and entry. Base64 is standard alphabet
+**without padding** everywhere.
+
+## Building blocks
+
+| What | Choice |
+|---|---|
+| KEM | ML-KEM-1024 (FIPS 203). Public key 1568 bytes, ciphertext 1568 bytes |
+| KDF | HKDF-SHA256, salt `"whisker pq v1"` (ASCII) |
+| AEAD | XChaCha20-Poly1305, 24-byte random nonce |
+| Room secret | 32 random bytes |
+
+**HKDF info** is a list of byte strings joined with a single `0x1f` byte
+between them (no trailing separator). Output is always 32 bytes.
+
+A device is named `user|device`, for example `@alice:example.org|ABCDEFGH`.
+
+## 1. Each device's key
+
+Each device keeps one ML-KEM-1024 key pair per account. Whisker stores only
+the 64-byte seed (`d‖z` from FIPS 203) and never uploads the private half
+anywhere (not to the server, not to key backup).
+
+### Publishing it (primary)
+
+The public key goes in the account's profile, under the custom profile field
+`org.whisker.pq.devices` (MSC4133 / extended profiles). The field is an object
+keyed by device id:
+
+```json
+{
+  "ABCDEFGH": {
+    "v": 1,
+    "algorithm": "ML-KEM-1024",
+    "user_id": "@alice:example.org",
+    "device_id": "ABCDEFGH",
+    "key": "<base64 of the 1568-byte public key>",
+    "ts": 1765000000000,
+    "signatures": { "@alice:example.org": { "ed25519:ABCDEFGH": "<base64>" } }
+  }
+}
+```
+
+- `signatures` is the device's own Ed25519 signature (its Matrix device
+  key) over the entry's canonical JSON, with `signatures` and `unsigned`
+  removed. This is the same signing method Matrix uses for device keys.
+- When publishing, read the field first and change only your own entry.
+  **Don't remove other devices' entries just because you don't know those
+  devices yet.** A brand-new sibling device may not have reached you, and
+  removing its entry hides it from everyone. Whisker prunes entries of
+  removed devices only once the object reaches 32 entries.
+- Publish when the device starts, and again now and then (Whisker: every
+  3 hours) in case something overwrote it.
+
+**Accept a published entry only if all of these hold:**
+
+1. `user_id` is the profile's owner and `device_id` is the key it sits
+   under.
+2. `algorithm` is `ML-KEM-1024`.
+3. The device exists in the owner's device list (`/keys/query`).
+4. The signature verifies with that device's Ed25519 key.
+5. The device is cross-signed by its owner's self-signing key, and not
+   blacklisted.
+6. The owner's master key is the one you first saw for them, or one you
+   verified since. An unverified identity change gets nothing, because a
+   server can create such a reset itself.
+
+### Saying it in a room (fallback only)
+
+Whisker posts its key in a room only when its server refuses custom profile
+fields. It sends at most one event per room, and rarely more than three per
+10 minutes:
+
+```
+type: org.whisker.pq.device    (Megolm-encrypted room event)
+content: { "v": 1, "device_id": "ABCDEFGH", "key": "<base64 public key>" }
+```
+
+Accept it only when Megolm's encryption info names that sender and device,
+with checks 3 to 6 above. When both exist, the newest key wins, by `ts` or
+by the event's `origin_server_ts`.
+
+## 2. Room secrets ("epochs")
+
+A sender seals its messages with a room secret: 32 random bytes with a
+random id (Whisker uses 16 random bytes, base64, so 22 characters; accept
+ids up to 64 characters). Each sender makes its own secrets. A secret is
+identified by `(room, sender user, epoch id)`.
+
+### Wrapping a copy for one device
+
+For recipient device `R = user|device`, with public key `pk`, a secret `S`
+of epoch `E` in room `room`, made by sender user `snd`:
+
+```
+(kem_ct, shared) = ML-KEM-1024.Encaps(pk)
+k     = HKDF(ikm = shared, info = ["wrap-1024", room, E, snd, R])
+nonce = 24 random bytes
+ct    = XChaCha20-Poly1305(k, nonce, plaintext = S, aad = R)
+copy  = { "user": <R user>, "device": <R device>,
+          "kem": base64(kem_ct), "wrapped": base64(nonce ‖ ct) }
+```
+
+To unwrap: decapsulate `kem` with your key, derive `k` the same way (with
+your own `R`), and decrypt `wrapped[24..]` with nonce `wrapped[..24]`. Then
+keep `S` under `(room, snd, E)`. Never replace a secret you already hold
+for that triple.
+
+### Handing it out: to-device (current)
+
+Secrets go to devices as **Olm-encrypted to-device messages**. Nothing is
+posted in the room, so other members' apps never see them and unread
+counts don't move. One message goes per recipient user, holding the copies
+for that user's devices:
+
+```
+type: org.whisker.pq.keys      (Olm-encrypted, via /sendToDevice)
+content: {
+  "v": 1,
+  "room_id": "!room:example.org",
+  "epoch": "<epoch id>",
+  "sender_device": "<sender's device id>",
+  "to": [ <copy>, ... ]
+}
+```
+
+**On receipt, use it only if all of these hold:**
+
+1. It arrived Olm-encrypted.
+2. The Olm sender is the event's `sender`, and the Olm sender device is
+   `sender_device`. The Olm session's Curve25519 key must be that device's.
+3. That device is cross-signed by its owner and not blacklisted. If it
+   isn't known as signed yet, Whisker checks again over about 6 minutes,
+   because a to-device message isn't delivered twice.
+4. The sender's identity passes check 6 of section 1.
+5. The sender is joined to or invited in `room_id`.
+6. A copy in `to` names your own user and device.
+
+Then unwrap it with `room = room_id` and `snd = sender`.
+
+### Handing it out: in the room (old Whisker, still accepted)
+
+Before this version, Whisker posted the same content as a Megolm-encrypted
+**room** event of type `org.whisker.pq.keys`, without `room_id` (the room is
+the one it's in). Accept those under the Megolm equivalents of the checks
+above. Don't send them any more.
+
+### When to make a new secret
+
+Before each send, the sender works out the current **readers**:
+
+- every device of every joined or invited member,
+- whose key is known and accepted (section 1),
+- that is cross-signed and not blacklisted,
+- leaving out the sending device itself.
+
+Keep using the current secret, handing it to any new readers first, unless
+one of these is true:
+
+- a device it went to is no longer a reader (someone left or was removed,
+  a device was deleted, or a key changed);
+- it's 7 days old, or it has sealed 100 messages;
+- a reader belongs to a **user** who wasn't a member when it was made, and
+  the room's `history_visibility` is not `shared` or `world_readable`.
+  Such a room doesn't let newcomers read earlier messages, so the secret
+  must not let them either.
+
+When a new secret is needed, make one, hand copies to every reader, and
+remember the user ids that were members at that moment.
+
+**Late keys.** A device whose key appears after a secret was made (a new
+device, or someone invited who only just published) is owed every one of
+your secrets made while its **user** was a member and not yet handed to
+it. Send each one as a to-device message. Whisker looks for such devices:
+
+- when a member joins;
+- 3, 10, 30 and 90 seconds after each send;
+- once a minute after starting, then every 30 minutes.
+
+Only the maker of a secret can hand it out.
+
+## 3. Sealed messages
+
+Every event in a room under the lock is sent as:
+
+```
+type: org.whisker.pq.message   (then Megolm-encrypted as usual)
+content: {
+  "v": 1,
+  "epoch": "<epoch id>",
+  "nonce": "<base64, 24 bytes>",
+  "ct": "<base64>",
+  "m.relates_to": { ... }      // copied outside when present
+}
+```
+
+```
+k   = HKDF(ikm = S, info = ["msg", room])
+aad = room ‖ 0x1f ‖ sender ‖ 0x1f ‖ epoch
+ct  = XChaCha20-Poly1305(k, nonce, plaintext = JSON {"type": <real type>, "content": <real content>}, aad)
+```
+
+- **Opening:** find the secret by `(room, event sender, epoch)`. A message
+  opens only with the sender the server names, so nobody can replay
+  someone else's.
+- **Check the sender with Megolm too:** Megolm's encryption info must name
+  that same sender. Don't show a sealed message whose sender's identity
+  fails check 6.
+- **`m.relates_to`** (replies, threads, edits, reactions) stays outside so
+  servers can group events. It was already visible under plain Megolm.
+- **Never inside a sealed event:** state, or the three `org.whisker.pq.*`
+  types. Ignore them if they appear there.
+- **A redacted sealed event** has no `ct`. Treat it as the deletion it is.
+
+## 4. Rooms
+
+- **A room made with the lock** has, in its `m.room.create` content,
+  `"org.whisker.secure": { "v": 1, "pq": true }` (and `"state": true` when
+  its name is hidden too). Whisker refuses to show unsealed messages in
+  such rooms, except its creator's one plain notice telling other apps that
+  the room needs the lock.
+- **Any other encrypted room** can carry sealed messages from a member who
+  turned the padlock on. Unsealed messages there are shown as usual.
+- **A message sent without the lock by choice** in a room with the lock has
+  `"org.whisker.pq.off": true` in its content. Show it, with a note, only
+  when Megolm confirms its sender.
+
+## 5. Limits
+
+- At most 1,000 reader devices per secret. Past that, Whisker refuses to
+  seal in that room.
+- At most 20,000 secrets kept per room (so a member can't grow your storage
+  without limit), and 64 entries read per published profile field.
+
+## What it doesn't cover
+
+Who a key belongs to still rests on Ed25519 (device signatures and
+cross-signing). The lock protects recorded traffic from being opened later
+by a quantum computer ("harvest now, decrypt later"). It doesn't protect
+against an attacker who can forge signatures while you're talking. It
+covers events, not room state, membership, timing or sizes. It hasn't had
+an outside review yet.

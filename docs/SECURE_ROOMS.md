@@ -44,33 +44,39 @@ What it doesn't protect against:
 Each Whisker device, for each account, has its own ML-KEM-1024 key pair
 (FIPS 203's strongest level, NIST category 5, the one CNSA 2.0 asks for).
 Before 0.41.68 it was ML-KEM-768: the same 64-byte seed gives the new key,
-which is announced again in every room after updating. Copies made for an
+which is published again after updating. Copies made for an
 old key still open; none are made for one any more, so a device still on an
 older Whisker gets no new secrets until it updates
 (RustCrypto `ml-kem`; Whisker doesn't implement the primitive itself).
 
 - **Where the private half lives.** Only its 64-byte seed is kept, inside
   the vault, never on a server and never in key backup.
-- **How the public half is announced.** It goes out in each secure room as a
-  Megolm-encrypted `org.whisker.pq.device` event: `{device_id, key}`.
-  Receivers accept a key only when the SDK says the event really came from
-  that user's device (its `EncryptionInfo` names that sender and device,
-  with no verification problem). The device must also be cross-signed by
-  its owner, and the owner's cross-signing identity must be one you verified
-  or the first one Whisker saw for them: an identity that changed without
-  being verified gets no secrets. This ties the key to the device the
-  same way the device's own Matrix keys are tied to it, so a server can't
-  swap in its own key.
-- **When it's announced.** On joining or creating the room, and again when
-  someone new joins (members who joined later can't see older events).
+- **How the public half is shared.** Each device publishes it in its
+  account's profile (`org.whisker.pq.devices`), signed with the device's own
+  Matrix key, so others find it without anything being posted in rooms.
+  Receivers accept a key only if that signature checks out and the device
+  is cross-signed by its owner. The owner's cross-signing identity must
+  also be one you verified, or the first one Whisker saw for them: an
+  identity that changed without being verified gets no secrets. This ties
+  the key to the device the same way the device's own Matrix keys are tied
+  to it, so a server can't swap in its own key.
+- **Only if the server can't keep it** (no custom profile fields), the key
+  is said once in the room instead, as a Megolm-encrypted
+  `org.whisker.pq.device` event, under the same checks.
+- The exact formats, for other apps that want to read the lock, are in
+  [PQ_PROTOCOL.md](PQ_PROTOCOL.md).
 
 ### Room secrets (epochs)
 
 A secure room's messages are locked with a room secret: 32 random bytes,
 with a random id. Each secret is called an epoch.
 
-**Handing a secret out.** The sender sends an `org.whisker.pq.keys` event
-(Megolm-encrypted). For each recipient device it holds:
+**Handing a secret out.** The sender sends each reader's devices an
+Olm-encrypted to-device message, `org.whisker.pq.keys`. That's the same way
+Matrix hands out its own message keys. Nothing is posted in the room, so
+other members' apps never see it and unread counts don't move. It's taken
+only when Olm shows it came from the sender's cross-signed device, and the
+sender is in the room. For each recipient device it holds:
 
 - `kem`: an ML-KEM encapsulation to that device's key;
 - `wrapped`: the secret under XChaCha20-Poly1305. The key is
@@ -78,23 +84,30 @@ with a random id. Each secret is called an epoch.
   `"whisker pq v1 wrap-1024" | room | epoch | sender | recipient`
   (`wrap` for copies made for ML-KEM-768 keys before 0.41.68).
 
-A big room needs several of these events, because each event must stay
-under the server's size limit.
+Older Whisker versions posted these as room events, and those are still
+read.
 
-**When a new epoch starts.** After a week, or before sending, Whisker compares the devices
-that should be able to read with those the current epoch went to. If anyone
-left or was removed, or anyone new appeared (a new member or a new device),
-it starts a new epoch.
+**When a new epoch starts.** Before sending, Whisker compares the devices
+that should be able to read with those the current epoch went to.
 
-- People who leave can't read what comes after.
-- People who join can't read what came before.
+- **A new epoch** when anyone left or was removed, a device's key changed,
+  the epoch is a week old, or it has sealed 100 messages. People who leave
+  can't read what comes after.
+- **New devices of people already in the room** are handed the current
+  epoch.
+- **Someone new joins:** they're handed the current epoch only where the
+  room's history setting already lets new members read back ("shared" or
+  "world readable"). Elsewhere a new epoch starts, so they can't read what
+  came before they joined.
+- At most 1,000 devices can read a room under the lock.
 - **Keys that turn up late.** Each epoch remembers who was in the room
   (joined or invited) when it was made. When a device of one of them
-  announces its key later (someone invited who hadn't joined when the
+  publishes its key later (someone invited who hadn't joined when the
   first messages went out, an account that wasn't open, a new device of a
   member), the epoch's maker hands that device the epochs it should have,
-  one `org.whisker.pq.keys` event each, under the same checks as any
-  reader. Before, those messages stayed "waiting for their post-quantum
+  under the same checks as any reader. It looks for such devices when
+  someone joins, in the minutes after each message it sends, and every
+  half hour. Before, those messages stayed "waiting for their post-quantum
   key" for good. Only the maker of an epoch can hand it out, so it has to
   be online once after the key turns up.
 - Two people may start an epoch at the same moment. Both stay valid,
@@ -224,10 +237,9 @@ have the same padlock by the message box, off unless turned on (it's kept
 in the vault, per room). When it's on, this device's messages, stickers
 and polls go sealed as in a room with the lock; reactions, votes and calls
 don't, so other apps can still follow them. Other apps show nothing for a
-sealed message. Whisker users in the room read it once their Whisker has
-seen your device's key, which it says there when the padlock is turned on:
-seeing it makes theirs say its own, and your device hands them the room
-secret (it has to be online once after that). Sealed messages from others
+sealed message. Whisker users in the room read it once your device has found their
+published key and handed them the room secret (it has to be online once
+after that). Sealed messages from others
 are read there whether your padlock is on or not, and the room stays an
 ordinary one: unsealed messages are shown as usual, and only a room made
 with the lock refuses them.
@@ -240,10 +252,9 @@ encrypted yet (once on, Matrix can't turn it off again).
 A device's key often syncs before the room key that opens it, and then
 it used to be passed over until the sender next sent there (your other
 sessions said "waiting for this message's post-quantum key" for good).
-Now keys and secrets are read again when their room key comes, a device
-that can't be vouched for yet is tried again over the next few minutes,
-and a device says its key again in every room using the lock once it's
-verified.
+Now secrets come to each device directly, a device that can't be vouched
+for yet is tried again over the next few minutes, and each device's key is
+in its account's profile, where your other devices find it.
 
 Messages are sent to the devices their owner has signed (the default key
 sharing), and that includes your own: a device you signed in on but haven't

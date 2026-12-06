@@ -18,14 +18,14 @@ use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId, TransactionId, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Marks a secure room, in its (unchangeable) creation content.
 pub const CREATE_KEY: &str = "org.whisker.secure";
-/// Copies of an epoch per event: each is about 2.2 kB (ML-KEM-1024), and events must
-/// stay well under the server's 64 kB once Megolm has encrypted them.
-const COPIES_PER_EVENT: usize = 12;
+/// Most devices a room secret is handed to (each gets a to-device message
+/// of about 2.2 kB, once per secret): past that the padlock is refused.
+const MAX_READERS: usize = 1000;
 
 /// How a room was made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -406,6 +406,13 @@ async fn seal(room: &Room, event_type: &str, content: Value) -> Result<Value> {
         bail!("a secure room must be encrypted");
     }
     let (epoch, secret) = sending_epoch(room).await?;
+    if let Ok(r) = ring(&room.client()) {
+        r.keys.lock().unwrap().count_sent(room.room_id().as_str(), room.own_user_id().as_str(), &epoch);
+        r.persist();
+    }
+    // Members whose key couldn't be found yet (a device that only just
+    // started and hasn't published it) are looked for again shortly.
+    tokio::spawn(hand_out_soon(room.clone()));
     let me = room.own_user_id().to_string();
     let relates = content.get("m.relates_to").cloned();
     let sealed = pq::seal(room.room_id().as_str(), &me, &epoch, &secret, &json!({ "type": event_type, "content": content }))?;
@@ -537,18 +544,69 @@ pub async fn announce(room: &Room) -> Result<()> {
     }
     let ring = ring(&room.client())?;
     let room_id = room.room_id().as_str();
+    // Said in the room only when the server can't keep it in the profile
+    // (where every device finds it without anything sent to the room).
+    if published_here(&room.client()).await {
+        ring.keys.lock().unwrap().set_announced(room_id, true);
+        return Ok(());
+    }
+    // Marked said before it's sent, under the lock: many events seen at
+    // once each start an announcement, and checking first and marking after
+    // the send let every one of them through (a room flooded with them).
     let key = {
-        let k = ring.keys.lock().unwrap();
+        let mut k = ring.keys.lock().unwrap();
         if k.announced(room_id) {
             return Ok(());
         }
+        k.set_announced(room_id, true);
         k.public_key()
     };
     let device = room.client().device_id().context("not logged in")?.to_string();
     let content = json!({ "v": pq::VERSION, "device_id": device, "key": B64.encode(key) });
-    room.send_raw(pq::DEVICE_TYPE, content).with_request_config(crate::timeline::send_config()).await?;
-    ring.keys.lock().unwrap().set_announced(room_id, true);
+    if let Err(e) = send_control(room, pq::DEVICE_TYPE, content, ANNOUNCE_BUDGET).await {
+        ring.keys.lock().unwrap().set_announced(room_id, false);
+        return Err(e);
+    }
     ring.persist();
+    Ok(())
+}
+
+/// Most post-quantum key announcements one device sends in a room per
+/// [`CONTROL_WINDOW`], and most of all its post-quantum housekeeping events
+/// there (announcements and handed-out secrets together). Whatever goes
+/// wrong, a room never gets more than this from one device.
+const ANNOUNCE_BUDGET: usize = 3;
+const CONTROL_BUDGET: usize = 20;
+const CONTROL_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Post-quantum housekeeping sent lately, by room and kind: when.
+static CONTROL_SENT: LazyLock<Mutex<HashMap<(OwnedRoomId, &'static str), Vec<std::time::Instant>>>> = LazyLock::new(Default::default);
+
+/// Sends a post-quantum housekeeping event (`kind`: announcement or handed-
+/// out secret), unless this device already sent `budget` of that kind, or
+/// [`CONTROL_BUDGET`] in all, in the room lately: then it's refused, and
+/// what it was for is tried again later (a secret is still owed, a key
+/// still unsaid).
+async fn send_control(room: &Room, kind: &'static str, content: Value, budget: usize) -> Result<()> {
+    {
+        let mut sent = CONTROL_SENT.lock().unwrap();
+        let now = std::time::Instant::now();
+        let room_id = room.room_id().to_owned();
+        let mut total = 0;
+        for ((r, _), times) in sent.iter_mut() {
+            times.retain(|t| now.duration_since(*t) < CONTROL_WINDOW);
+            if *r == room_id {
+                total += times.len();
+            }
+        }
+        let mine = sent.entry((room_id, kind)).or_default();
+        if mine.len() >= budget || total >= CONTROL_BUDGET {
+            tracing::warn!("not sending more post-quantum housekeeping in {} for now ({} lately)", room.room_id(), total);
+            bail!("too many post-quantum housekeeping events in this room lately; tried again later");
+        }
+        mine.push(now);
+    }
+    room.send_raw(kind, content).with_request_config(crate::timeline::send_config()).await?;
     Ok(())
 }
 
@@ -561,6 +619,87 @@ pub fn joined(room: &Room) {
         r.keys.lock().unwrap().set_announced(room.room_id().as_str(), false);
         r.persist();
     }
+}
+
+/// Hidden housekeeping events of the lock that others sent to each room
+/// since it was last read here, and the server's unread count when last
+/// looked at. The server can't see inside encrypted events and counts them
+/// as unread messages (a badge of 99+ for nothing to read); they're taken
+/// off the room's count.
+static HIDDEN_UNREAD: LazyLock<Mutex<HashMap<OwnedRoomId, HiddenUnread>>> = LazyLock::new(Default::default);
+
+#[derive(Default)]
+struct HiddenUnread {
+    /// The server's count when last looked at.
+    server: u64,
+    /// Hidden events counted in it.
+    hidden: u64,
+    /// The newest of them, and when it was sent: a read receipt goes there
+    /// when it's newer than the newest message, or the server keeps
+    /// counting them.
+    newest: Option<(OwnedEventId, u64)>,
+}
+
+/// A housekeeping event from someone else synced in `room`.
+pub fn note_hidden_unread(room: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
+    let mut all = HIDDEN_UNREAD.lock().unwrap();
+    let e = all.entry(room.to_owned()).or_default();
+    e.hidden += 1;
+    if let (Ok(Some(id)), Ok(Some(ts))) = (raw.get_field::<OwnedEventId>("event_id"), raw.get_field::<u64>("origin_server_ts"))
+        && e.newest.as_ref().is_none_or(|(_, t)| ts >= *t)
+    {
+        e.newest = Some((id, ts));
+    }
+}
+
+/// The newest hidden event of the lock synced in `room`, and when it was sent.
+pub fn newest_hidden(room: &RoomId) -> Option<(OwnedEventId, u64)> {
+    HIDDEN_UNREAD.lock().unwrap().get(room).and_then(|e| e.newest.clone())
+}
+
+/// The room's unread count without the lock's hidden events.
+pub fn unread(room: &Room) -> u64 {
+    let server = room.unread_notification_counts().notification_count;
+    let mut all = HIDDEN_UNREAD.lock().unwrap();
+    let e = all.entry(room.room_id().to_owned()).or_default();
+    // The count went down: read here or on another device.
+    if server < e.server || server == 0 {
+        e.hidden = 0;
+    }
+    e.server = server;
+    server.saturating_sub(e.hidden)
+}
+
+/// Someone else joined `room`: their devices' published keys are fetched
+/// again and handed the room's secrets.
+pub async fn someone_joined(room: Room) {
+    if in_use(&room).await {
+        hand_out_soon(room).await;
+    }
+}
+
+/// Published keys are fetched again a few times over the next minutes and
+/// the room's secrets handed to any device found: a key, or the signatures
+/// on it, is often still on its way when someone joins or is sent to. No
+/// event goes to the room unless a device is owed a secret. One run per
+/// room at a time.
+async fn hand_out_soon(room: Room) {
+    static RUNNING: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
+    if !RUNNING.lock().unwrap().insert(room.room_id().to_owned()) {
+        return;
+    }
+    for wait in [3u64, 10, 30, 90] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        if let Ok(members) = member_ids(&room).await {
+            for m in members {
+                forget_published(&m);
+            }
+        }
+        if let Err(e) = catch_up(&room).await {
+            tracing::info!("couldn't hand post-quantum room secrets to devices found since: {e:#}");
+        }
+    }
+    RUNNING.lock().unwrap().remove(room.room_id());
 }
 
 /// This account left a room (or was removed): what's kept for it goes.
@@ -618,6 +757,130 @@ async fn readers(room: &Room, ring: &Ring) -> Result<BTreeSet<String>> {
 /// The epoch this device sends with: the current one while it went to
 /// exactly the devices (and keys) that should read now, else a new one,
 /// sent with only once every copy of it is out.
+/// Keeps this device's copy among `copies` of `sender`'s `epoch` in `room`.
+fn keep_copy(room: &Room, ring: &Ring, sender: &str, epoch: &str, copies: &Value) {
+    let room_id = room.room_id().as_str();
+    let Some((my_user, my_device)) = me(&room.client()) else { return };
+    let Ok(copies) = serde_json::from_value::<Vec<pq::Copy>>(copies.clone()) else { return };
+    let Some(copy) = copies.iter().find(|c| c.user == my_user && c.device == my_device) else { return };
+    let Ok(key) = ring.keys.lock().unwrap().device_key() else { return };
+    match pq::unwrap(&key, room_id, epoch, sender, copy) {
+        Ok(secret) => {
+            let new = ring.keys.lock().unwrap().keep(room_id, sender, epoch, secret, now());
+            if new {
+                ring.persist();
+                (ring.unlocked)(room.room_id());
+            }
+        }
+        Err(e) => tracing::warn!("a room secret from {sender} in {room_id} didn't open: {e:#}"),
+    }
+}
+
+/// A room secret handed to this device in a to-device message. Olm says
+/// which device sent it; that device must be its owner's (cross-signed,
+/// its Curve25519 key the one Olm used), the owner's identity the one
+/// trusted, and the owner in the room (joined or invited). A device not
+/// known as signed yet is checked again over a few minutes: a to-device
+/// message comes once.
+pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events::AnyToDeviceEvent>, info: Option<&EncryptionInfo>) {
+    let Ok(v) = serde_json::from_str::<Value>(raw.json().get()) else { return };
+    if v["type"].as_str() != Some(pq::KEYS_TYPE) {
+        return;
+    }
+    let Some(info) = info.cloned() else {
+        tracing::warn!("a post-quantum room secret came unencrypted; not used");
+        return;
+    };
+    let content = &v["content"];
+    let (Some(sender), Some(from_device), Some(epoch), Some(room_id)) = (v["sender"].as_str(), content["sender_device"].as_str(), content["epoch"].as_str(), content["room_id"].as_str()) else { return };
+    let Ok(room_id) = RoomId::parse(room_id) else { return };
+    let Some(room) = client.get_room(&room_id) else { return };
+    let (sender, from_device, epoch, copies) = (sender.to_owned(), from_device.to_owned(), epoch.to_owned(), content["to"].clone());
+    let task = async move {
+        for wait in [0u64, 3, 10, 30, 90, 240] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            match olm_vouched(&room, &info, &sender, &from_device).await {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return,
+            }
+            if !sender_trusted(&room, &sender).await {
+                tracing::warn!("a room secret from {sender}, whose identity changed unverified; not used");
+                return;
+            }
+            let Ok(uid) = UserId::parse(&sender) else { return };
+            let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
+            if !member {
+                tracing::warn!("a room secret from {sender}, who isn't in that room; not used");
+                return;
+            }
+            let Ok(ring) = ring(&room.client()) else { return };
+            keep_copy(&room, &ring, &sender, &epoch, &copies);
+            return;
+        }
+        tracing::info!("a room secret from {sender}'s {from_device}, never known as signed by them; not used");
+    };
+    tokio::spawn(task);
+}
+
+/// Whether Olm's `info` shows `user`'s `device` sent it, and that device is
+/// cross-signed by its owner: Some(false) when it may yet be (its signature
+/// still on its way), None when it never will.
+async fn olm_vouched(room: &Room, info: &EncryptionInfo, user: &str, device: &str) -> Option<bool> {
+    if info.sender.as_str() != user || info.sender_device.as_deref().map(|d| d.as_str()) != Some(device) || info.forwarder.is_some() {
+        return None;
+    }
+    let matrix_sdk::deserialized_responses::AlgorithmInfo::OlmV1Curve25519AesSha2 { curve25519_public_key_base64 } = &info.algorithm_info else { return None };
+    let uid = UserId::parse(user).ok()?;
+    let enc = room.client().encryption();
+    let dev = enc.get_device(&uid, device.into()).await.ok().flatten();
+    let dev = match dev {
+        Some(d) if d.is_cross_signed_by_owner() => d,
+        _ => {
+            let _ = enc.request_user_identity(&uid).await;
+            match enc.get_device(&uid, device.into()).await.ok().flatten() {
+                Some(d) if d.is_cross_signed_by_owner() => d,
+                _ => return Some(false),
+            }
+        }
+    };
+    if dev.curve25519_key().is_none_or(|k| &k.to_base64() != curve25519_public_key_base64) || dev.is_blacklisted() {
+        return None;
+    }
+    Some(true)
+}
+
+/// Hands copies of a room secret to their devices as Olm-encrypted
+/// to-device messages (one per user, holding that user's devices' copies):
+/// nothing goes to the room, so nobody's unread count moves and other apps
+/// never see them. Devices this one doesn't know are skipped.
+async fn deliver(room: &Room, epoch: &str, copies: Vec<pq::Copy>) -> Result<()> {
+    let client = room.client();
+    let enc = client.encryption();
+    let my_device = client.device_id().context("not logged in")?.to_string();
+    let mut by_user: BTreeMap<String, Vec<pq::Copy>> = BTreeMap::new();
+    for c in copies {
+        by_user.entry(c.user.clone()).or_default().push(c);
+    }
+    let mut failed = 0;
+    for (user, copies) in by_user {
+        let uid = UserId::parse(&user)?;
+        let devices = enc.get_user_devices(&uid).await?;
+        let targets: Vec<matrix_sdk::encryption::identities::Device> = copies.iter().filter_map(|c| devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(c.device.as_str()))).collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let content = json!({ "v": pq::VERSION, "room_id": room.room_id(), "epoch": epoch, "sender_device": my_device, "to": copies });
+        let raw = Raw::new(&content)?.cast_unchecked();
+        let missed = enc.encrypt_and_send_raw_to_device(targets.iter().collect(), pq::KEYS_TYPE, raw, matrix_sdk_base::crypto::CollectStrategy::AllDevices).await?;
+        failed += missed.len();
+    }
+    if failed > 0 {
+        tracing::info!("{failed} devices couldn't be sent a post-quantum room secret (no Olm session); tried again later");
+    }
+    Ok(())
+}
+
 async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
     announce(room).await?;
     let ring = ring(&room.client())?;
@@ -629,10 +892,36 @@ async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
         tracing::info!("couldn't hand earlier post-quantum room secrets out: {e:#}");
     }
     let readers = readers(room, &ring).await?;
-    if let Some(e) = ring.keys.lock().unwrap().sending(room_id, &me, &readers, now()) {
-        return Ok(e);
+    // New members may be handed the current secret where the room lets them
+    // read what came before they joined; elsewhere they get a new one.
+    let read_back = matches!(room.history_visibility_or_default(), matrix_sdk::ruma::events::room::history_visibility::HistoryVisibility::Shared | matrix_sdk::ruma::events::room::history_visibility::HistoryVisibility::WorldReadable);
+    let current = ring.keys.lock().unwrap().sending(room_id, &me, &readers, now(), read_back);
+    if let Some((epoch, secret, new)) = current {
+        if !new.is_empty() {
+            let known = ring.keys.lock().unwrap().keys(room_id);
+            let mut copies = Vec::new();
+            for reader in &new {
+                let name = reader.split_once('#').map_or(reader.as_str(), |(n, _)| n);
+                let (u, d) = name.split_once('|').context("a broken device name")?;
+                let key = known.get(name).context("a device's key went missing")?;
+                copies.push(pq::wrap(room_id, &epoch, &me, u, d, key, &secret)?);
+            }
+            deliver(room, &epoch, copies).await.context("couldn't hand the room secret to new devices")?;
+            let mut k = ring.keys.lock().unwrap();
+            for reader in &new {
+                k.handed(room_id, &me, &epoch, reader);
+                if let Some((u, _)) = reader.split_once('|') {
+                    k.add_member(room_id, &me, &epoch, u);
+                }
+            }
+            drop(k);
+            ring.persist();
+        }
+        return Ok((epoch, secret));
     }
-    let device = room.client().device_id().context("not logged in")?.to_string();
+    if readers.len() > MAX_READERS {
+        bail!("this room has too many devices ({}) for the post-quantum padlock (at most {MAX_READERS}). Turn the padlock off here, or use a smaller room", readers.len());
+    }
     let known = ring.keys.lock().unwrap().keys(room_id);
     let members: BTreeSet<String> = member_ids(room).await?.iter().map(|m| m.to_string()).collect();
     let (epoch, secret) = ring.keys.lock().unwrap().new_epoch(room_id, &me, readers.clone(), members, now());
@@ -644,10 +933,7 @@ async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
         let key = known.get(name).context("a device's key went missing")?;
         copies.push(pq::wrap(room_id, &epoch, &me, u, d, key, &secret)?);
     }
-    for chunk in copies.chunks(COPIES_PER_EVENT) {
-        let content = json!({ "v": pq::VERSION, "epoch": epoch, "sender_device": device, "to": chunk });
-        room.send_raw(pq::KEYS_TYPE, content).with_request_config(crate::timeline::send_config()).await.context("couldn't hand out the room secret")?;
-    }
+    deliver(room, &epoch, copies).await.context("couldn't hand out the room secret")?;
     ring.keys.lock().unwrap().start_sending(room_id, &epoch);
     ring.persist();
     tracing::info!("new post-quantum room secret in {room_id} for {} devices", readers.len());
@@ -791,10 +1077,10 @@ async fn hand_earlier_now(room: &Room, user: &str, device: &str) -> Result<usize
         return Ok(0);
     }
     let mut n = 0;
+    let _ = my_device;
     for (epoch, secret) in owed {
         let copy = pq::wrap(room_id, &epoch, &me, user, device, &key, &secret)?;
-        let content = json!({ "v": pq::VERSION, "epoch": epoch, "sender_device": my_device, "to": [copy] });
-        room.send_raw(pq::KEYS_TYPE, content).with_request_config(crate::timeline::send_config()).await.context("couldn't hand out an earlier room secret")?;
+        deliver(room, &epoch, vec![copy]).await.context("couldn't hand out an earlier room secret")?;
         ring.keys.lock().unwrap().handed(room_id, &me, &epoch, &reader);
         ring.persist();
         n += 1;
@@ -932,24 +1218,17 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             }
             let new = ring.keys.lock().unwrap().learn_key(room_id, sender, device, key, ts);
             match new {
-                Ok(new) => {
-                    // Someone new (or a new key): they can't see this
-                    // device's key from before, so it's said again. A key
-                    // said again (its device verified since, say) is
-                    // handed what it's owed too: the first time it may
-                    // not have been vouched for yet.
-                    if new {
-                        ring.keys.lock().unwrap().set_announced(room_id, false);
-                        ring.persist();
-                    }
+                Ok(_) => {
+                    // Not said again for each new key: every device saying
+                    // its key once more for every other one it learns of
+                    // flooded rooms (hundreds of events). Devices that came
+                    // later find this one's key in its profile (published).
+                    // A key said again (its device verified since, say) is
+                    // handed what it's owed: the first time it may not have
+                    // been vouched for yet.
                     let room = room.clone();
                     let (user, device) = (sender.to_owned(), device.to_owned());
-                    tokio::spawn(async move {
-                        if new && let Err(e) = announce(&room).await {
-                            tracing::info!("couldn't announce this device's post-quantum key: {e:#}");
-                        }
-                        hand_earlier_soon(room, user, device).await;
-                    });
+                    tokio::spawn(hand_earlier_soon(room, user, device));
                 }
                 Err(e) => tracing::debug!("a broken post-quantum key from {sender}: {e:#}"),
             }
@@ -966,20 +1245,7 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
                 tracing::warn!("a room secret in {room_id} from {sender}, whose identity changed unverified; not used");
                 return Taken::Used;
             }
-            let Some((my_user, my_device)) = me(&room.client()) else { return Taken::Used };
-            let Ok(copies) = serde_json::from_value::<Vec<pq::Copy>>(content["to"].clone()) else { return Taken::Used };
-            let Some(copy) = copies.iter().find(|c| c.user == my_user && c.device == my_device) else { return Taken::Used };
-            let Ok(key) = ring.keys.lock().unwrap().device_key() else { return Taken::Used };
-            match pq::unwrap(&key, room_id, epoch, sender, copy) {
-                Ok(secret) => {
-                    let new = ring.keys.lock().unwrap().keep(room_id, sender, epoch, secret, now());
-                    if new {
-                        ring.persist();
-                        (ring.unlocked)(room.room_id());
-                    }
-                }
-                Err(e) => tracing::warn!("a room secret from {sender} in {room_id} didn't open: {e:#}"),
-            }
+            keep_copy(room, &ring, sender, epoch, &content["to"]);
             Taken::Used
         }
         _ => {
@@ -1129,9 +1395,15 @@ pub async fn publish(client: &Client) -> Result<bool> {
     if map.get(&device).is_some_and(|e| e["key"].as_str() == Some(&B64.encode(&key))) {
         return Ok(false);
     }
-    // Only devices the account still has.
-    let devices = client.encryption().get_user_devices(&uid).await?;
-    map.retain(|d, _| d == &device || devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d.as_str())).is_some());
+    // Others' entries are kept even for devices this one doesn't know yet:
+    // dropping them let a device that hadn't heard of a new sibling wipe
+    // its published key. Entries of removed devices are harmless (readers
+    // use only devices the account still has), and pruned only when the
+    // list grows long.
+    if map.len() >= 32 {
+        let devices = client.encryption().get_user_devices(&uid).await?;
+        map.retain(|d, _| d == &device || devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d.as_str())).is_some());
+    }
     map.insert(device, own_entry(client, &key).await?);
     let value = matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new(PUBLISHED_FIELD, Value::Object(map))?;
     account.set_profile_field(value).await?;
@@ -1139,9 +1411,44 @@ pub async fn publish(client: &Client) -> Result<bool> {
     Ok(true)
 }
 
+/// This device's key is in its profile on the server (publishing it now if
+/// that hasn't been tried in this run): then nothing needs saying in rooms.
+async fn published_here(client: &Client) -> bool {
+    static DONE: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+    let Some((user, device)) = me(client) else { return false };
+    let who = format!("{user}|{device}");
+    if let Some(ok) = DONE.lock().unwrap().get(&who) {
+        return *ok;
+    }
+    let ok = match publish(client).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::info!("this server doesn't keep the post-quantum key in the profile, so it's said in rooms instead: {e:#}");
+            false
+        }
+    };
+    DONE.lock().unwrap().insert(who, ok);
+    ok
+}
+
+/// Whether `raw` is the lock's housekeeping (a key said, a secret handed
+/// out): shown only with "Show hidden events".
+pub fn is_housekeeping(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    raw.get_field::<String>("type").ok().flatten().is_some_and(|t| t == pq::DEVICE_TYPE || t == pq::KEYS_TYPE)
+}
+
+/// [`catch_up`] in every room using the lock.
+pub async fn catch_up_all(client: &Client) {
+    for room in client.joined_rooms() {
+        if let Err(e) = catch_up(&room).await {
+            tracing::info!("couldn't hand earlier post-quantum room secrets out in {}: {e:#}", room.room_id());
+        }
+    }
+}
+
 /// [`publish`] soon after starting, then every few hours.
 pub async fn keep_published(client: Client) {
-    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     loop {
         if let Err(e) = publish(&client).await {
             tracing::info!("couldn't publish this device's post-quantum key (the server may not keep custom profile fields): {e:#}");
@@ -1156,7 +1463,7 @@ pub async fn keep_published(client: Client) {
 /// trusted is checked where it's used, as for keys said in a room.)
 async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u64)> {
     if let Some((at, v)) = PUBLISHED.lock().unwrap().get(user.as_str())
-        && at.elapsed() < PUBLISHED_TTL
+        && at.elapsed() < if v.is_empty() { std::time::Duration::from_secs(30) } else { PUBLISHED_TTL }
     {
         return v.clone();
     }
@@ -1227,7 +1534,13 @@ pub fn forget_published(user: &UserId) {
 
 /// The devices of `user` whose published key checks out (fetched afresh).
 pub async fn published_devices(client: &Client, user: &UserId) -> Vec<String> {
-    forget_published(user);
+    // Afresh, but not more than every 30 seconds: called for every device
+    // checked, it asked the server again each time (a 404 each, for anyone
+    // without the field).
+    let recent = PUBLISHED.lock().unwrap().get(user.as_str()).is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30));
+    if !recent {
+        forget_published(user);
+    }
     published_of(client, user).await.into_iter().map(|(d, _, _)| d).collect()
 }
 

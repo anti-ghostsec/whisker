@@ -1466,6 +1466,23 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                 }
             }));
+            // Everyone's device lists fetched again now and then. Senders
+            // only look again when the server says a list changed; one such
+            // notice missed and a device stays left out of every key sent
+            // from here (or another app's device list stays one short) until
+            // that person's devices change again. Once at start, then every
+            // half hour: one batched keys query.
+            let fresh_client = sync_client.clone();
+            let _fresh = AbortOnDrop(tokio::spawn(async move {
+                loop {
+                    if let Some(m) = fresh_client.olm_machine_for_testing().await.as_ref()
+                        && let Err(e) = m.mark_all_tracked_users_as_dirty().await
+                    {
+                        tracing::info!("couldn't ask for device lists again: {e:#}");
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(30 * 60)).await;
+                }
+            }));
             // Lazy-load members: the first sync of a big account stays small and fast.
             let mut filter = FilterDefinition::default();
             filter.room.state.lazy_load_options = LazyLoadOptions::Enabled { include_redundant_members: false };

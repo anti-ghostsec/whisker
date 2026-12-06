@@ -182,6 +182,19 @@ async fn own_devices_across_a_lock() {
             let r = pc.get_room(&rid).unwrap();
             let m4 = whisker_core::timeline::send_text(&r, "pc four", None, &[]).await.unwrap();
             ok &= wait_read("phone reads pc's m4", &phone, &rid, &m4, "pc four").await;
+            // The phone talks while the PC sits locked.
+            drop((pc, r));
+            pc_mgr.lock_all().await;
+            let m5 = whisker_core::timeline::send_text(&pr, "phone five while pc locked", None, &[]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(locked_for)).await;
+            let m6 = whisker_core::timeline::send_text(&pr, "phone six while pc locked", None, &[]).await.unwrap();
+            pc_mgr.unlock("pc vault pass").await.unwrap();
+            let pc = pc_mgr.client(pc_id).await.unwrap();
+            ok &= wait_read("pc reads phone's m5 after unlock", &pc, &rid, &m5, "phone five").await;
+            ok &= wait_read("pc reads phone's m6 after unlock", &pc, &rid, &m6, "phone six").await;
+            let m7 = whisker_core::timeline::send_text(&pr, "phone seven", None, &[]).await.unwrap();
+            ok &= wait_read("pc reads phone's m7", &pc, &rid, &m7, "phone seven").await;
+            drop(pc);
         }
         Err(e) => {
             eprintln!("FAIL phone sends: {e:#}");
@@ -189,6 +202,69 @@ async fn own_devices_across_a_lock() {
         }
     }
     drop((phone, pr));
+    pc_mgr.lock_all().await;
+    phone_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(ok);
+}
+
+/// The phone is killed (as Android does to install an update) without
+/// locking, a while after its last save but right after keys moved; it
+/// starts again from the vault. Can the two still read each other?
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_killed_phone_still_reads_and_is_read() {
+    let hs = std::env::var("WHISKER_LIVE_HS").unwrap();
+    let token = std::env::var("WHISKER_LIVE_TOKEN").unwrap();
+    let base = std::env::temp_dir().join(format!("whisker-kill-{}", whisker_core::vault::random_secret()));
+    let name = format!("kill{}", &whisker_core::vault::random_secret()[..8]);
+    let pc_mgr = AccountManager::new(base.join("pc"));
+    let pc_vault = pc_mgr.create_vault("pc vault pass").await.unwrap();
+    let pc_id = pc_mgr.login(LoginRequest { vault: &pc_vault, register: true, token: Some(&token), homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap();
+    let pc = pc_mgr.client(pc_id).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&pc, Some("a long test password")).await.unwrap());
+    let key = whisker_core::verify::enable_recovery(&pc).await.unwrap().expect("a recovery key");
+    let room = whisker_core::rooms::create_room(&pc, whisker_core::rooms::NewRoom { name: "Notes".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure: Default::default(), direct: false, space: false }).await.unwrap();
+    let rid = room.room_id().to_owned();
+    let phone_dir = base.join("phone");
+    let phone_mgr = AccountManager::new(&phone_dir);
+    let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
+    let phone_id = phone_mgr.login(LoginRequest { vault: &phone_vault, register: false, token: None, homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap();
+    let phone = phone_mgr.client(phone_id).await.unwrap();
+    let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
+    phone.encryption().recovery().recover(&key).await.unwrap();
+    for _ in 0..60 {
+        if phone.get_room(&rid).is_some() { break }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let mut ok = true;
+    let m1 = whisker_core::timeline::send_text(&room, "pc one", None, &[]).await.unwrap();
+    ok &= wait_read("phone reads m1", &phone, &rid, &m1, "pc one").await;
+    let pr = phone.get_room(&rid).unwrap();
+    let m2 = whisker_core::timeline::send_text(&pr, "phone two", None, &[]).await.unwrap();
+    ok &= wait_read("pc reads m2", &pc, &rid, &m2, "phone two").await;
+    // The phone's first save is done by now (15 s after unlocking); keys
+    // move again, and it's killed before the next one (2 minutes on).
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let m3 = whisker_core::timeline::send_text(&room, "pc three", None, &[]).await.unwrap();
+    ok &= wait_read("phone reads m3", &phone, &rid, &m3, "pc three").await;
+    let _ = pr.discard_room_key().await;
+    let m4 = whisker_core::timeline::send_text(&pr, "phone four", None, &[]).await.unwrap();
+    ok &= wait_read("pc reads m4", &pc, &rid, &m4, "phone four").await;
+    eprintln!("killing the phone");
+    drop((phone, pr));
+    drop(phone_mgr);
+    let phone_mgr = AccountManager::new(&phone_dir);
+    phone_mgr.unlock("phone vault pass").await.unwrap();
+    let phone = phone_mgr.client(phone_id).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let pr = phone.get_room(&rid).unwrap();
+    let _ = pr.discard_room_key().await;
+    let m5 = whisker_core::timeline::send_text(&pr, "phone five after kill", None, &[]).await.unwrap();
+    ok &= wait_read("pc reads m5 after the kill", &pc, &rid, &m5, "phone five").await;
+    let m6 = whisker_core::timeline::send_text(&room, "pc six", None, &[]).await.unwrap();
+    ok &= wait_read("phone reads m6 after the kill", &phone, &rid, &m6, "pc six").await;
+    drop((phone, pr, pc, room));
     pc_mgr.lock_all().await;
     phone_mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&base);

@@ -1174,6 +1174,20 @@ pub async fn copy_encrypted(from: &Room, m: &MessageType, to: &Room, opts: &crat
 }
 
 /// Whether a file is an SVG picture, by its type or else its name.
+/// A picture sent as a plain file (`m.file`: "send as file", or an app that
+/// sends every upload so) that Whisker can show as one: a PNG, JPEG, GIF,
+/// WebP or AVIF, by its type or, without one, its name.
+pub fn is_picture_file(mime: Option<&str>, name: &str) -> bool {
+    const TYPES: [&str; 6] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/apng"];
+    match mime {
+        Some(m) if m != "application/octet-stream" => TYPES.iter().any(|t| m.eq_ignore_ascii_case(t)),
+        _ => {
+            let n = name.to_ascii_lowercase();
+            [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"].iter().any(|e| n.ends_with(e))
+        }
+    }
+}
+
 pub fn is_svg(mime: Option<&str>, name: &str) -> bool {
     match mime {
         Some(m) if m != "application/octet-stream" => m.eq_ignore_ascii_case("image/svg+xml"),
@@ -1237,6 +1251,15 @@ fn message_for(mxc: &MxcUri, file: &LinkedFile, details: &Details) -> MessageTyp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pictures_sent_as_files_are_shown() {
+        assert!(super::is_picture_file(Some("image/png"), "image.png"));
+        assert!(super::is_picture_file(None, "photo.JPG"));
+        assert!(super::is_picture_file(Some("application/octet-stream"), "a.webp"));
+        assert!(!super::is_picture_file(Some("image/tiff"), "scan.tiff"));
+        assert!(!super::is_picture_file(Some("application/pdf"), "image.png"), "the type decides when there is one");
+    }
+
     #[test]
     fn finds_whose_socket_it_is() {
         let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode

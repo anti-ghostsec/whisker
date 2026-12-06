@@ -285,9 +285,13 @@ pub(crate) fn media_of(m: &MessageType) -> Option<Media> {
             linked: false,
             duration: c.info.as_ref().and_then(|i| i.duration),
         },
-        // An SVG is sent as a file by most apps; it's shown as a picture.
+        // An SVG is sent as a file by most apps, and so is any picture sent
+        // "as a file": shown as a picture.
         MessageType::File(c) => Media {
-            kind: if crate::files::is_svg(c.info.as_ref().and_then(|i| i.mimetype.as_deref()), c.filename()) { MediaKind::Image } else { MediaKind::File },
+            kind: {
+                let (mime, name) = (c.info.as_ref().and_then(|i| i.mimetype.as_deref()), c.filename());
+                if crate::files::is_svg(mime, name) || crate::files::is_picture_file(mime, name) { MediaKind::Image } else { MediaKind::File }
+            },
             source: c.source.clone(),
             thumbnail: c.info.as_ref().and_then(|i| i.thumbnail_source.clone()),
             name: c.filename().to_owned(),

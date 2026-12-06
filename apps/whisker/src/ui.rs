@@ -531,6 +531,7 @@ impl Models {
             more_details: r.item.details.len().saturating_sub(DETAIL_LINES) as i32,
             sender: s(r.item.sender.as_str()),
             name: s(&name),
+            menu_name: s(short_name(&name)),
             body: s(&r.item.body),
             blocks: blocks(&r.item.body),
             links: ModelRc::new(VecModel::from(format::links(&r.item.body).iter().map(s).collect::<Vec<_>>())),
@@ -722,4 +723,15 @@ mod tests {
         sync_rows(&model, Vec::new(), same);
         assert!(all(&model).is_empty());
     }
+}
+
+/// A name cut to 32 characters, for places that grow with it (menus, the
+/// reply bar): a very long display name made them as wide as the window.
+pub fn short_name(name: &str) -> String {
+    const MAX: usize = 32;
+    if name.chars().count() <= MAX {
+        return name.to_owned();
+    }
+    let cut: String = name.chars().take(MAX - 1).collect();
+    format!("{}…", cut.trim_end())
 }

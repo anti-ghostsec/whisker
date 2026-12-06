@@ -151,6 +151,11 @@ async fn a_room_moves_to_the_lock() {
         }
     })
     .await;
+    // Dave isn't an admin there: he can't move everyone.
+    let theirs = b.get_room(old.room_id()).unwrap();
+    assert!(!whisker_core::rooms::can_move_to_pq(&theirs).await);
+    assert!(whisker_core::rooms::move_to_pq(&b, &theirs).await.is_err());
+    assert!(whisker_core::rooms::can_move_to_pq(&old).await);
     let new = whisker_core::rooms::move_to_pq(&a, &old).await.unwrap();
     assert!(whisker_core::secure::kind(&new).await.pq);
     until("dave's invitation to the new room", || async { b.get_room(new.room_id()).is_some_and(|r| r.state() == matrix_sdk::RoomState::Invited) }).await;

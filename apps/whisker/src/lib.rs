@@ -4076,6 +4076,7 @@ impl Ctl {
                 can_edit: d.can_edit,
                 can_set_avatar: d.can_set_avatar,
                 can_invite: d.can_invite,
+                can_move_pq: d.can_move_pq,
                 pq: d.pq,
             });
             let pins: Vec<PinnedItem> = pinned.iter().map(|(w, t)| PinnedItem { who: s(w), text: s(t) }).collect();
@@ -5629,7 +5630,7 @@ impl Ctl {
             }
             "reply" => {
                 self.st.lock().unwrap().reply_to = Some(m.event_id.clone());
-                let label = format!("{}: {}", m.sender_label(), m.body.lines().next().unwrap_or_default());
+                let label = format!("{}: {}", ui::short_name(m.sender_label()), m.body.lines().next().unwrap_or_default());
                 self.ui(move |u| {
                     u.set_editing(s(""));
                     u.set_reply_label(s(label));

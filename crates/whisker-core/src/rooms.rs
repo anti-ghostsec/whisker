@@ -292,6 +292,9 @@ pub async fn set_space_child(client: &Client, space: &Room, child: &matrix_sdk::
 /// becomes a new direct chat with them. This room is left as it is.
 pub async fn move_to_pq(client: &Client, room: &Room) -> Result<Room> {
     use matrix_sdk::RoomMemberships;
+    if !can_move_to_pq(room).await {
+        bail!("only the room's admins can move it to the post-quantum lock");
+    }
     let me = room.own_user_id().to_owned();
     let invite: Vec<OwnedUserId> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.into_iter().map(|m| m.user_id().to_owned()).filter(|u| *u != me).collect();
     if invite.is_empty() {
@@ -368,6 +371,9 @@ pub struct RoomDetails {
     /// May change the room's picture.
     pub can_set_avatar: bool,
     pub can_invite: bool,
+    /// May move the room to one with the post-quantum lock (see
+    /// [`can_move_to_pq`]).
+    pub can_move_pq: bool,
     /// Has the post-quantum lock.
     pub pq: bool,
     /// Text of pinned messages (where rooms usually keep their rules).
@@ -391,6 +397,24 @@ async fn secure_note(room: &Room) -> String {
         parts.push(format!("🔒 Post-quantum lock (experimental): only Whisker reads this room.{who}"));
     }
     parts.join("\n")
+}
+
+/// Whether you may move `room` to one with the post-quantum lock: its
+/// admins only (power level 100 or more, or its creator), since moving
+/// invites everyone in it, so nobody can spam a room's members with
+/// invitations that way. In a chat with one other person, either of you.
+pub async fn can_move_to_pq(room: &Room) -> bool {
+    let me = room.own_user_id();
+    if room.is_direct().await.unwrap_or(false) && room.joined_members_count() + room.invited_members_count() <= 2 {
+        return true;
+    }
+    match room.power_levels().await {
+        Ok(pl) => match pl.for_user(me) {
+            UserPowerLevel::Int(i) => i64::from(i) >= 100,
+            _ => true,
+        },
+        Err(_) => false,
+    }
 }
 
 pub async fn details(room: &Room) -> RoomDetails {
@@ -447,6 +471,7 @@ pub async fn details(room: &Room) -> RoomDetails {
         can_edit,
         can_set_avatar,
         can_invite,
+        can_move_pq: can_move_to_pq(room).await,
         pq: crate::secure::kind(room).await.pq,
         pinned,
     }

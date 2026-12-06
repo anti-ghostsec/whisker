@@ -216,6 +216,9 @@ export struct MessageItem {
     more-details: int,
     sender: string,
     name: string,
+    // The name cut short for menus (a native menu is as wide as its
+    // longest entry, and names can be very long).
+    menu-name: string,
     body: string,
     blocks: [Block],
     mine: bool,
@@ -422,6 +425,7 @@ export struct RoomDetails {
     can-edit: bool,
     can-set-avatar: bool,
     can-invite: bool,
+    can-move-pq: bool,
     /// Has the post-quantum lock.
     pq: bool,
 }
@@ -1171,13 +1175,13 @@ component MessageRow inherits Rectangle {
                 MenuSeparator {}
                 if root.shown.mine || root.can-moderate: MenuItem { title: "Delete"; activated => { root.action("delete", root.shown.id); } }
                 if !root.shown.mine && root.can-moderate: Menu {
-                    title: "Moderate " + root.shown.name;
+                    title: "Moderate " + root.shown.menu-name;
                     MenuItem { title: "Kick"; activated => { root.action("kick", root.shown.id); } }
                     MenuItem { title: "Ban"; activated => { root.action("ban", root.shown.id); } }
                 }
                 if Prefs.menu-profile: MenuItem { title: "View profile"; activated => { root.action("profile", root.shown.id); } }
                 if Prefs.menu-copy-id: MenuItem { title: "Copy user id"; activated => { root.copy(root.shown.sender); } }
-                if Prefs.menu-block && !root.shown.mine && !root.shown.notice: MenuItem { title: "Block " + root.shown.name; activated => { root.action("block", root.shown.id); } }
+                if Prefs.menu-block && !root.shown.mine && !root.shown.notice: MenuItem { title: "Block " + root.shown.menu-name; activated => { root.action("block", root.shown.id); } }
                 if Prefs.menu-source: MenuItem { title: "Show source"; activated => { root.action("source", root.shown.id); } }
             }
 
@@ -1662,8 +1666,14 @@ component MessageRow inherits Rectangle {
                                 chip-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("react:" + r.key, root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                                 // On hover: the emoji large (small ones are hard to make
                                 // out), what it is, and who reacted.
+                                // Starts at the chip (not centred on it, which put
+                                // half of it past the room list) and stays inside
+                                // the message's width.
                                 if chip-ta.has-hover: Rectangle {
+                                    property <length> chip-x: parent.absolute-position.x - root.absolute-position.x;
+                                    x: max(4px - self.chip-x, min(0px, root.width - self.chip-x - self.width - 4px));
                                     y: -50px;
+                                    z: 100;
                                     height: 44px;
                                     width: min(300px, tip.preferred-width + 16px);
                                     border-radius: 8px;
@@ -2371,8 +2381,8 @@ component MessageSheet inherits Rectangle {
                     if root.mod-open: VerticalLayout {
                         spacing: 2px;
                         SheetRow { text: "‹ Back"; clicked => { root.mod-open = false; } }
-                        SheetRow { text: "Kick " + root.item.name; danger: true; clicked => { root.run("kick"); } }
-                        SheetRow { text: "Ban " + root.item.name; danger: true; clicked => { root.run("ban"); } }
+                        SheetRow { text: "Kick " + root.item.menu-name; danger: true; clicked => { root.run("kick"); } }
+                        SheetRow { text: "Ban " + root.item.menu-name; danger: true; clicked => { root.run("ban"); } }
                     }
                     if !root.links-open && !root.mod-open: VerticalLayout {
                         spacing: 2px;
@@ -2398,9 +2408,9 @@ component MessageSheet inherits Rectangle {
                         if root.item.poll-can-end: SheetRow { text: "End poll"; clicked => { root.run("end-poll"); } }
                         if Prefs.menu-profile: SheetRow { text: "View profile"; clicked => { root.run("profile"); } }
                         if Prefs.menu-copy-id: SheetRow { text: "Copy user id"; clicked => { root.copy(root.item.sender); root.close(); } }
-                        if Prefs.menu-block && !root.item.mine && !root.item.notice: SheetRow { text: "Block " + root.item.name; clicked => { root.run("block"); } }
+                        if Prefs.menu-block && !root.item.mine && !root.item.notice: SheetRow { text: "Block " + root.item.menu-name; clicked => { root.run("block"); } }
                         if Prefs.menu-source: SheetRow { text: "Show source"; clicked => { root.run("source"); } }
-                        if !root.item.mine && root.can-moderate && !root.item.notice: SheetRow { text: "Moderate " + root.item.name + " ›"; danger: true; clicked => { root.mod-open = true; } }
+                        if !root.item.mine && root.can-moderate && !root.item.notice: SheetRow { text: "Moderate " + root.item.menu-name + " ›"; danger: true; clicked => { root.mod-open = true; } }
                         if (root.item.mine || root.can-moderate) && !root.item.notice: SheetRow { text: "Delete"; danger: true; clicked => { root.run("delete"); } }
                     }
                 }
@@ -4507,17 +4517,20 @@ export component AppWindow inherits Window {
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             alignment: center;
-                                            Text { text: "Post-quantum lock"; color: Theme.text; }
+                                            Text { text: "Post-quantum lock"; color: root.room-details.pq || root.room-details.can-move-pq ? Theme.text : Theme.muted; }
                                             Text {
                                                 text: root.room-details.pq ? "On: a second lock on every message, that elliptic-curve attacks and quantum computers don't open."
                                                     : root.moving-pq ? "Moving…"
+                                                    : !root.room-details.can-move-pq ? "Off. Only the room's admins can move it to a room with the lock."
                                                     : "Turning it on moves to a new room with the lock: everyone here is invited, and told so here. They need Whisker.";
                                                 font-size: 11px; color: Theme.muted; wrap: word-wrap;
                                             }
                                         }
                                         Switch {
+                                            // Grayed out for those who aren't the room's admins.
+                                            opacity: root.room-details.pq || root.room-details.can-move-pq ? 1 : 0.4;
                                             checked: root.room-details.pq || root.moving-pq;
-                                            enabled: !root.room-details.pq && !root.moving-pq;
+                                            enabled: !root.room-details.pq && !root.moving-pq && root.room-details.can-move-pq;
                                             toggled => { if self.checked { root.activity(); root.move-to-pq(); } }
                                         }
                                     }

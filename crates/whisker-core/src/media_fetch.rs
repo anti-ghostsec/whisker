@@ -62,6 +62,124 @@ const ROOM_AGAIN: Duration = Duration::from_secs(600);
 tokio::task_local! {
     static ROOM: OwnedRoomId;
     static PROGRESS: std::sync::Arc<Progress>;
+    /// Where a file being saved goes as it comes, instead of memory.
+    static SPOOL: std::path::PathBuf;
+}
+
+/// Where a download's bytes go: memory, or a file on disk (a file being
+/// saved, which may be bigger than memory allows).
+enum Sink {
+    Memory(Vec<u8>),
+    Disk(tokio::fs::File, u64),
+}
+
+impl Sink {
+    async fn new(whole: Option<u64>) -> Result<Sink, Failed> {
+        match SPOOL.try_with(Clone::clone) {
+            Ok(path) => {
+                let f = tokio::fs::File::create(&path).await.map_err(|e| Failed::Refused(format!("can't write the file: {e}")))?;
+                Ok(Sink::Disk(f, 0))
+            }
+            Err(_) => Ok(Sink::Memory(Vec::with_capacity(whole.unwrap_or(0).min(MAX_BYTES as u64) as usize))),
+        }
+    }
+
+    fn len(&self) -> u64 {
+        match self {
+            Sink::Memory(v) => v.len() as u64,
+            Sink::Disk(_, n) => *n,
+        }
+    }
+
+    async fn push(&mut self, chunk: &[u8]) -> Result<(), Failed> {
+        use tokio::io::AsyncWriteExt;
+        match self {
+            Sink::Memory(v) => {
+                if v.len() + chunk.len() > MAX_BYTES {
+                    return Err(Failed::Refused("the file is too big to open in memory; save it instead".into()));
+                }
+                v.extend_from_slice(chunk);
+            }
+            Sink::Disk(f, n) => {
+                f.write_all(chunk).await.map_err(|e| Failed::Refused(format!("can't write the file: {e}")))?;
+                *n += chunk.len() as u64;
+            }
+        }
+        Ok(())
+    }
+
+    async fn clear(&mut self) -> Result<(), Failed> {
+        use tokio::io::AsyncSeekExt;
+        match self {
+            Sink::Memory(v) => v.clear(),
+            Sink::Disk(f, n) => {
+                f.set_len(0).await.and(f.seek(std::io::SeekFrom::Start(0)).await.map(drop)).map_err(|e| Failed::Refused(format!("can't write the file: {e}")))?;
+                *n = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// What came: the bytes, or nothing for a file on disk (it's there).
+    async fn finish(self) -> Result<Vec<u8>, Failed> {
+        use tokio::io::AsyncWriteExt;
+        match self {
+            Sink::Memory(v) => Ok(v),
+            Sink::Disk(mut f, _) => {
+                f.flush().await.and(f.sync_all().await).map_err(|e| Failed::Refused(format!("can't write the file: {e}")))?;
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
+/// Saves the file `source` points to at `to`, decrypted, without holding
+/// it in memory (a file of any size the server took): it comes to a
+/// partial file next to `to` first, then is decrypted from there, checked
+/// against the hash it was sent with. Nothing is left at `to` if it fails.
+/// Not cached. Fetched as [`WithFallback`] would, for `room`.
+pub async fn save_to(client: &Client, room: OwnedRoomId, source: &MediaSource, to: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let part = {
+        let mut name = to.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".part");
+        to.with_file_name(name)
+    };
+    let uri = match source {
+        MediaSource::Plain(u) => u.clone(),
+        MediaSource::Encrypted(f) => f.url.clone(),
+    };
+    let fetcher = WithFallback::default();
+    let got = ROOM.scope(room, SPOOL.scope(part.clone(), fetcher.fetch(client, &uri, &MediaFormat::File))).await;
+    if let Err(e) = got {
+        let _ = tokio::fs::remove_file(&part).await;
+        anyhow::bail!("{e}");
+    }
+    match source {
+        MediaSource::Plain(_) => tokio::fs::rename(&part, to).await.context("can't put the file in place")?,
+        MediaSource::Encrypted(file) => {
+            let info = file.as_ref().clone().into();
+            let (from, out) = (part.clone(), to.to_owned());
+            let r = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                let mut reader = std::io::BufReader::new(std::fs::File::open(&from)?);
+                let mut dec = matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut reader, info).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let mut w = std::io::BufWriter::new(std::fs::File::create(&out)?);
+                std::io::copy(&mut dec, &mut w).context("the file didn't decrypt (it may have been changed on the server)")?;
+                use std::io::Write;
+                w.flush()?;
+                w.get_ref().sync_all()?;
+                Ok(())
+            })
+            .await
+            .context("decrypting stopped")?;
+            let _ = tokio::fs::remove_file(&part).await;
+            if let Err(e) = r {
+                let _ = tokio::fs::remove_file(to).await;
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// How far a download has come (see [`with_progress`]).
@@ -518,7 +636,7 @@ async fn get_once(
         );
     }
     let whole = res.content_length();
-    let mut out = Vec::with_capacity(whole.unwrap_or(0).min(MAX_BYTES as u64) as usize);
+    let mut out = Sink::new(whole).await?;
     let progress = PROGRESS.try_with(Clone::clone).ok();
     if let Some(p) = &progress {
         p.got.store(0, Ordering::Relaxed);
@@ -534,15 +652,12 @@ async fn get_once(
             Err(_) => "the download stalled".to_owned(),
             Ok(Err(e)) => format!("the download broke off: {}", with_causes(&e)),
             // Ended early without saying why (a proxy in between cut it).
-            Ok(Ok(None)) if whole.is_some_and(|w| (out.len() as u64) < w) => "the download ended early".to_owned(),
-            Ok(Ok(None)) => return Ok(out),
+            Ok(Ok(None)) if whole.is_some_and(|w| out.len() < w) => "the download ended early".to_owned(),
+            Ok(Ok(None)) => return out.finish().await,
             Ok(Ok(Some(chunk))) => {
-                if out.len() + chunk.len() > MAX_BYTES {
-                    return Err(Failed::Refused("the file is too big".into()));
-                }
-                out.extend_from_slice(&chunk);
+                out.push(&chunk).await?;
                 if let Some(p) = &progress {
-                    p.got.store(out.len() as u64, Ordering::Relaxed);
+                    p.got.store(out.len(), Ordering::Relaxed);
                 }
                 continue;
             }
@@ -553,7 +668,7 @@ async fn get_once(
         if out.len() > resumed_at {
             resumed = 0;
         }
-        if out.is_empty() || resumed >= RESUMES {
+        if out.len() == 0 || resumed >= RESUMES {
             return Err(Failed::Unreachable(broke));
         }
         resumed += 1;
@@ -574,7 +689,7 @@ async fn get_once(
             res = rest;
         } else if rest.status().as_u16() == 200 {
             // No resuming on this server: it sent the whole file again.
-            out.clear();
+            out.clear().await?;
             res = rest;
         } else {
             return Err(Failed::Unreachable(broke));
@@ -618,6 +733,51 @@ mod tests {
             source: MediaSource::Plain(OwnedMxcUri::from(format!("mxc://other.org/{name}"))),
             format: MediaFormat::File,
         }
+    }
+
+    /// A saved file goes to disk as it comes, plain or encrypted (checked
+    /// against its hash); one changed on the server isn't saved at all, and
+    /// no partial file is left.
+    #[tokio::test]
+    async fn saves_straight_to_disk() {
+        use std::io::Read as _;
+        let mock = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        let mut src = std::io::Cursor::new(data.clone());
+        let mut enc = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut src);
+        let mut sealed = Vec::new();
+        enc.read_to_end(&mut sealed).unwrap();
+        let keys = enc.finish();
+        let mut changed = sealed.clone();
+        changed[1000] ^= 1;
+        for (name, body) in [("plain", data.clone()), ("sealed", sealed), ("changed", changed)] {
+            Mock::given(path(format!("/_matrix/client/v1/media/download/other.org/{name}")))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/octet-stream"))
+                .mount(mock.server())
+                .await;
+        }
+        let client = mock.client_builder().build().await;
+        let dir = std::env::temp_dir().join(format!("whisker-save-{}", crate::vault::random_secret()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let room: OwnedRoomId = "!r:x.org".try_into().unwrap();
+        let encrypted = |name: &str| {
+            MediaSource::Encrypted(Box::new(matrix_sdk::ruma::events::room::EncryptedFile::new(
+                OwnedMxcUri::from(format!("mxc://other.org/{name}")),
+                keys.encryption_info.clone(),
+                keys.hashes.clone(),
+            )))
+        };
+        let to = dir.join("plain.bin");
+        save_to(&client, room.clone(), &file("plain").source, &to).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), data);
+        let to = dir.join("sealed.bin");
+        save_to(&client, room.clone(), &encrypted("sealed"), &to).await.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), data);
+        let to = dir.join("changed.bin");
+        assert!(save_to(&client, room, &encrypted("changed"), &to).await.is_err());
+        assert!(!to.exists(), "a file that didn't check out was kept");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "a partial file was left");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A server that answers "Unrecognized" on the new address still gives

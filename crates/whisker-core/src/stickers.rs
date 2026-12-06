@@ -56,7 +56,13 @@ impl Sticker {
 
     /// The message that sends it: a picture, sized to show small.
     pub fn message(&self) -> Result<MessageType> {
-        let mut content = ImageMessageEventContent::new(self.name.clone(), self.source()?);
+        // Named as a file of its type ("hee_hee.png"): apps that go by the
+        // name took a bare shortcode for a file that isn't a picture.
+        let file_name = match self.mime.as_deref().and_then(|m| m.parse::<mime_guess::mime::Mime>().ok()) {
+            Some(m) => crate::upload::with_extension(&self.name, &m),
+            None => self.name.clone(),
+        };
+        let mut content = ImageMessageEventContent::new(file_name, self.source()?);
         let mut info = ImageInfo::new();
         info.mimetype = self.mime.clone();
         info.size = self.size.and_then(|s| UInt::try_from(s).ok());
@@ -71,6 +77,35 @@ impl Sticker {
         content.info = Some(Box::new(info));
         Ok(MessageType::Image(content))
     }
+}
+
+/// `sticker` as it can be sent in `room`: a sticker saved from an encrypted
+/// chat has an encrypted file, and in a room without encryption that's sent
+/// as a plain copy (uploaded once per run), as apps expect there; some only
+/// showed the encrypted one as a file. Not with `always_encrypt` (Settings →
+/// Uploads: files are encrypted in such rooms too).
+pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt: bool) -> Result<Sticker> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static PLAIN: LazyLock<Mutex<HashMap<String, matrix_sdk::ruma::OwnedMxcUri>>> = LazyLock::new(Default::default);
+    let MediaSource::Encrypted(file) = sticker.source()? else { return Ok(sticker.clone()) };
+    if always_encrypt || room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true) {
+        return Ok(sticker.clone());
+    }
+    let key = file.url.to_string();
+    let known = PLAIN.lock().unwrap().get(&key).cloned();
+    let mxc = match known {
+        Some(m) => m,
+        None => {
+            let client = room.client();
+            let data = crate::timeline::download(&client, &MediaSource::Encrypted(file), None).await?;
+            let mime: mime_guess::mime::Mime = sticker.mime.as_deref().and_then(|m| m.parse().ok()).unwrap_or(mime_guess::mime::IMAGE_PNG);
+            let up = client.media().upload(&mime, data, None).await?;
+            PLAIN.lock().unwrap().insert(key, up.content_uri.clone());
+            up.content_uri
+        }
+    };
+    Ok(Sticker { source: serde_json::to_value(MediaSource::Plain(mxc))?, ..sticker.clone() })
 }
 
 /// A name usable as `:name:` — lowercase letters, digits, `-` and `_`,
@@ -152,7 +187,7 @@ mod tests {
         let back: Sticker = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         let MessageType::Image(c) = s.message().unwrap() else { panic!() };
-        assert_eq!(c.body, "big_cat");
+        assert_eq!(c.body, "big_cat.png");
         assert!(matches!(c.source, MediaSource::Plain(ref u) if u.as_str() == "mxc://x.org/cat"));
         let info = c.info.unwrap();
         assert_eq!((info.width.map(u64::from), info.height.map(u64::from)), (Some(256), Some(128)));

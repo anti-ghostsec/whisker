@@ -5444,7 +5444,8 @@ impl Ctl {
             u.set_reply_to(s(""));
             u.set_stick_bottom(true);
         });
-        let sent = match sticker.message() {
+        let always_encrypt = self.settings.lock().unwrap().upload.always_encrypt;
+        let sent = match whisker_core::stickers::for_room(room, &sticker, always_encrypt).await.and_then(|s| s.message()) {
             Ok(m) => whisker_core::upload::post_reply(room, m, reply_to.as_deref()).await.map(drop),
             Err(e) => Err(e),
         };
@@ -6521,13 +6522,17 @@ impl Ctl {
             self.status("Downloading…");
             let r = self
                 .cancellable(async {
-                    let bytes = whisker_core::media_fetch::with_progress(progress, timeline::download_in(&client, &key.1, &media.source, None)).await?;
-                    tokio::fs::write(&path, bytes).await?;
-                    anyhow::Ok(())
+                    // Straight to disk, a piece at a time: a file as big as the
+                    // server takes, never all of it in memory.
+                    whisker_core::media_fetch::with_progress(progress, whisker_core::media_fetch::save_to(&client, key.1.clone(), &media.source, &path)).await
                 })
                 .await;
             watching.abort();
             if let Err(e) = r {
+                // Cancelled partway: what came is removed.
+                let mut part = path.clone().into_os_string();
+                part.push(".part");
+                let _ = tokio::fs::remove_file(&part).await;
                 return self.status(if e.to_string() == "cancelled" { "Download cancelled.".to_owned() } else { format!("Couldn't save: {e:#}") });
             }
             let _ = share;

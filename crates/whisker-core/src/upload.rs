@@ -219,7 +219,7 @@ pub fn prepare(
     let name = if opts.hash_names {
         hashed_name(&data, &mime, name)
     } else {
-        name.to_owned()
+        with_extension(name, &mime)
     };
     Prepared {
         name,
@@ -281,7 +281,7 @@ pub fn prepare_file(
     }
     let name = match opts.hash_names.then(|| file_digest(&on_disk)).flatten() {
         Some(digest) => named_by(&digest, &mime, name),
-        None => name.to_owned(),
+        None => with_extension(name, &mime),
     };
     Prepared { name, mime, data: Vec::new(), size, duration, thumb, unclean, on_disk: Some(on_disk) }
 }
@@ -882,6 +882,25 @@ fn ffmpeg_strip(input: Input<'_>, ext: &str, video: bool, out: &mut dyn std::io:
         let _ = child.kill();
     }
     child.wait().is_ok_and(|s| s.success()) && copied && out.flush().is_ok()
+}
+
+/// `name`, with an extension for its type when it has none (a picture
+/// named "hee_hee"): some apps go by the name to tell what a file is.
+pub fn with_extension(name: &str, mime: &Mime) -> String {
+    if std::path::Path::new(name).extension().is_some() || mime.essence_str() == "application/octet-stream" {
+        return name.to_owned();
+    }
+    let ext = match mime.essence_str() {
+        "image/jpeg" => Some("jpg"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/ogg" => Some("ogg"),
+        "text/plain" => Some("txt"),
+        other => mime_guess::get_mime_extensions_str(other).and_then(|e| e.first().copied()),
+    };
+    match ext {
+        Some(e) => format!("{name}.{e}"),
+        None => name.to_owned(),
+    }
 }
 
 /// The first 32 hex digits of the SHA-256 of `data`, with an extension for
@@ -1498,6 +1517,14 @@ mod tests {
 
     /// "Always encrypt" in a room without encryption: what reaches the
     /// server is scrambled, and the message carries the key.
+    #[test]
+    fn names_get_an_extension_for_their_type() {
+        assert_eq!(with_extension("hee_hee", &"image/png".parse().unwrap()), "hee_hee.png");
+        assert_eq!(with_extension("cat.jpeg", &"image/jpeg".parse().unwrap()), "cat.jpeg");
+        assert_eq!(with_extension("clip", &"video/mp4".parse().unwrap()), "clip.mp4");
+        assert_eq!(with_extension("blob", &"application/octet-stream".parse().unwrap()), "blob");
+    }
+
     #[tokio::test]
     async fn always_encrypt_scrambles_the_upload() {
         use wiremock::matchers::{method, path_regex};

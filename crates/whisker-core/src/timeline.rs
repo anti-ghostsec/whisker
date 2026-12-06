@@ -1865,15 +1865,13 @@ pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>
     }
 }
 
-/// Most bytes we'll upload in one go, whatever the server allows. (Files
-/// over [`FROM_DISK`] are sent from disk, not held in memory.)
-pub const MAX_UPLOAD: u64 = 2 * 1024 * 1024 * 1024;
-
-/// The biggest upload `room`'s server takes (and we do).
+/// The biggest upload `room`'s server takes: its word is final. When it
+/// doesn't say, nothing is refused here (the server refuses what it won't
+/// take). Big files are sent from disk (see [`FROM_DISK`]), not memory.
 async fn upload_limit(room: &Room) -> u64 {
     match room.client().load_or_fetch_max_upload_size().await {
-        Ok(n) => u64::from(n).min(MAX_UPLOAD),
-        Err(_) => MAX_UPLOAD,
+        Ok(n) => u64::from(n),
+        Err(_) => u64::MAX,
     }
 }
 

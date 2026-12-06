@@ -13,8 +13,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// The largest file Whisker will send (the server would refuse more).
-const MAX_FILE: u64 = whisker_core::timeline::MAX_UPLOAD;
+/// The largest file taken from another app's share: shares arrive whole in
+/// memory, so this is what memory allows, not the server (whose own limit
+/// is checked when it's sent; files picked in Whisker are sent from disk).
+const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
 /// A text share is a small `.txt` file; anything this size or under is sent
 /// as a message instead of as a file.
 const MAX_TEXT: usize = 16 * 1024;

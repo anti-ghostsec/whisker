@@ -306,6 +306,7 @@ component GeneralPage inherits VerticalLayout {
     callback set-large-videos(bool);
     callback set-spell-check(bool);
     callback set-link-posters(bool);
+    callback set-security-notes(bool);
     callback set-ask-file-servers(bool);
     callback set-ask-room-servers(bool);
     // An upload setting changed: (key, value; switches are 0 or 1).
@@ -680,6 +681,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.link-posters;
                 toggled => { root.set-link-posters(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Security notes"; color: Theme.text; }
+                Text {
+                    text: "A quiet line at the top of a room whose encryption rests on elliptic curves alone (every Matrix room without Whisker's post-quantum lock).";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.security-notes;
+                toggled => { root.set-security-notes(self.checked); }
             }
         }
         HorizontalLayout {
@@ -1099,6 +1116,8 @@ component AccountPage inherits VerticalLayout {
     in property <string> devices-status;
     in property <AccountForm> account;
     callback save-account(AccountForm);
+    /// Copies the recovery key, and clears it from the clipboard after 45 s.
+    callback copy-secret(string);
     callback profile-edit(string, string, string);
     property <string> f-display: account.display-name;
     callback recover(string);
@@ -1185,7 +1204,12 @@ component AccountPage inherits VerticalLayout {
         if root.account.recovery-key != "": VerticalLayout {
             spacing: 8px;
             Text { text: "Write this down and keep it safe. It isn't shown again."; color: Theme.danger; font-weight: 700; wrap: word-wrap; }
-            Input { text: root.account.recovery-key; read-only: true; }
+            HorizontalLayout {
+                spacing: 8px;
+                Input { horizontal-stretch: 1; text: root.account.recovery-key; read-only: true; }
+                Btn { text: "Copy"; clicked => { root.copy-secret(root.account.recovery-key); } }
+            }
+            Text { text: "Copied keys are cleared from the clipboard after 45 seconds."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
         }
         if root.account.recovery-key == "" && root.account.recovery-on: HorizontalLayout {
             alignment: start;
@@ -1799,12 +1823,14 @@ export component SettingsPage inherits Rectangle {
     callback set-clear-command(string);
     callback set-spell-check(bool);
     callback set-link-posters(bool);
+    callback set-security-notes(bool);
     callback set-ask-file-servers(bool);
     callback set-ask-room-servers(bool);
     // An upload setting changed: (key, value; switches are 0 or 1).
     callback set-upload(string, int);
     callback set-menu-entry(string, bool);
     callback save-account(AccountForm);
+    callback copy-secret(string);
     callback profile-edit(string, string, string);
     callback recover(string);
     callback logout(string);
@@ -1923,6 +1949,7 @@ export component SettingsPage inherits Rectangle {
                             set-clear-command(t) => { root.set-clear-command(t); }
                             set-spell-check(b) => { root.set-spell-check(b); }
                             set-link-posters(b) => { root.set-link-posters(b); }
+                            set-security-notes(b) => { root.set-security-notes(b); }
                             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }
                             set-ask-room-servers(b) => { root.set-ask-room-servers(b); }
                             set-upload(k, v) => { root.set-upload(k, v); }
@@ -1936,6 +1963,7 @@ export component SettingsPage inherits Rectangle {
                             new-ai => { root.new-ai(); }
                         }
                         if root.selected != "" && root.account.id != "" && root.selected == "account:" + root.account.id: AccountPage {
+                            copy-secret(t) => { root.copy-secret(t); }
                             account: root.account;
                             devices: root.devices;
                             devices-status: root.devices-status;

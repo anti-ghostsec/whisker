@@ -422,6 +422,15 @@ export struct RoomDetails {
     can-edit: bool,
     can-set-avatar: bool,
     can-invite: bool,
+    /// Has the post-quantum lock.
+    pq: bool,
+}
+
+// One of your rooms, in a space's info: whether the space lists it.
+export struct SpacePickItem {
+    id: string,
+    name: string,
+    inside: bool,
 }
 
 // A user's profile card.
@@ -2824,10 +2833,17 @@ export component AppWindow inherits Window {
     // message box), and whether it's a chat with one person.
     in property <bool> current-room-ecc-only;
     in property <bool> current-room-direct;
-    in-out property <bool> ecc-confirm;
     in property <bool> moving-pq;
     callback move-to-pq();
+    callback room-encrypt();
+    // Your rooms, for a space's info (to add or take out), and the call.
+    in property <[SpacePickItem]> space-picks;
+    callback space-child(string, bool);
     callback hide-ecc-note();
+    /// This device isn't verified, so the account's other devices send it
+    /// no keys: a quiet line at the top of the room.
+    in property <bool> current-device-unverified;
+    callback hide-device-note();
     in property <bool> pq-off;
     callback set-pq-off(bool);
     // "Create a poll" dialog.
@@ -2891,7 +2907,8 @@ export component AppWindow inherits Window {
     callback card-action(string, AgentForm);
     callback filter-models(string);
     callback filter-image-models(string);
-    callback create-room(string, string, bool, string, bool, string, bool, bool);
+    callback create-room(string, string, bool, string, bool, string, bool, bool, bool);
+    in-out property <bool> create-space: false;
     // A direct message with someone by their address: (address, encrypted, post-quantum).
     callback start-dm(string, bool, bool);
 
@@ -2988,6 +3005,7 @@ export component AppWindow inherits Window {
     callback spell-replace(string);
     callback spell-add();
     callback set-link-posters(bool);
+    callback set-security-notes(bool);
     callback set-ask-file-servers(bool);
     callback set-ask-room-servers(bool);
     callback set-upload(string, int);
@@ -3008,6 +3026,33 @@ export component AppWindow inherits Window {
 
     // Copies to the system clipboard through a hidden text field.
     clip := TextInput { width: 0; height: 0; opacity: 0; read-only: true; }
+    // A copied secret (a recovery key) is taken off the clipboard again
+    // after 45 seconds, if it's still what's there.
+    property <string> copied-secret;
+    secret-timer := Timer {
+        interval: 45s;
+        running: false;
+        triggered => {
+            self.running = false;
+            clip.text = "";
+            clip.paste();
+            if clip.text == root.copied-secret {
+                clip.text = " ";
+                clip.select-all();
+                clip.copy();
+            }
+            clip.text = "";
+            root.copied-secret = "";
+        }
+    }
+    public function copy-secret(t: string) {
+        root.copy-text(t);
+        clip.text = "";
+        root.copied-secret = t;
+        secret-timer.running = false;
+        secret-timer.running = true;
+        root.status = "Copied · cleared in 45 seconds";
+    }
     public function copy-text(t: string) {
         clip.text = t;
         clip.select-all();
@@ -3339,6 +3384,37 @@ export component AppWindow inherits Window {
                         }
                         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
                     }
+                    // A quiet line, not a prompt: this room's encryption rests on
+                    // elliptic curves alone. ✕ puts it away for the room; Settings
+                    // → Privacy can turn such notes off.
+                    if Prefs.security-notes && root.current-room-ecc-only && !root.current-preview && !root.current-invite && root.current-room != "": HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 6px;
+                        height: 26px;
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: "Elliptic-curve encryption only · the post-quantum lock is in room info";
+                            font-size: 11px; color: Theme.muted; overflow: elide;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.open-room-info(); } }
+                        }
+                        IconBtn { icon: "✕"; size: 24px; clicked => { root.activity(); root.hide-ecc-note(); } }
+                    }
+                    if Prefs.security-notes && root.current-device-unverified && root.current-room != "": HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 6px;
+                        height: 26px;
+                        spacing: 6px;
+                        Text {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: "This device isn't verified, so your other devices send it no keys · verify it in your account";
+                            font-size: 11px; color: Theme.muted; overflow: elide;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.open-settings("account:" + root.current-account); } }
+                        }
+                        IconBtn { icon: "✕"; size: 24px; clicked => { root.activity(); root.hide-device-note(); } }
+                    }
                     if root.current-room != "" && root.current-invite: VerticalLayout {
                         vertical-stretch: 1;
                         alignment: center;
@@ -3368,7 +3444,7 @@ export component AppWindow inherits Window {
                         }
                         if root.space-status != "": Text { text: root.space-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                         if root.space-loading && root.space-rooms.length == 0: Text { text: "Loading rooms…"; color: Theme.muted; }
-                        if !root.space-loading && root.space-rooms.length == 0: Text { text: "This space has no rooms yet."; color: Theme.muted; }
+                        if !root.space-loading && root.space-rooms.length == 0: Text { text: "This space has no rooms yet. Add yours from its info (i, top right)."; color: Theme.muted; wrap: word-wrap; }
                         spsv := ScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
@@ -3719,35 +3795,6 @@ export component AppWindow inherits Window {
                             }
                             VerticalLayout { alignment: center; Btn { text: "Close"; clicked => { root.activity(); root.preview-close(); } } }
                             VerticalLayout { alignment: center; Btn { text: root.preview-busy ? "Joining…" : "Join"; primary: true; enabled: !root.preview-busy; clicked => { root.activity(); root.preview-join(); } } }
-                        }
-                    }
-                    // An encrypted room without the post-quantum lock: a word that
-                    // its encryption rests on elliptic curves alone, and a way to
-                    // move (never forced; hidden for this room until restart).
-                    if root.current-room-ecc-only && !root.current-preview && !root.recording && root.current-room != "": Rectangle {
-                        background: Theme.panel;
-                        Rectangle { y: 0; height: 1px; background: Theme.border; }
-                        VerticalLayout {
-                            padding: 10px;
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            spacing: 8px;
-                            Text {
-                                text: root.ecc-confirm
-                                    ? (root.current-room-direct
-                                        ? "Starts a new chat with them that has the post-quantum lock, and tells them here. They need Whisker to read it. This chat stays as it is."
-                                        : "Makes a new room with the same name and topic and the post-quantum lock, invites everyone in this one, and tells them here. They need Whisker to read it; people on other apps only see a notice. This room stays as it is.")
-                                    : "This chat's encryption rests on elliptic curves (ECDH) alone, like every Matrix chat. A room with Whisker's post-quantum lock doesn't.";
-                                color: Theme.muted; font-size: 12px; wrap: word-wrap;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                if !root.ecc-confirm: Btn { text: root.current-room-direct ? "Move to a post-quantum chat…" : "Move to a post-quantum room…"; clicked => { root.activity(); root.ecc-confirm = true; } }
-                                if !root.ecc-confirm: Btn { text: "Not now"; clicked => { root.activity(); root.hide-ecc-note(); } }
-                                if root.ecc-confirm: Btn { text: root.moving-pq ? "Moving…" : "Move now"; primary: true; enabled: !root.moving-pq; clicked => { root.activity(); root.move-to-pq(); } }
-                                if root.ecc-confirm: Btn { text: "Cancel"; enabled: !root.moving-pq; clicked => { root.activity(); root.ecc-confirm = false; } }
-                            }
                         }
                     }
                     // Recording a voice message: in place of the message box.
@@ -4426,6 +4473,55 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.room-details.can-edit && !root.info-editing: Btn { text: "Edit name and description"; clicked => { root.info-editing = true; } }
+                                if !root.info-editing && root.current-space && root.room-details.can-edit && root.space-picks.length > 0: VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "ROOMS IN THIS SPACE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    for r in root.space-picks: HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { horizontal-stretch: 1; vertical-alignment: center; text: r.name; color: r.inside ? Theme.text : Theme.muted; overflow: elide; }
+                                        Btn { text: r.inside ? "Take out" : "Add"; primary: !r.inside; clicked => { root.activity(); root.space-child(r.id, !r.inside); } }
+                                    }
+                                }
+                                if !root.info-editing && !root.current-space: VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: "SECURITY"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text { text: "Encryption"; color: Theme.text; }
+                                            Text {
+                                                text: root.room-details.encrypted ? "On. It can't be turned off again." : root.room-details.can-edit ? "Off: the server can read this room. Once on, it can't be turned off." : "Off: the server can read this room. Only those who may change its settings can turn it on.";
+                                                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                            }
+                                        }
+                                        Switch {
+                                            checked: root.room-details.encrypted;
+                                            enabled: !root.room-details.encrypted && root.room-details.can-edit;
+                                            toggled => { if self.checked { root.activity(); root.room-encrypt(); } }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            Text { text: "Post-quantum lock"; color: Theme.text; }
+                                            Text {
+                                                text: root.room-details.pq ? "On: a second lock on every message, that elliptic-curve attacks and quantum computers don't open."
+                                                    : root.moving-pq ? "Moving…"
+                                                    : "Turning it on moves to a new room with the lock: everyone here is invited, and told so here. They need Whisker.";
+                                                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                            }
+                                        }
+                                        Switch {
+                                            checked: root.room-details.pq || root.moving-pq;
+                                            enabled: !root.room-details.pq && !root.moving-pq;
+                                            toggled => { if self.checked { root.activity(); root.move-to-pq(); } }
+                                        }
+                                    }
+                                }
                                 if root.room-details.can-invite: VerticalLayout {
                                     spacing: 6px;
                                     Text { text: "INVITE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
@@ -4707,6 +4803,7 @@ export component AppWindow inherits Window {
             set-large-videos(b) => { root.set-large-videos(b); }
             set-spell-check(b) => { root.set-spell-check(b); }
             set-link-posters(b) => { root.set-link-posters(b); }
+            set-security-notes(b) => { root.set-security-notes(b); }
             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }
             set-ask-room-servers(b) => { root.set-ask-room-servers(b); }
             set-upload(k, v) => { root.set-upload(k, v); }
@@ -4714,6 +4811,7 @@ export component AppWindow inherits Window {
             set-menu-entry(k, b) => { root.set-menu-entry(k, b); }
             save-account(f) => { root.activity(); root.save-account(f); }
             profile-edit(a, id, v) => { root.activity(); root.profile-edit(a, id, v); }
+            copy-secret(t) => { root.activity(); root.copy-secret(t); }
             recover(k) => { root.activity(); root.recover(k); }
             logout(id) => { root.logout(id); }
             new-ai => { root.login-error = ""; root.login-agent = true; root.show-login = true; }
@@ -5780,7 +5878,17 @@ export component AppWindow inherits Window {
                 font-size: 11px; color: Theme.muted; wrap: word-wrap;
             }
             calias := Input { visible: root.create-public; height: root.create-public ? 38px : 0; placeholder: "Address, e.g. cats → #cats:yourserver"; }
-            HorizontalLayout {
+            if !root.create-dm: HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "A space"; color: Theme.text; }
+                    Text { text: "A folder of rooms you can share. Add rooms to it from its info. Spaces aren't encrypted: the rooms in them can be."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                }
+                Switch { checked <=> root.create-space; }
+            }
+            if !root.create-space || root.create-dm: HorizontalLayout {
                 spacing: 8px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -5792,7 +5900,7 @@ export component AppWindow inherits Window {
             }
             // Secure room options: only for a private, encrypted room, and
             // fixed for good once it's made.
-            if !root.create-public && root.create-encrypted && !root.create-dm: HorizontalLayout {
+            if !root.create-public && root.create-encrypted && !root.create-dm && !root.create-space: HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -5802,7 +5910,7 @@ export component AppWindow inherits Window {
                 }
                 Switch { checked <=> root.create-hide-state; }
             }
-            if !root.create-public && root.create-encrypted: HorizontalLayout {
+            if !root.create-public && root.create-encrypted && (!root.create-space || root.create-dm): HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -5822,7 +5930,7 @@ export component AppWindow inherits Window {
                     text: root.busy ? "Creating…" : "Create";
                     primary: true;
                     enabled: cname.text != "" && !root.busy;
-                    clicked => { root.create-room(cname.text, ctopic.text, root.create-public, calias.text, root.create-encrypted, cinvite.text, root.create-hide-state, root.create-pq); }
+                    clicked => { root.create-room(cname.text, ctopic.text, root.create-public, calias.text, root.create-encrypted && !root.create-space, cinvite.text, root.create-hide-state && !root.create-space, root.create-pq && !root.create-space, root.create-space); }
                 }
                 if root.create-dm: Btn {
                     text: root.busy ? "Starting…" : "Message";

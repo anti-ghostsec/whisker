@@ -87,6 +87,12 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
+    /// The proxy address this account's own traffic uses: [`Self::proxy`]
+    /// on a Tor circuit of its own (see `crate::circuit`).
+    pub fn circuit(&self) -> Option<String> {
+        Some(crate::circuit::account(self.proxy.as_deref()?, &self.store_passphrase))
+    }
+
     pub fn display_name(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.user_id)
     }

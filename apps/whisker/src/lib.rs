@@ -185,6 +185,8 @@ type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 struct State {
     /// Rooms whose note about elliptic curves was put away (this run).
     ecc_hidden: HashSet<RoomKey>,
+    /// Accounts whose "this device isn't verified" line was put away.
+    device_note_hidden: HashSet<AccountId>,
     /// A newer Whisker that was found, waiting to be installed.
     update: Option<whisker_core::update::Update>,
     account: Option<AccountId>,
@@ -1333,7 +1335,7 @@ impl Ctl {
     fn load_link_card(&self, key: &RoomKey, id: OwnedEventId, url: String) {
         let (c, key) = (self.clone(), key.clone());
         self.spawn(async move {
-            let proxy = c.mgr.details(key.0).await.and_then(|d| d.1);
+            let proxy = c.mgr.fetch_proxy(key.0, &url).await;
             let invidious = c.invidious();
             let got = {
                 let _slot = PREVIEW_SLOTS.acquire().await;
@@ -2926,6 +2928,41 @@ impl Ctl {
         self.ui(|u| u.set_current_room_ecc_only(false));
     }
 
+    /// The "this device isn't verified" line goes away for the open
+    /// account (until Whisker restarts).
+    fn hide_device_note(&self) {
+        let Some((account, _)) = self.current() else { return };
+        self.st.lock().unwrap().device_note_hidden.insert(account);
+        self.ui(|u| u.set_current_device_unverified(false));
+    }
+
+    /// Adds a room to the open space, or takes it out.
+    async fn space_child(&self, id: String, add: bool) {
+        let Some((_, space)) = self.current_room().await else { return };
+        let Ok(child) = OwnedRoomId::try_from(id) else { return };
+        match whisker_core::rooms::set_space_child(&space.client(), &space, &child, add).await {
+            Ok(()) => {
+                self.open_room_info().await;
+                self.refresh_rooms().await;
+            }
+            Err(e) => {
+                let m = format!("{e:#}");
+                self.ui(move |u| u.set_room_info_status(s(m)));
+            }
+        }
+    }
+
+    /// Turns encryption on in the open room (for good), then shows its
+    /// info again.
+    async fn room_encrypt(&self) {
+        let Some((_, room)) = self.current_room().await else { return };
+        match room.enable_encryption().await {
+            Ok(()) => self.status("Encryption is on in this room: new messages are encrypted. Earlier ones stay as they were."),
+            Err(e) => self.status(format!("Couldn't turn encryption on: {e}")),
+        }
+        self.open_room_info().await;
+    }
+
     /// Moves the open chat to a new one with the post-quantum lock, and
     /// opens that.
     async fn move_to_pq(&self) {
@@ -2934,10 +2971,7 @@ impl Ctl {
         let Some(client) = self.mgr.client(account).await else { return };
         self.ui(|u| u.set_moving_pq(true));
         let r = whisker_core::rooms::move_to_pq(&client, &room).await;
-        self.ui(|u| {
-            u.set_moving_pq(false);
-            u.set_ecc_confirm(false);
-        });
+        self.ui(|u| u.set_moving_pq(false));
         match r {
             Ok(new) => {
                 self.status("Moved: everyone was invited to the new chat with the post-quantum lock, and told so in the old one.");
@@ -2993,12 +3027,24 @@ impl Ctl {
         let encrypted = room.latest_encryption_state().await.map(|e| e.is_encrypted()).unwrap_or(false);
         let ecc_only = joined && encrypted && !pq && !self.st.lock().unwrap().ecc_hidden.contains(&key);
         let direct = room.is_direct().await.unwrap_or(false) && room.joined_members_count() + room.invited_members_count() <= 2;
+        // Your other devices send this one no keys while it isn't verified:
+        // a quiet line says so (asked off the room's way, it may ask the
+        // server).
+        if !self.st.lock().unwrap().device_note_hidden.contains(&account) {
+            let me = self.clone();
+            let c = client.clone();
+            self.spawn(async move {
+                let unverified = whisker_core::verify::known_identity(&c).await == Some(true) && whisker_core::verify::own_session(&c).await == 1;
+                me.ui(move |u| u.set_current_device_unverified(unverified));
+            });
+        } else {
+            self.ui(|u| u.set_current_device_unverified(false));
+        }
         self.ui(move |u| {
             u.set_current_room_pq(pq);
             u.set_pq_off(off);
             u.set_current_room_ecc_only(ecc_only);
             u.set_current_room_direct(direct);
-            u.set_ecc_confirm(false);
         });
         // An invitation opens as a card with Accept / Decline.
         if room.state() == matrix_sdk::RoomState::Invited {
@@ -3967,6 +4013,9 @@ impl Ctl {
             if verified {
                 let id = account.to_string();
                 self.ui(move |u| {
+                    if u.get_current_account().as_str() == id {
+                        u.set_current_device_unverified(false);
+                    }
                     let mut f = u.get_account_form();
                     if f.id.as_str() == id && f.session_verified != 2 {
                         f.session_verified = 2;
@@ -3989,6 +4038,22 @@ impl Ctl {
     async fn open_room_info(&self) {
         let Some((key, room)) = self.current_room().await else { return };
         let d = whisker_core::rooms::details(&room).await;
+        // A space: your rooms, those it lists first, to add or take out.
+        let mut space_rooms: Vec<(String, String, bool)> = Vec::new();
+        if timeline::is_space(&room) {
+            let inside: std::collections::HashSet<OwnedRoomId> = timeline::read_space_children(&room).await.into_iter().collect();
+            for r in room.client().joined_rooms() {
+                if r.room_id() == room.room_id() || timeline::is_space(&r) {
+                    continue;
+                }
+                space_rooms.push((r.room_id().to_string(), timeline::room_name(&r).await, inside.contains(r.room_id())));
+            }
+            space_rooms.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+        }
+        self.ui(move |u| {
+            let items: Vec<SpacePickItem> = space_rooms.iter().map(|(id, name, inside)| SpacePickItem { id: s(id), name: s(name), inside: *inside }).collect();
+            u.set_space_picks(ModelRc::new(VecModel::from(items)));
+        });
         self.fetch_avatars(key.0, d.avatar.clone());
         let px = self.avatars.clone();
         let (id, pinned) = (key.1.to_string(), d.pinned.clone());
@@ -4011,6 +4076,7 @@ impl Ctl {
                 can_edit: d.can_edit,
                 can_set_avatar: d.can_set_avatar,
                 can_invite: d.can_invite,
+                pq: d.pq,
             });
             let pins: Vec<PinnedItem> = pinned.iter().map(|(w, t)| PinnedItem { who: s(w), text: s(t) }).collect();
             u.set_pinned(ModelRc::new(VecModel::from(pins)));
@@ -4134,7 +4200,10 @@ impl Ctl {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn create_room(&self, name: String, topic: String, public: bool, alias: String, encrypted: bool, invite: String, hidden: bool, pq: bool) {
+    #[allow(clippy::too_many_arguments)]
+    async fn create_room(&self, name: String, topic: String, public: bool, alias: String, encrypted: bool, invite: String, hidden: bool, pq: bool, space: bool) {
+        // A space is never encrypted (the options are hidden for one).
+        let encrypted = encrypted && !space;
         // Only for a private, encrypted room (the options are hidden otherwise).
         let secure = if encrypted && !public { whisker_core::secure::Kind { pq, hidden_state: hidden } } else { Default::default() };
         let Some(account) = self.st.lock().unwrap().account else { return };
@@ -4150,7 +4219,7 @@ impl Ctl {
             u.set_busy(true);
             u.set_create_error(s(""));
         });
-        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite, secure, direct: false }).await;
+        let res = whisker_core::rooms::create_room(&client, whisker_core::rooms::NewRoom { name, topic, public, alias, encrypted, invite, secure, direct: false, space }).await;
         self.ui(|u| u.set_busy(false));
         match res {
             Ok(room) => {
@@ -4221,6 +4290,7 @@ impl Ctl {
                     invite: vec![user.clone()],
                     secure,
                     direct: true,
+                    space: false,
                 };
                 let r = whisker_core::rooms::create_room(&client, new).await;
                 self.ui(|u| u.set_busy(false));
@@ -7185,7 +7255,7 @@ impl Ctl {
             self.ui(move |u| u.invoke_open_link(s(url)));
             return;
         };
-        let proxy = self.mgr.details(key.0).await.and_then(|d| d.1);
+        let proxy = self.mgr.fetch_proxy(key.0, base.as_str()).await;
         let event = m.event_id.to_string();
         #[cfg(any(target_os = "linux", target_os = "android", windows))]
         let here = player::available();
@@ -7477,6 +7547,15 @@ impl Ctl {
         whisker_core::media_fetch::set_ask_file_servers(on);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_ask_file_servers(on);
+        }
+    }
+
+    fn set_security_notes(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.security_notes = on;
+        let _ = st.save(self.mgr.data_dir());
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_security_notes(on);
         }
     }
 
@@ -8020,7 +8099,7 @@ impl Ctl {
     async fn whats_new(&self) {
         let version = whisker_core::update::current();
         self.show_update(format!("Asking GitHub what's new in {version}…"), None, true);
-        let proxy = self.mgr.any_proxy().await;
+        let proxy = self.mgr.any_proxy().await.map(|p| whisker_core::circuit::app(&p, "updates"));
         match whisker_core::update::notes(version, proxy.as_deref()).await {
             Ok(notes) => {
                 let notes = if notes.is_empty() { "This version came without notes.".to_owned() } else { notes };
@@ -8049,7 +8128,7 @@ impl Ctl {
         if asked {
             self.show_update("Looking for a newer Whisker…", None, true);
         }
-        let proxy = self.mgr.any_proxy().await;
+        let proxy = self.mgr.any_proxy().await.map(|p| whisker_core::circuit::app(&p, "updates"));
         let found = whisker_core::update::check(proxy.as_deref()).await;
         LOOKING.store(false, Ordering::SeqCst);
         match found {
@@ -8094,7 +8173,7 @@ impl Ctl {
         }
         let version = update.version.clone();
         self.show_update(format!("Downloading Whisker {version}…"), None, true);
-        let proxy = self.mgr.any_proxy().await;
+        let proxy = self.mgr.any_proxy().await.map(|p| whisker_core::circuit::app(&p, "updates"));
         let progress = {
             let (c, version, size, last) = (self.clone(), version.clone(), update.size.filter(|s| *s > 0), AtomicU64::new(0));
             move |n: u64| {
@@ -9728,6 +9807,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_spell_check(prefs.spell_check);
     spell_marks::set_on(&ui, prefs.spell_check);
     ui.global::<Prefs>().set_link_posters(prefs.link_posters);
+    ui.global::<Prefs>().set_security_notes(prefs.security_notes);
     ui.global::<Prefs>()
         .set_ask_file_servers(prefs.ask_file_servers);
     show_upload_prefs(&ui.global::<Prefs>(), &prefs.upload);
@@ -9934,7 +10014,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     }
     ui.set_emoji_rows(emoji_rows(&emoji::search("")));
     ui.set_quick_reactions(ModelRc::new(VecModel::from(quick_reactions())));
-    on!(on_create_room, |n, t, public, alias, enc, inv, hidden, pq| create_room);
+    on!(on_create_room, |n, t, public, alias, enc, inv, hidden, pq, space| create_room);
     on!(on_start_dm, |user, enc, pq| start_dm);
     on!(on_login, |hs, u, p, t, px, ag, reg, tok| login);
     {
@@ -9996,7 +10076,13 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         let c = ctl.clone();
         ui.on_hide_ecc_note(move || c.hide_ecc_note());
     }
+    {
+        let c = ctl.clone();
+        ui.on_hide_device_note(move || c.hide_device_note());
+    }
     on!(on_move_to_pq, move_to_pq);
+    on!(on_room_encrypt, room_encrypt);
+    on!(on_space_child, |id, add| space_child);
     on!(on_move_room, |id, dy| move_room);
     on!(on_explore_search, |srv, q| explore_search);
     on!(on_explore_join, |t| explore_join);
@@ -10216,6 +10302,10 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         }
         let c = ctl.clone();
         ui.on_set_link_posters(move |b| c.set_link_posters(b));
+    }
+    {
+        let c = ctl.clone();
+        ui.on_set_security_notes(move |b| c.set_security_notes(b));
         let c = ctl.clone();
         ui.on_set_ask_file_servers(move |b| c.set_ask_file_servers(b));
         let c = ctl.clone();

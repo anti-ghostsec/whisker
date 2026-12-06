@@ -133,6 +133,10 @@ pub struct AppSettings {
     /// so other apps show a picture (the video itself isn't uploaded).
     #[serde(default = "yes")]
     pub link_posters: bool,
+    /// The quiet line about a room's encryption resting on elliptic
+    /// curves alone.
+    #[serde(default = "yes")]
+    pub security_notes: bool,
     /// Previews of web links in messages: 0 off, 1 a tap loads each one,
     /// 2 load them all (each site sees a request from you or your proxy).
     #[serde(default = "one")]

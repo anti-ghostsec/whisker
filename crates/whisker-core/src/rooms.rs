@@ -146,6 +146,9 @@ pub struct NewRoom {
     /// A direct message with the one person invited: no name needed, and
     /// marked as a DM for both (other apps list it with their chats).
     pub direct: bool,
+    /// A space (a folder of rooms) instead of a room: never encrypted (its
+    /// list of rooms is what servers show to who may join).
+    pub space: bool,
 }
 
 /// The notice a post-quantum room starts with: other apps can read it, and
@@ -208,6 +211,9 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     } else if r.name.trim().is_empty() {
         bail!("give the room a name");
     }
+    if r.space && (r.direct || r.encrypted || r.secure.any()) {
+        bail!("a space can't be encrypted or a direct message");
+    }
     let secure = r.secure;
     if secure.any() && (r.public || !r.encrypted) {
         bail!("a secure room must be private and encrypted");
@@ -224,6 +230,10 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     req.invite = r.invite;
     if secure.any() {
         let content = serde_json::json!({ crate::secure::CREATE_KEY: secure.creation() });
+        req.creation_content = Some(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&content)?));
+    }
+    if r.space {
+        let content = serde_json::json!({ "type": "m.space" });
         req.creation_content = Some(matrix_sdk::ruma::serde::Raw::from_json(serde_json::value::to_raw_value(&content)?));
     }
     if r.public {
@@ -260,6 +270,22 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     Ok(req)
 }
 
+/// Lists `child` in `space` (or takes it out, `add` false), and says so in
+/// the room too when allowed there (`m.space.parent`), as other apps do.
+pub async fn set_space_child(client: &Client, space: &Room, child: &matrix_sdk::ruma::RoomId, add: bool) -> Result<()> {
+    let via: Vec<String> = client.user_id().map(|u| u.server_name().to_string()).into_iter().collect();
+    let content = if add { serde_json::json!({ "via": via }) } else { serde_json::json!({}) };
+    space.send_state_event_raw("m.space.child", child.as_str(), content).await.context("couldn't change the space's rooms (it may need a moderator)")?;
+    if let Some(room) = client.get_room(child) {
+        let parent = if add { serde_json::json!({ "via": via, "canonical": true }) } else { serde_json::json!({}) };
+        if let Err(e) = room.send_state_event_raw("m.space.parent", space.room_id().as_str(), parent).await {
+            tracing::debug!("the room itself doesn't say its space: {e}");
+        }
+    }
+    timeline::space_changed(space.room_id());
+    Ok(())
+}
+
 /// Moves a chat to one with the post-quantum lock: a new room with the
 /// same name and topic (hidden again if they were), everyone in this one
 /// invited, and a notice here saying where it went. A chat with one person
@@ -277,7 +303,7 @@ pub async fn move_to_pq(client: &Client, room: &Room) -> Result<Room> {
     let topic = if direct { String::new() } else { room.topic().unwrap_or_default() };
     let new = create_room(
         client,
-        NewRoom { name, topic, public: false, alias: String::new(), encrypted: true, invite, secure: crate::secure::Kind { pq: true, hidden_state: hidden }, direct },
+        NewRoom { name, topic, public: false, alias: String::new(), encrypted: true, invite, secure: crate::secure::Kind { pq: true, hidden_state: hidden }, direct, space: false },
     )
     .await?;
     use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
@@ -342,6 +368,8 @@ pub struct RoomDetails {
     /// May change the room's picture.
     pub can_set_avatar: bool,
     pub can_invite: bool,
+    /// Has the post-quantum lock.
+    pub pq: bool,
     /// Text of pinned messages (where rooms usually keep their rules).
     pub pinned: Vec<(String, String)>,
 }
@@ -419,6 +447,7 @@ pub async fn details(room: &Room) -> RoomDetails {
         can_edit,
         can_set_avatar,
         can_invite,
+        pq: crate::secure::kind(room).await.pq,
         pinned,
     }
 }
@@ -962,7 +991,7 @@ mod secure_room_tests {
     use super::*;
 
     fn new(secure: crate::secure::Kind) -> NewRoom {
-        NewRoom { name: "Leak planning".into(), topic: "Thursday".into(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure, direct: false }
+        NewRoom { name: "Leak planning".into(), topic: "Thursday".into(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure, direct: false, space: false }
     }
 
     /// A hidden name and topic never reach the server in plain text, and
@@ -1023,5 +1052,9 @@ mod secure_room_tests {
         assert!(create_request(NewRoom { invite: vec![friend.clone(), friend], direct: true, ..new(Default::default()) }).is_err());
         // A room still needs its name.
         assert!(create_request(NewRoom { name: String::new(), ..new(Default::default()) }).is_err());
+        // A space: its type in the creation content, never encrypted.
+        let sp = create_request(NewRoom { encrypted: false, space: true, ..new(Default::default()) }).unwrap();
+        assert_eq!(serde_json::to_value(&sp.creation_content).unwrap()["type"], "m.space");
+        assert!(create_request(NewRoom { space: true, ..new(Default::default()) }).is_err(), "an encrypted space");
     }
 }

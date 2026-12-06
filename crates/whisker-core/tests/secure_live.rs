@@ -60,6 +60,7 @@ async fn first_message_and_hidden_name_reach_those_invited() {
             invite: vec![bob.clone()],
             secure: whisker_core::secure::Kind { pq: true, hidden_state: true },
             direct: false,
+            space: false,
         },
     )
     .await
@@ -138,7 +139,7 @@ async fn a_room_moves_to_the_lock() {
     let a = mgr.client(ids[0]).await.unwrap();
     let b = mgr.client(ids[1]).await.unwrap();
     let dave = b.user_id().unwrap().to_owned();
-    let old = whisker_core::rooms::create_room(&a, whisker_core::rooms::NewRoom { name: "Plain room".into(), topic: "t".into(), public: false, alias: String::new(), encrypted: true, invite: vec![dave.clone()], secure: Default::default(), direct: false }).await.unwrap();
+    let old = whisker_core::rooms::create_room(&a, whisker_core::rooms::NewRoom { name: "Plain room".into(), topic: "t".into(), public: false, alias: String::new(), encrypted: true, invite: vec![dave.clone()], secure: Default::default(), direct: false, space: false }).await.unwrap();
     until("dave's invitation", || async { b.get_room(old.room_id()).is_some() }).await;
     b.join_room_by_id(old.room_id()).await.unwrap();
     until("dave to show as joined", || {
@@ -156,4 +157,92 @@ async fn a_room_moves_to_the_lock() {
     eprintln!("moved to {} and dave was invited", new.room_id());
     mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A space is made, a room added to it and taken out again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn spaces_are_made_and_filled() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("whisker-space-{}", whisker_core::vault::random_secret()));
+    let mgr = AccountManager::new(&dir);
+    let vault = mgr.create_vault("secure live test").await.unwrap();
+    let name = format!("erin{}", &whisker_core::vault::random_secret()[..8]);
+    let id = mgr.login(LoginRequest { vault: &vault, register: true, token: Some(&token), homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap();
+    let c = mgr.client(id).await.unwrap();
+    let new = |name: &str, space: bool| whisker_core::rooms::NewRoom { name: name.into(), topic: String::new(), public: false, alias: String::new(), encrypted: !space, invite: Vec::new(), secure: Default::default(), direct: false, space };
+    let space = whisker_core::rooms::create_room(&c, new("A space", true)).await.unwrap();
+    let room = whisker_core::rooms::create_room(&c, new("A room", false)).await.unwrap();
+    until("the space to be one", || async { whisker_core::timeline::is_space(&space) }).await;
+    whisker_core::rooms::set_space_child(&c, &space, room.room_id(), true).await.unwrap();
+    until("the room in the space", || async { whisker_core::timeline::read_space_children(&space).await.contains(&room.room_id().to_owned()) }).await;
+    whisker_core::rooms::set_space_child(&c, &space, room.room_id(), false).await.unwrap();
+    until("the room out of the space", || async { !whisker_core::timeline::read_space_children(&space).await.contains(&room.room_id().to_owned()) }).await;
+    eprintln!("space made, room added and taken out");
+    mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A message sent from one of your devices reaches your other one: first
+/// while the second isn't verified (shows why it gets no key), then after
+/// it's verified with the recovery key.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn own_second_device_gets_keys() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-own-{}", whisker_core::vault::random_secret()));
+    let name = format!("fay{}", &whisker_core::vault::random_secret()[..8]);
+    let pc_mgr = AccountManager::new(base.join("pc"));
+    let pc_vault = pc_mgr.create_vault("pc vault pass").await.unwrap();
+    let pc_id = pc_mgr.login(LoginRequest { vault: &pc_vault, register: true, token: Some(&token), homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap();
+    let pc = pc_mgr.client(pc_id).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&pc, Some("a long test password")).await.unwrap());
+    let key = whisker_core::verify::enable_recovery(&pc).await.unwrap().expect("a recovery key");
+    let room = whisker_core::rooms::create_room(&pc, whisker_core::rooms::NewRoom { name: "Notes".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: Vec::new(), secure: Default::default(), direct: false, space: false }).await.unwrap();
+
+    let phone_mgr = AccountManager::new(base.join("phone"));
+    let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
+    let phone_id = phone_mgr.login(LoginRequest { vault: &phone_vault, register: false, token: None, homeserver: &hs, username: &name, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap();
+    let phone = phone_mgr.client(phone_id).await.unwrap();
+    let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
+    until("the phone to see the room", || async { phone.get_room(room.room_id()).is_some() }).await;
+
+    let read = |id: matrix_sdk::ruma::OwnedEventId| {
+        let phone = phone.clone();
+        let rid = room.room_id().to_owned();
+        async move {
+            let r = phone.get_room(&rid)?;
+            let ev = r.event(&id, None).await.ok()?;
+            Some(match ev.kind {
+                matrix_sdk::deserialized_responses::TimelineEventKind::Decrypted(_) => "read".to_owned(),
+                matrix_sdk::deserialized_responses::TimelineEventKind::UnableToDecrypt { utd_info, .. } => whisker_core::timeline::undecryptable_reason(&utd_info.reason),
+                _ => "plain".to_owned(),
+            })
+        }
+    };
+    let first = whisker_core::timeline::send_text(&room, "sent to an unverified phone", None, &[]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    eprintln!("unverified phone: {:?}", read(first.clone()).await);
+
+    phone.encryption().recovery().recover(&key).await.unwrap();
+    eprintln!("phone after recovery: own session {}", whisker_core::verify::own_session(&phone).await);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let second = whisker_core::timeline::send_text(&room, "sent to a verified phone", None, &[]).await.unwrap();
+    let mut got = None;
+    for _ in 0..20 {
+        got = read(second.clone()).await;
+        if got.as_deref() == Some("read") { break }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    eprintln!("verified phone: {got:?}; first now {:?}", read(first.clone()).await);
+    assert_eq!(got.as_deref(), Some("read"));
+    pc_mgr.lock_all().await;
+    phone_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
 }

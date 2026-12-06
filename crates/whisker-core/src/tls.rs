@@ -31,8 +31,20 @@ pub fn roots() -> Vec<reqwest::Certificate> {
 
 /// Starts an HTTP client that checks certificates the way that works here.
 /// Every client the app makes itself starts from this.
+/// Redirects are followed (at most 5) but never from https to plain http,
+/// where what's sent next could be read and changed on the way; clients that
+/// check each redirect themselves set their own policy.
 pub fn http_builder() -> reqwest::ClientBuilder {
-    let b = reqwest::Client::builder();
+    let b = reqwest::Client::builder().redirect(reqwest::redirect::Policy::custom(|attempt| {
+        let downgrade = attempt.previous().last().is_some_and(|p| p.scheme() == "https") && attempt.url().scheme() != "https";
+        if downgrade {
+            attempt.error("refused a redirect from https to plain http")
+        } else if attempt.previous().len() > 5 {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    }));
     #[cfg(target_os = "android")]
     let b = b.tls_certs_only(roots());
     b

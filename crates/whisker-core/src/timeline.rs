@@ -29,6 +29,9 @@ pub fn undecryptable_reason(r: &matrix_sdk::deserialized_responses::UnableToDecr
     use matrix_sdk::deserialized_responses::UnableToDecryptReason as R;
     match r {
         R::MissingMegolmSession { withheld_code: None } => "no key for it on this device".into(),
+        R::MissingMegolmSession { withheld_code: Some(matrix_sdk::deserialized_responses::WithheldCode::Unverified) } => {
+            "sent while this device wasn't verified: verify it (with the recovery key or another device) and it's read".into()
+        }
         R::MissingMegolmSession { withheld_code: Some(code) } => format!("the sender's device withheld the key: {code}"),
         R::UnknownMegolmMessageIndex => "this device has the key, but only from a later message on".into(),
         R::MegolmDecryptionFailure => "the key on this device doesn't fit it".into(),
@@ -533,12 +536,17 @@ pub async fn join_listed(client: &Client, room: &SpaceRoom) -> Result<Room> {
 
 /// The rooms a space lists, remembered for a little while: the room list
 /// is redrawn often and this reads the space's state from the store.
+type Children = (std::time::Instant, Vec<OwnedRoomId>);
+static CHILDREN: std::sync::LazyLock<std::sync::Mutex<HashMap<OwnedRoomId, Children>>> = std::sync::LazyLock::new(Default::default);
+
+/// A space's rooms changed here: read them again.
+pub fn space_changed(space: &RoomId) {
+    CHILDREN.lock().unwrap().remove(space);
+}
+
 async fn space_children(space: &Room) -> Vec<OwnedRoomId> {
-    use std::sync::{LazyLock, Mutex};
     use std::time::{Duration, Instant};
-    type Children = (Instant, Vec<OwnedRoomId>);
-    static CACHE: LazyLock<Mutex<HashMap<OwnedRoomId, Children>>> = LazyLock::new(Default::default);
-    if let Some((t, kids)) = CACHE.lock().unwrap().get(space.room_id())
+    if let Some((t, kids)) = CHILDREN.lock().unwrap().get(space.room_id())
         && t.elapsed() < Duration::from_secs(20)
     {
         return kids.clone();
@@ -547,7 +555,7 @@ async fn space_children(space: &Room) -> Vec<OwnedRoomId> {
     // Nothing yet is usually the space's state not synced yet (just after
     // unlocking): not kept, or the space shows no rooms for the next 20 s.
     if !kids.is_empty() {
-        CACHE.lock().unwrap().insert(space.room_id().to_owned(), (Instant::now(), kids.clone()));
+        CHILDREN.lock().unwrap().insert(space.room_id().to_owned(), (Instant::now(), kids.clone()));
     }
     kids
 }
@@ -931,7 +939,6 @@ async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(
                 }
                 continue;
             }
-            Ok(_) => continue,
         };
         let (event_id, sender, ts, parsed) = match m {
             AnySyncMessageLikeEvent::Reaction(SyncMessageLikeEvent::Original(r)) => {

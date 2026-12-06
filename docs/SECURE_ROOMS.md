@@ -206,12 +206,25 @@ votes and call signalling stay wrapped.
 Matrix's own encryption (Olm and Megolm, key backup, cross-signing) rests on
 elliptic curves alone: X25519 for agreeing keys (256-bit ECDH) and Ed25519 for
 signatures. Whisker can't change that protocol, so in an encrypted room
-without the post-quantum lock a note above the message box says so, with a
-way to move: **Move to a post-quantum room / chat** makes a new room with the
+without the post-quantum lock a thin line at the top of the room says so.
+Its ✕ puts it away for that room until Whisker restarts, and Settings →
+Privacy → **Security notes** turns such lines off altogether. Moving is a
+switch in room info (**Post-quantum lock**): it makes a new room with the
 same name and topic (hidden again if they were) and the lock, invites
 everyone, and posts a notice with its link in the old one. A chat with one
-person becomes a new direct chat. Nothing moves on its own, and "Not now"
-puts the note away for that room until Whisker restarts.
+person becomes a new direct chat. Nothing moves on its own.
+
+The same room info has an **Encryption** switch for rooms that aren't
+encrypted yet (once on, Matrix can't turn it off again).
+
+## Your own devices
+
+Messages are sent to the devices their owner has signed (the default key
+sharing), and that includes your own: a device you signed in on but haven't
+verified (with the recovery key or another device) gets no keys for what
+your other devices send. A thin line at the top of the room says so while
+it isn't verified; once it is, new messages are read, and earlier ones come
+from key backup when it's on.
 
 Connections to servers offer the post-quantum hybrid key exchange
 (X25519MLKEM768) first, so recorded traffic can't be read later by breaking

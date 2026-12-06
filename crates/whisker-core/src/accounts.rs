@@ -134,6 +134,9 @@ pub struct AccountManager {
     /// Who gets the keys to read messages sent from here: see
     /// [`AccountManager::set_key_sharing`].
     key_sharing: Arc<std::sync::atomic::AtomicU8>,
+    /// The last proxy [`AccountManager::any_proxy`] found, kept once the
+    /// vaults lock so Whisker's own fetches don't go out directly then.
+    last_proxy: Arc<std::sync::Mutex<Option<String>>>,
     /// Most bytes each account's media cache may hold; see
     /// [`AccountManager::set_media_cache_limit`].
     media_cache: Arc<std::sync::atomic::AtomicU64>,
@@ -221,6 +224,7 @@ impl AccountManager {
             _runtime_lock: runtime_lock,
             snapshotter: Arc::default(),
             key_sharing: Arc::new(std::sync::atomic::AtomicU8::new(1)),
+            last_proxy: Arc::default(),
             media_cache: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_MEDIA_CACHE)),
             media_in_vault: Arc::default(),
             addresses: Arc::default(),
@@ -249,9 +253,15 @@ impl AccountManager {
     /// A proxy one of the accounts in the unlocked vaults uses, if any
     /// does (whether or not that account is connected just now): what isn't
     /// any one account's (looking for updates) goes through it, so someone
-    /// who only ever connects through a proxy still does.
+    /// who only ever connects through a proxy still does. Once one has been
+    /// seen it stays, after the vaults lock too, until Whisker quits.
     pub async fn any_proxy(&self) -> Option<String> {
-        self.inner.read().await.vaults.values().flat_map(|v| v.profile.accounts.iter()).find_map(|r| r.proxy.clone())
+        let now = self.inner.read().await.vaults.values().flat_map(|v| v.profile.accounts.iter()).find_map(|r| r.proxy.clone());
+        let mut last = self.last_proxy.lock().unwrap();
+        if now.is_some() {
+            last.clone_from(&now);
+        }
+        last.clone()
     }
 
     /// The most each account's media cache (pictures and videos already
@@ -705,15 +715,15 @@ impl AccountManager {
             }
             self.inner.write().await.vaults.insert(id.clone(), OpenVault { vault, profile, attachments, version: 0, written: Default::default(), opened: next_opened() });
             // All at once: one slow account shouldn't hold up the rest. Each
-            // waits a moment first (up to 3 s, at random), so the servers
-            // don't see a vault's accounts connect in the same instant.
+            // waits a moment first, at random, so the servers don't see a
+            // vault's accounts connect in the same instant: up to 3 s, or up
+            // to 15 behind a proxy (Tor), where it's about not being linked.
             let many = records.len() > 1;
             futures_util::future::join_all(records.into_iter().map(|rec| {
                 let id = &id;
                 async move {
                     if many {
-                        let wait = u64::from_str_radix(&random_secret()[..4], 16).unwrap_or(0) % 3000;
-                        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                        tokio::time::sleep(jitter(if rec.proxy.is_some() { 15_000 } else { 3_000 })).await;
                     }
                     if let Err(e) = self.restore(id, rec.clone()).await {
                         tracing::warn!("could not restore {}: {e:#}", rec.user_id);
@@ -951,7 +961,8 @@ impl AccountManager {
         b = b.request_config(matrix_sdk::config::RequestConfig::default().timeout(std::time::Duration::from_secs(90)));
         let mut b = b.sqlite_store_with_cache_path(self.store_dir(id), self.cache_dir(id), Some(store_pass));
         if let Some(p) = proxy {
-            b = b.proxy(p);
+            // Its own Tor circuit (see `crate::circuit`).
+            b = b.proxy(crate::circuit::account(p, store_pass));
         }
         // Older messages' keys are fetched from the account's key backup
         // when a message can't be read (once the recovery key has been
@@ -1025,7 +1036,7 @@ impl AccountManager {
         };
         let mut found = None;
         for c in list {
-            if crate::moves::confirm(&c, &record.user_id, &token, record.proxy.as_deref()).await {
+            if crate::moves::confirm(&c, &record.user_id, &token, record.circuit().as_deref()).await {
                 found = Some(c);
                 break;
             }
@@ -1039,7 +1050,7 @@ impl AccountManager {
                 st.current().map(|l| crate::addresses::homeservers(l, &server, &record.homeserver, record.proxy.is_some())).unwrap_or_default()
             };
             for c in listed {
-                if crate::moves::confirm(&c, &record.user_id, &token, record.proxy.as_deref()).await {
+                if crate::moves::confirm(&c, &record.user_id, &token, record.circuit().as_deref()).await {
                     found = Some(c);
                     break;
                 }
@@ -1109,6 +1120,7 @@ impl AccountManager {
             }
             ours.into_iter().find_map(|(_, p)| p)
         };
+        let proxy = proxy.map(|p| crate::circuit::app(&p, "addresses"));
         if crate::addresses::fetch(&self.addresses, proxy.as_deref()).await {
             self.keep_addresses().await;
         }
@@ -1184,7 +1196,7 @@ impl AccountManager {
         {
             let better = crate::moves::better(&named, &record.homeserver);
             for now in crate::moves::candidates(Some(&better), &server, &record.homeserver, &record.homeservers_used) {
-                if crate::moves::confirm(&now, &record.user_id, &record.session.tokens.access_token, record.proxy.as_deref()).await {
+                if crate::moves::confirm(&now, &record.user_id, &record.session.tokens.access_token, record.circuit().as_deref()).await {
                     self.save_move(vault, &mut record, now).await?;
                     break;
                 }
@@ -1376,6 +1388,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         });
 
         let sync_client = client.clone();
+        let proxied = record.proxy.is_some();
         let tx = self.events.clone();
         let keys_client = client.clone();
         let mgr = self.clone();
@@ -1533,7 +1546,10 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     } else {
                         tracing::debug!("sync for {account} failed once, retrying: {e}");
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    // And a random bit more: after the network comes back
+                    // (a wake from sleep, a new Wi-Fi, Tor restarting) every
+                    // account fails at once, and shouldn't come back at once.
+                    tokio::time::sleep(std::time::Duration::from_secs(delay) + jitter(if proxied { 10_000 } else { 2_000 })).await;
                     delay = (delay * 2).min(60);
                 }
             }
@@ -1617,7 +1633,8 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         let store_passphrase = random_secret();
         // Found here, leniently: the SDK's own lookup gives up on a server
         // whose well-known file is missing or odd.
-        let homeserver = resolve_homeserver(req.homeserver, req.proxy.as_deref()).await;
+        let circuit = req.proxy.as_deref().map(|p| crate::circuit::account(p, &store_passphrase));
+        let homeserver = resolve_homeserver(req.homeserver, circuit.as_deref()).await;
         let client = self
             .build_client(id, &homeserver, &store_passphrase, req.proxy.as_deref())
             .await
@@ -2029,6 +2046,14 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         self.mutate_account(id, |r| r.proxy = proxy.clone()).await
     }
 
+    /// The proxy a one-off fetch of `url` for account `id` goes through
+    /// (a link preview, a video): its own Tor circuit, per site.
+    pub async fn fetch_proxy(&self, id: AccountId, url: &str) -> Option<String> {
+        let inner = self.inner.read().await;
+        let r = &inner.live.get(&id)?.record;
+        Some(crate::circuit::fetch(r.proxy.as_deref()?, &r.store_passphrase, url))
+    }
+
     /// Label and proxy for the settings page.
     pub async fn details(&self, id: AccountId) -> Option<(Option<String>, Option<String>)> {
         let inner = self.inner.read().await;
@@ -2417,6 +2442,12 @@ impl AccountManager {
     }
 }
 
+/// A random wait of up to `max_ms` milliseconds.
+fn jitter(max_ms: u64) -> std::time::Duration {
+    let n = u64::from_str_radix(&random_secret()[..8], 16).unwrap_or(0);
+    std::time::Duration::from_millis(n % max_ms.max(1))
+}
+
 /// A proxy address as it's used: `socks5://` becomes `socks5h://`, so host
 /// names (the homeserver's, every site's) are looked up by the proxy, not
 /// by this computer's resolver, which would tell the network (and the DNS
@@ -2442,7 +2473,7 @@ fn unreachable(e: &matrix_sdk::Error) -> bool {
 /// in time.
 async fn discover(record: &AccountRecord) -> Option<Vec<String>> {
     let server = record.user_id.split_once(':')?.1;
-    well_known_all(&format!("{}://{server}", crate::rooms::scheme_for(server)), record.proxy.as_deref()).await
+    well_known_all(&format!("{}://{server}", crate::rooms::scheme_for(server)), record.circuit().as_deref()).await
 }
 
 /// Where a server that's reached through a relay (for apps that can't use

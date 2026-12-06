@@ -107,6 +107,9 @@ pub async fn get(mut url: Url, proxy: Option<&str>, ask: &Ask<'_>) -> Result<Got
         if status.is_redirection() {
             let to = resp.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()).ok_or_else(|| anyhow!("redirect without a location"))?;
             let next = url.join(to)?;
+            if url.scheme() == "https" && next.scheme() != "https" {
+                bail!("{} sent the request on to plain http, which was refused", url.host_str().unwrap_or("the site"));
+            }
             if let Some(ok) = ask.redirect_ok
                 && !ok(&next)
             {

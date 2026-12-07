@@ -308,6 +308,21 @@ pub struct Style {
     /// No exclamation marks: "great!" → "great.".
     #[serde(default)]
     pub calm: bool,
+    /// Its own word for each of [`WORD_FAMILIES`] (by key; none: the plain one).
+    #[serde(default)]
+    pub picks: std::collections::BTreeMap<String, String>,
+    /// Everything in lowercase, "I" too.
+    #[serde(default)]
+    pub all_lower: bool,
+    /// No apostrophes: "don't" → "dont".
+    #[serde(default)]
+    pub no_apostrophes: bool,
+    /// "!" and "?" doubled at the end of a sentence.
+    #[serde(default)]
+    pub loud: bool,
+    /// No "?" at the very end of a message.
+    #[serde(default)]
+    pub no_question: bool,
 }
 
 /// Your own list (Settings → Spelling): words changed as they're sent,
@@ -336,6 +351,13 @@ impl Words {
         w
     }
 
+    /// `self` first, then `rest` (so this list's rules win).
+    pub fn then(mut self, rest: Words) -> Words {
+        self.swaps.extend(rest.swaps);
+        self.keep.extend(rest.keep);
+        self
+    }
+
     fn is_empty(&self) -> bool {
         self.swaps.is_empty() && self.keep.is_empty()
     }
@@ -356,6 +378,11 @@ pub struct AccountWriting {
     pub mode: u8,
     #[serde(default)]
     pub own: Option<Style>,
+    /// Its own rules, written like the list in Settings → Spelling
+    /// ("anything = how this account says it"). Used whatever the mode,
+    /// before the vault's list.
+    #[serde(default)]
+    pub words: String,
 }
 
 impl AccountWriting {
@@ -376,13 +403,43 @@ pub const OKS: [&str; 3] = ["ok", "okay", "k"];
 pub const THANKS: [&str; 4] = ["thanks", "thx", "ty", "thank you"];
 pub const YESES: [&str; 4] = ["yeah", "yep", "yes", "yup"];
 
+/// More words an account can say its own way: (key, label, choices). The
+/// first choice is the plain form; any of them typed becomes the pick.
+pub const WORD_FAMILIES: &[(&str, &str, &[&str])] = &[
+    ("no", "Says no as", &["no", "nah", "nope"]),
+    ("hi", "Says hi as", &["hi", "hey", "hello", "heya", "hiya", "yo"]),
+    ("bye", "Says bye as", &["bye", "cya", "see you", "bye bye", "laters"]),
+    ("please", "Says please as", &["please", "pls", "plz"]),
+    ("sorry", "Says sorry as", &["sorry", "sry", "soz", "my bad"]),
+    ("because", "Says because as", &["because", "cuz", "bc", "coz"]),
+    ("you", "Says you as", &["you", "u"]),
+    ("really", "Says really as", &["really", "rly", "rlly"]),
+    ("probably", "Says probably as", &["probably", "prolly", "probs"]),
+    ("tomorrow", "Says tomorrow as", &["tomorrow", "tmrw", "tmr", "tomoz"]),
+    ("though", "Says though as", &["though", "tho"]),
+    ("people", "Says people as", &["people", "ppl"]),
+    ("what", "Says what as", &["what", "wut", "wat"]),
+    ("love", "Says love as", &["love", "luv"]),
+    ("omg", "Says omg as", &["omg", "omfg", "oh my god", "oh my gosh"]),
+];
+
+/// Families whose plain word has other meanings ("no time", "hi-fi"): only
+/// changed when it stands on its own (the whole message, or followed by a
+/// mark) or was typed in another of its forms.
+const ALONE_ONLY: [&str; 3] = ["no", "hi", "bye"];
+
+/// The family `word` belongs to.
+fn family(word: &str) -> Option<&'static (&'static str, &'static str, &'static [&'static str])> {
+    WORD_FAMILIES.iter().find(|(_, _, c)| c.contains(&word))
+}
+
 /// The account's own word for `canon` ("ok", "thanks", "yeah"), if it has one.
 fn voiced<'a>(style: &'a Style, canon: &str) -> Option<&'a str> {
     match canon {
         "ok" => style.ok.as_deref(),
         "thanks" => style.thanks.as_deref(),
         "yeah" => style.yes.as_deref(),
-        _ => None,
+        _ => family(canon).and_then(|(k, _, _)| style.picks.get(*k)).map(String::as_str),
     }
 }
 
@@ -402,11 +459,28 @@ fn smiley_emoji(e: &str) -> &'static str {
 
 impl Style {
     /// The plain form everyone shares.
-    pub const PLAIN: Style = Style { laugh: None, lowercase: false, full_stop: false, british: false, nose: false, ok: None, thanks: None, yes: None, emoji: false, ellipsis: false, calm: false };
+    pub const PLAIN: Style = Style {
+        laugh: None,
+        lowercase: false,
+        full_stop: false,
+        british: false,
+        nose: false,
+        ok: None,
+        thanks: None,
+        yes: None,
+        emoji: false,
+        ellipsis: false,
+        calm: false,
+        picks: std::collections::BTreeMap::new(),
+        all_lower: false,
+        no_apostrophes: false,
+        loud: false,
+        no_question: false,
+    };
 
     /// Habits picked at random, for an account of its own.
     pub fn random() -> Style {
-        let mut b = [0u8; 11];
+        let mut b = [0u8; 15 + 2 * WORD_FAMILIES.len()];
         getrandom::fill(&mut b).expect("the system's random numbers");
         let pick = |list: &[&str], r: u8| Some(list[r as usize % list.len()].to_owned());
         Style {
@@ -421,6 +495,18 @@ impl Style {
             emoji: b[8] % 4 == 0,
             ellipsis: b[9] % 3 == 0,
             calm: b[10] % 4 == 0,
+            // About half the families get a word of their own.
+            picks: WORD_FAMILIES
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| b[15 + 2 * i] % 2 == 0)
+                .map(|(i, (k, _, c))| ((*k).to_owned(), c[b[16 + 2 * i] as usize % c.len()].to_owned()))
+                .filter(|(_, w)| family(w).is_some_and(|(_, _, c)| c[0] != w))
+                .collect(),
+            all_lower: b[11] % 8 == 0,
+            no_apostrophes: b[12] % 8 == 0,
+            loud: b[13] % 8 == 0,
+            no_question: b[14] % 8 == 0,
         }
     }
 }
@@ -429,7 +515,8 @@ impl Style {
 /// out to `style`.
 pub fn tidy(text: &str, fix: bool, style: Option<&Style>, own: &Words) -> String {
     let unify = style.is_some();
-    let style = style.unwrap_or(&Style::PLAIN);
+    let plain_style = Style::PLAIN;
+    let style = style.unwrap_or(&plain_style);
     if (!fix && !unify && own.is_empty()) || text.starts_with('/') {
         return text.to_owned();
     }
@@ -500,7 +587,7 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
             Some(e) if style.nose => format!("{}-{}", &e[..1], &e[1..]),
             Some(e) => e.to_owned(),
             None if untouchable(p) => p.clone(),
-            None => piece(p, fix, unify, style, own),
+            None => piece(p, fix, unify, style, own, pieces.len() == 1),
         })
         .collect();
     if unify {
@@ -560,6 +647,39 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
                 words[i] = if style.lowercase { lowercased(&words[i]) } else { capitalized(&words[i]) };
             }
         }
+        // Everything in lowercase, for a style that writes so.
+        if style.all_lower {
+            for (w, p) in words.iter_mut().zip(&pieces) {
+                if !untouchable(p) {
+                    *w = w.to_lowercase();
+                }
+            }
+        }
+        // "dont", "im" for a style without apostrophes.
+        if style.no_apostrophes {
+            for (w, p) in words.iter_mut().zip(&pieces) {
+                if !untouchable(p) {
+                    *w = no_apostrophes(w);
+                }
+            }
+        }
+        // "!!" and "??" for a loud one.
+        if style.loud {
+            for (w, p) in words.iter_mut().zip(&pieces) {
+                let end = w.chars().last();
+                let before = w.chars().rev().nth(1);
+                if !untouchable(p) && matches!(end, Some('!' | '?')) && before.is_some_and(char::is_alphanumeric) {
+                    w.push(end.unwrap_or('!'));
+                }
+            }
+        }
+        // And no "?" at the end, for a style that leaves it off.
+        if style.no_question && last && pieces.last().is_some_and(|p| !untouchable(p)) && let Some(w) = words.last_mut() {
+            let base = w.trim_end_matches('?');
+            if base.len() != w.len() && base.chars().last().is_some_and(char::is_alphanumeric) {
+                *w = base.to_owned();
+            }
+        }
         // And the message doesn't end in a full stop (or, for a style
         // that uses one, a message ending in a word gets one).
         if last && pieces.last().is_some_and(|p| !untouchable(p)) && let Some(w) = words.last_mut() {
@@ -606,7 +726,7 @@ fn core(p: &str) -> (String, String, String) {
     (p[..start].to_owned(), p[start..end].to_owned(), p[end..].to_owned())
 }
 
-fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String {
+fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bool) -> String {
     let p = if fix { apostrophes(p) } else { p.to_owned() };
     let (before, word, after) = core(&p);
     if word.is_empty() || word.contains(['"']) {
@@ -619,6 +739,10 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String 
     }
     if let Some((_, to)) = own.swaps.iter().find(|(a, _)| *a == lower) {
         return format!("{before}{}{after}", same_case(&word, to));
+    }
+    // What a rule of yours made ("going to = gonna") stays so.
+    if own.swaps.iter().any(|(_, to)| to.to_lowercase() == lower) {
+        return p;
     }
     if unify && let Some(l) = laugh(&word.to_lowercase()) {
         let l = match &style.laugh {
@@ -651,7 +775,9 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String 
         .or_else(|| unify.then(|| UNIFY.iter().find(|(a, _)| *a == lower).copied().or_else(spelling)).flatten());
     // The account's own "okay", "thx", "yep"…
     let canon = found.map_or(lower.as_str(), |(_, to)| to);
-    if unify && let Some(v) = voiced(style, canon) {
+    // "no" in "no time" isn't the answer "no": only one on its own.
+    let alone = single || !after.is_empty() || lower != canon || family(canon).is_none_or(|(k, _, _)| !ALONE_ONLY.contains(k));
+    if unify && alone && let Some(v) = voiced(style, canon) {
         return format!("{before}{}{after}", same_case(&word, v));
     }
     match found {
@@ -659,6 +785,18 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String 
         Some((_, to)) => format!("{before}{}{after}", if to.starts_with("I") && lower.starts_with('i') { to.to_owned() } else { same_case(&word, to) }),
         None => p,
     }
+}
+
+/// "don't" → "dont": apostrophes between letters left out.
+fn no_apostrophes(w: &str) -> String {
+    let c: Vec<char> = w.chars().collect();
+    c.iter()
+        .enumerate()
+        .filter(|&(i, ch)| {
+            !(matches!(ch, '\'' | '\u{2019}') && i > 0 && c[i - 1].is_alphabetic() && c.get(i + 1).is_some_and(|n| n.is_alphabetic()))
+        })
+        .map(|(_, ch)| ch)
+        .collect()
 }
 
 /// "hi,how" → "hi, how": a missing space after a comma (between letters).
@@ -677,14 +815,16 @@ fn comma_space(p: &str) -> String {
 /// Your own phrases ("you lot = you all"), whole words only, any case.
 fn phrases(text: &str, own: &Words) -> String {
     let mut text = text.to_owned();
-    for (from, to) in own.swaps.iter().filter(|(a, _)| a.contains(' ')) {
+    // Phrases, and marks (":) = :3", "! = !!"), which a word-by-word pass can't see.
+    let marks_only = |a: &str| !a.chars().any(char::is_alphanumeric);
+    for (from, to) in own.swaps.iter().filter(|(a, _)| a.contains(' ') || marks_only(a)) {
         let mut out = String::with_capacity(text.len());
         let lower = text.to_ascii_lowercase();
         let mut at = 0;
         while let Some(i) = lower[at..].find(from.as_str()).map(|i| i + at) {
             let end = i + from.len();
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-            if edge(text[..i].chars().last()) && edge(text[end..].chars().next()) {
+            if marks_only(from) || (edge(text[..i].chars().last()) && edge(text[end..].chars().next())) {
                 out.push_str(&text[at..i]);
                 out.push_str(&same_case(&text[i..end], to));
             } else {
@@ -1004,5 +1144,36 @@ mod tests {
         // On its own too, with everything else off.
         assert_eq!(tidy("Whatcha up to", false, None, &own), "What are you up to");
         assert_eq!(tidy("allotment", false, None, &own), "allotment");
+    }
+
+    #[test]
+    fn words_of_its_own_and_new_habits() {
+        let mut picks = std::collections::BTreeMap::new();
+        for (k, v) in [("no", "nah"), ("hi", "heya"), ("you", "u"), ("tomorrow", "tmrw"), ("bye", "cya")] {
+            picks.insert(k.to_owned(), v.to_owned());
+        }
+        let style = Style { picks, ..Style::PLAIN };
+        let t = |s: &str| tidy_(s, false, Some(&style));
+        assert_eq!(t("hey, cya tomorrow"), "heya, cya tmrw");
+        assert_eq!(t("bye, I'll see you then"), "cya, I'll see u then");
+        assert_eq!(t("nope"), "Nah");
+        assert_eq!(t("no, thanks"), "Nah, thanks");
+        // "no" that isn't an answer stays.
+        assert_eq!(t("there's no time"), "There's no time");
+        assert_eq!(t("hi there"), "Hi there");
+        let quiet = Style { all_lower: true, no_apostrophes: true, no_question: true, ..Style::PLAIN };
+        assert_eq!(tidy_("I don't know, IS IT? https://x.org/It's", false, Some(&quiet)), "i dont know, is it? https://x.org/It's");
+        assert_eq!(tidy_("Is it ok?", false, Some(&quiet)), "is it ok");
+        let loud = Style { loud: true, ..Style::PLAIN };
+        assert_eq!(tidy_("great! really?", false, Some(&loud)), "Great!! Really??");
+        assert_eq!(tidy_("what?!", false, Some(&loud)), "What?!");
+    }
+
+    #[test]
+    fn an_accounts_own_rules_come_first() {
+        let own = Words::parse("going to = gonna\nawesome = sick\n:) = :3\n! = !!").then(Words::parse("awesome = great\nfab = great"));
+        assert_eq!(tidy("I'm going to say awesome :) and fab!", false, None, &own), "I'm gonna say sick :3 and great!!");
+        // Even when everything else is evened out ("gonna" would be "going to").
+        assert_eq!(tidy("I'm going to go", false, Some(&Style::PLAIN), &own), "I'm gonna go");
     }
 }

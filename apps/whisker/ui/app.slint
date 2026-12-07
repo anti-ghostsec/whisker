@@ -1,12 +1,12 @@
 import { ListView, ScrollView, Palette, TextEdit, Switch, ComboBox } from "std-widgets.slint";
 import { BookmarkMark, Theme, Prefs, TextTools, Avatar, AiBadge, Btn, IconBtn, Input, Pill, Keyfiles, KeyfileRow, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice } from "theme.slint";
 export { Keyfiles, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice }
-import { SettingsPage, AccountForm, AgentForm, NavItem, ModelInfo, DeviceRow } from "settings.slint";
+import { SettingsPage, AccountForm, AgentForm, NavItem, ModelInfo, DeviceRow, StyleWord } from "settings.slint";
 // Colour emoji for all text (a trimmed Noto Color Emoji: no letters, digits
 // or spaces, so text still comes from the normal fonts). See assets/fonts.
 import "../assets/fonts/WhiskerEmoji.ttf";
 
-export { AccountForm, AgentForm, NavItem, Prefs, TextTools, ModelInfo }
+export { AccountForm, AgentForm, NavItem, Prefs, TextTools, ModelInfo, StyleWord }
 
 // `initial`/`hue`/`avatar` are worked out in Rust so a name looks the same everywhere.
 // A reaction offered in a message's menu. Menus don't use the window's
@@ -3025,6 +3025,8 @@ export component AppWindow inherits Window {
     callback explore-search(string, string);
     callback explore-more();
     callback explore-join(string);
+    // The account page's tab in Settings ("profile", "writing", "security").
+    in-out property <string> account-tab: "profile";
     callback open-settings(string);
     callback set-theme(int);
     callback set-auto-lock(int);
@@ -3040,6 +3042,8 @@ export component AppWindow inherits Window {
     callback profile-action(string, string);
     callback profile-requested(string);
     callback profile-edit(string, string, string);
+    // How a message would be sent from an account (its Writing style tab).
+    pure callback try-writing(string, string) -> string;
     callback open-room-info();
     callback room-files(string);
     callback room-invite(string);
@@ -5022,6 +5026,7 @@ export component AppWindow inherits Window {
             encryption-summary: root.encryption-summary;
             close => { root.settings-message = ""; root.screen = 1; }
             navigate(id) => { root.activity(); root.open-settings(id); }
+            account-tab <=> root.account-tab;
             set-theme(t) => { root.set-theme(t); }
             set-auto-lock(i) => { root.set-auto-lock(i); }
             set-show-events(b) => { root.set-show-events(b); }
@@ -5058,6 +5063,7 @@ export component AppWindow inherits Window {
             set-menu-entry(k, b) => { root.set-menu-entry(k, b); }
             save-account(f) => { root.activity(); root.save-account(f); }
             profile-edit(a, id, v) => { root.activity(); root.profile-edit(a, id, v); }
+            try-writing(id, t) => { return root.try-writing(id, t); }
             copy-secret(t) => { root.activity(); root.copy-secret(t); }
             recover(k) => { root.activity(); root.recover(k); }
             logout(id) => { root.logout(id); }

@@ -4908,22 +4908,28 @@ impl Ctl {
         self.trim_newest(&key).await;
     }
 
-    async fn send(&self, text: String) {
-        let text = emoji::replace_open_shortcodes(text.trim());
-        // Settings → Writing, done quietly as it goes out.
+    /// `text` as `account` sends it: Settings → Writing, and the account's
+    /// own style and rules (see its page in Settings).
+    fn written(&self, account: Option<AccountId>, text: &str) -> String {
         let (fix, unify) = {
             let st = self.settings.lock().unwrap();
             (st.light_fixes, st.unify_writing)
         };
-        // Each account can write its own way (see its page in Settings).
         let (style, own) = {
             let st = self.st.lock().unwrap();
-            let style = st.account.and_then(|a| st.writing.get(&a).cloned()).unwrap_or_default().style(unify);
-            // The word list of the vault this account is kept in.
-            let own = st.account.and_then(|a| st.account_vaults.get(&a)).and_then(|v| st.own_words.get(v)).map(|t| writing::Words::parse(t)).unwrap_or_default();
-            (style, own)
+            let w = account.and_then(|a| st.writing.get(&a).cloned()).unwrap_or_default();
+            // The account's own rules first, then the list of the vault it's kept in.
+            let vault = account.and_then(|a| st.account_vaults.get(&a)).and_then(|v| st.own_words.get(v)).map(|t| writing::Words::parse(t)).unwrap_or_default();
+            (w.style(unify), writing::Words::parse(&w.words).then(vault))
         };
-        let text = writing::tidy(&text, fix, style.as_ref(), &own);
+        writing::tidy(text, fix, style.as_ref(), &own)
+    }
+
+    async fn send(&self, text: String) {
+        let text = emoji::replace_open_shortcodes(text.trim());
+        // Settings → Writing, done quietly as it goes out.
+        let account = self.st.lock().unwrap().account;
+        let text = self.written(account, &text);
         let Some((key, room)) = self.current_room().await else {
             return;
         };
@@ -9122,17 +9128,19 @@ impl Ctl {
                         vault: vault_list.iter().position(|(v, _)| *v == a.vault).unwrap_or(0) as i32,
                         vaults: ModelRc::new(VecModel::from(vault_names.clone())),
                         style_mode: acct_writing.mode as i32,
-                        style_laugh: acct_writing.own.as_ref().and_then(|o| o.laugh.as_deref()).and_then(|l| writing::LAUGHS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
                         style_lower: acct_writing.own.as_ref().is_some_and(|o| o.lowercase),
                         style_stop: acct_writing.own.as_ref().is_some_and(|o| o.full_stop),
                         style_uk: acct_writing.own.as_ref().is_some_and(|o| o.british),
                         style_nose: acct_writing.own.as_ref().is_some_and(|o| o.nose),
-                        style_ok: acct_writing.own.as_ref().and_then(|o| o.ok.as_deref()).and_then(|l| writing::OKS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
-                        style_thanks: acct_writing.own.as_ref().and_then(|o| o.thanks.as_deref()).and_then(|l| writing::THANKS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
-                        style_yes: acct_writing.own.as_ref().and_then(|o| o.yes.as_deref()).and_then(|l| writing::YESES.iter().position(|x| *x == l)).unwrap_or(0) as i32,
                         style_emoji: acct_writing.own.as_ref().is_some_and(|o| o.emoji),
                         style_ellipsis: acct_writing.own.as_ref().is_some_and(|o| o.ellipsis),
                         style_calm: acct_writing.own.as_ref().is_some_and(|o| o.calm),
+                        style_all_lower: acct_writing.own.as_ref().is_some_and(|o| o.all_lower),
+                        style_no_apostrophes: acct_writing.own.as_ref().is_some_and(|o| o.no_apostrophes),
+                        style_loud: acct_writing.own.as_ref().is_some_and(|o| o.loud),
+                        style_no_question: acct_writing.own.as_ref().is_some_and(|o| o.no_question),
+                        style_words: ModelRc::new(VecModel::from(style_words(acct_writing.own.as_ref()))),
+                        style_rules: s(&acct_writing.words),
                     }
                 }
                 None => AccountForm::default(),
@@ -10399,6 +10407,11 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_profile_requested, |user| profile_requested);
     on!(on_verify_action, |a| verify_action);
     on!(on_profile_edit, |a, id, v| profile_edit);
+    {
+        // The Writing style tab's "Try it": how a message would go out.
+        let c = ctl.clone();
+        ui.on_try_writing(move |id, text| s(c.written(id.parse::<AccountId>().ok(), &text)));
+    }
     on!(on_open_room_info, open_room_info);
     on!(on_room_files, |what| room_files);
     on!(on_room_invite, |users| room_invite);
@@ -12034,3 +12047,22 @@ mod tests {
     }
 }
 
+
+/// The words an account can say its own way, for its Writing style tab:
+/// laughter, "ok", "thanks", "yeah", then [`writing::WORD_FAMILIES`].
+fn style_words(own: Option<&writing::Style>) -> Vec<StyleWord> {
+    let row = |key: &str, label: &str, choices: &[&str], pick: Option<&str>| StyleWord {
+        key: s(key),
+        label: s(label),
+        index: pick.and_then(|p| choices.iter().position(|c| *c == p)).unwrap_or(0) as i32,
+        choices: ModelRc::new(VecModel::from(choices.iter().map(s).collect::<Vec<_>>())),
+    };
+    let mut rows = vec![
+        row("laugh", "Laughs as", &writing::LAUGHS, own.and_then(|o| o.laugh.as_deref())),
+        row("ok", "Says ok as", &writing::OKS, own.and_then(|o| o.ok.as_deref())),
+        row("thanks", "Says thanks as", &writing::THANKS, own.and_then(|o| o.thanks.as_deref())),
+        row("yes", "Says yes as", &writing::YESES, own.and_then(|o| o.yes.as_deref())),
+    ];
+    rows.extend(writing::WORD_FAMILIES.iter().map(|(k, label, choices)| row(k, label, choices, own.and_then(|o| o.picks.get(*k)).map(String::as_str))));
+    rows
+}

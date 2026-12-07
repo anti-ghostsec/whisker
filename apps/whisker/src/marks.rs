@@ -258,19 +258,25 @@ impl Ctl {
     }
 
     /// An account's writing, changed on its page in Settings: `what` is
-    /// "mode" (0 as Settings → Spelling, 1 plain, 2 its own), "laugh" (an
-    /// index in `LAUGHS`), "lower", "stop", "uk", "nose" ("1"/"0"), or
-    /// "shuffle" (new habits at random).
+    /// "mode" (0 as Settings → Spelling, 1 plain, 2 its own), "laugh", "ok",
+    /// "thanks", "yes" or a key of `WORD_FAMILIES` (an index in its list), a
+    /// switch ("lower", "stop", "uk", "nose", "emoji", "ellipsis", "calm",
+    /// "all-lower", "no-apostrophes", "loud", "no-question": "1"/"0"),
+    /// "rules" (its own word list) or "shuffle" (new habits at random).
     pub(crate) async fn set_account_writing(&self, id: String, what: String, value: String) {
-        use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, YESES};
+        use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, WORD_FAMILIES, YESES};
         let Ok(id) = id.parse::<AccountId>() else { return };
         let Some(a) = self.mgr.accounts().await.into_iter().find(|a| a.id == id) else { return };
         let on = value == "1";
         let w = {
             let mut st = self.st.lock().unwrap();
             let w = st.writing.entry(id).or_default();
+            if what == "rules" {
+                w.words = value.trim_end().to_owned();
+            }
             let own = w.own.get_or_insert_with(Style::random);
             match what.as_str() {
+                "rules" => {}
                 "mode" => w.mode = value.parse::<u8>().unwrap_or(0).min(2),
                 "laugh" => own.laugh = value.parse::<usize>().ok().and_then(|i| LAUGHS.get(i)).map(|l| (*l).to_owned()),
                 "lower" => own.lowercase = on,
@@ -283,8 +289,18 @@ impl Ctl {
                 "emoji" => own.emoji = on,
                 "ellipsis" => own.ellipsis = on,
                 "calm" => own.calm = on,
+                "all-lower" => own.all_lower = on,
+                "no-apostrophes" => own.no_apostrophes = on,
+                "loud" => own.loud = on,
+                "no-question" => own.no_question = on,
                 "shuffle" => *own = Style::random(),
-                _ => return,
+                key => {
+                    let Some((k, _, choices)) = WORD_FAMILIES.iter().find(|(k, _, _)| *k == key) else { return };
+                    match value.parse::<usize>().ok().filter(|i| *i > 0).and_then(|i| choices.get(i)) {
+                        Some(c) => own.picks.insert((*k).to_owned(), (*c).to_owned()),
+                        None => own.picks.remove(*k),
+                    };
+                }
             }
             w.clone()
         };

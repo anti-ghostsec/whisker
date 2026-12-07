@@ -13,6 +13,15 @@ export struct NavItem {
     robot: bool,
 }
 
+// A word an account can say its own way (Writing style tab): `key` is
+// what's saved ("laugh", "ok", "hi"…), `index` the pick in `choices`.
+export struct StyleWord {
+    key: string,
+    label: string,
+    choices: [string],
+    index: int,
+}
+
 export struct AccountForm {
     id: string,
     user-id: string,
@@ -38,21 +47,24 @@ export struct AccountForm {
     vault: int,
     // How its messages are evened out: 0 as Spelling says, 1 plain, 2 its own.
     style-mode: int,
-    // Its own style: laughter (an index: haha, hehe, lol, lmao), lowercase
-    // sentences, a full stop at the end, British spelling, smileys with a nose.
-    style-laugh: int,
+    // Its own words (laughter, "ok", "hi"…).
+    style-words: [StyleWord],
+    // Its own habits: lowercase sentences, a full stop at the end, British
+    // spelling, smileys with a nose or as emoji, "…", no "!", everything
+    // lowercase, no apostrophes, doubled "!" and "?", no "?" at the end.
     style-lower: bool,
     style-stop: bool,
     style-uk: bool,
     style-nose: bool,
-    // Its "ok", "thanks" and "yeah" (indexes), smileys as emoji, "…",
-    // and no exclamation marks.
-    style-ok: int,
-    style-thanks: int,
-    style-yes: int,
     style-emoji: bool,
     style-ellipsis: bool,
     style-calm: bool,
+    style-all-lower: bool,
+    style-no-apostrophes: bool,
+    style-loud: bool,
+    style-no-question: bool,
+    // Its own rules ("anything = how it says it"), one per line.
+    style-rules: string,
 }
 
 // One of an account's sessions (logins), for the account page.
@@ -187,6 +199,23 @@ component StylePick inherits Field {
     in property <int> index;
     callback picked(int);
     cb := ComboBox {
+        model: root.model;
+        current-index: root.index;
+        selected => { root.picked(self.current-index); }
+    }
+    changed index => { cb.current-index = root.index; }
+}
+
+// A word's pick on one line: what it is on the left, the choice on the right.
+component StyleRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <[string]> model;
+    in property <int> index;
+    callback picked(int);
+    spacing: 8px;
+    Text { text: root.label; vertical-alignment: center; color: Theme.text; horizontal-stretch: 1; wrap: word-wrap; }
+    cb := ComboBox {
+        width: 170px;
         model: root.model;
         current-index: root.index;
         selected => { root.picked(self.current-index); }
@@ -1224,6 +1253,9 @@ component DeviceView inherits VerticalLayout {
 }
 
 component AccountPage inherits VerticalLayout {
+    // Which tab shows: "profile", "writing" or "security".
+    in-out property <string> tab: "profile";
+    pure callback try-writing(string, string) -> string;
     in property <[DeviceRow]> devices;
     in property <string> devices-status;
     in property <AccountForm> account;
@@ -1237,9 +1269,28 @@ component AccountPage inherits VerticalLayout {
     property <string> f-label: account.label;
     property <string> f-tags: account.tags;
     property <string> f-proxy: account.proxy;
+    // The account the rules box was filled for (so a toggle doesn't undo typing).
+    property <string> rules-for;
+    property <string> rules-text: account.style-rules;
+    property <string> try-text: "hey, I'm gonna be late tomorrow lol! is that ok?";
     spacing: 14px;
+    changed account => {
+        if root.rules-for != root.account.id {
+            root.rules-for = root.account.id;
+            root.rules-text = root.account.style-rules;
+        }
+        if root.account.is-agent && root.tab == "writing" { root.tab = "profile"; }
+    }
+    init => { root.rules-for = root.account.id; }
 
-    Card {
+    TabStrip {
+        current <=> root.tab;
+        tabs: root.account.is-agent
+            ? [{ id: "profile", label: "Profile" }, { id: "security", label: "Security" }]
+            : [{ id: "profile", label: "Profile" }, { id: "writing", label: "Writing style" }, { id: "security", label: "Security" }];
+    }
+
+    if root.tab == "profile": Card {
         title: "Your profile";
         subtitle: "What everyone in your rooms sees.";
         HorizontalLayout {
@@ -1269,7 +1320,7 @@ component AccountPage inherits VerticalLayout {
             Btn { text: "Save display name"; primary: true; clicked => { root.profile-edit("name", root.account.id, root.f-display); } }
         }
     }
-    Card {
+    if root.tab == "profile": Card {
         title: "On this device";
         subtitle: root.account.user-id;
         Field { label: "Nickname"; hint: "Only shown on this device."; Input { text <=> root.f-label; placeholder: "Same as server name"; } }
@@ -1287,7 +1338,7 @@ component AccountPage inherits VerticalLayout {
             }
         }
     }
-    if !root.account.is-agent: Card {
+    if root.tab == "writing": Card {
         title: "Writing style";
         subtitle: "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
         StylePick {
@@ -1300,46 +1351,81 @@ component AccountPage inherits VerticalLayout {
             text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
             font-size: 11px; color: Theme.muted; wrap: word-wrap;
         }
-        if root.account.style-mode == 2: VerticalLayout {
+        if root.account.style-mode != 2: Text {
+            text: "Pick \"In a style of its own\" for its own words and habits. Your own rules below work in every mode.";
+            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+        }
+        if root.account.style-mode == 2: HorizontalLayout {
+            alignment: start;
+            Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
+        }
+    }
+    if root.tab == "writing" && root.account.style-mode == 2: Card {
+        title: "Words";
+        subtitle: "Any of a word's forms you type is sent as the one picked here.";
+        for w in root.account.style-words: StyleRow {
+            label: w.label;
+            model: w.choices;
+            index: w.index;
+            picked(i) => { root.profile-edit("writing", root.account.id, w.key + "\n" + i); }
+        }
+    }
+    if root.tab == "writing" && root.account.style-mode == 2: Card {
+        title: "Habits";
+        subtitle: "Capitals, punctuation and smileys.";
+        StyleSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Writes everything in lowercase, i too"; checked: root.account.style-all-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "all-lower\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Doubles ! and ? (great!! really??)"; checked: root.account.style-loud; toggled(b) => { root.profile-edit("writing", root.account.id, "loud\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Leaves the ? off the end"; checked: root.account.style-no-question; toggled(b) => { root.profile-edit("writing", root.account.id, "no-question\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
+    }
+    if root.tab == "writing": Card {
+        title: "Your own rules";
+        subtitle: "Build this account's own way of talking: what you type, =, then what it sends. One rule per line. Works on words, phrases and marks. A word on its own line is never changed. Lines starting with # are notes. These come before the list in Settings → Spelling.";
+        Field {
+            label: "Rules";
+            hint: "For example:  going to = gonna   ·   awesome = sick   ·   :) = :3   ·   ! = !!";
+            TextEdit {
+                text <=> root.rules-text;
+                height: 150px;
+                vertical-stretch: 0;
+                font-size: 12px;
+                placeholder-text: "One rule per line";
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
             spacing: 8px;
-            StylePick {
-                label: "Laughs as";
-                model: ["haha", "hehe", "lol", "lmao", "hahaha", "heh", "lmfao", "ahah"];
-                index: root.account.style-laugh;
-                picked(i) => { root.profile-edit("writing", root.account.id, "laugh\n" + i); }
-            }
-            StylePick {
-                label: "Says ok as";
-                model: ["ok", "okay", "k"];
-                index: root.account.style-ok;
-                picked(i) => { root.profile-edit("writing", root.account.id, "ok\n" + i); }
-            }
-            StylePick {
-                label: "Says thanks as";
-                model: ["thanks", "thx", "ty", "thank you"];
-                index: root.account.style-thanks;
-                picked(i) => { root.profile-edit("writing", root.account.id, "thanks\n" + i); }
-            }
-            StylePick {
-                label: "Says yes as";
-                model: ["yeah", "yep", "yes", "yup"];
-                index: root.account.style-yes;
-                picked(i) => { root.profile-edit("writing", root.account.id, "yes\n" + i); }
-            }
-            StyleSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
-            StyleSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
+            Btn { text: "Save rules"; primary: true; enabled: root.rules-text != root.account.style-rules; clicked => { root.profile-edit("writing", root.account.id, "rules\n" + root.rules-text); } }
+            Btn { text: "Undo changes"; enabled: root.rules-text != root.account.style-rules; clicked => { root.rules-text = root.account.style-rules; } }
+        }
+    }
+    if root.tab == "writing": Card {
+        title: "Try it";
+        subtitle: "Type anything to see how this account would send it. Saved rules and picks only.";
+        Input { text <=> root.try-text; placeholder: "Type a message"; }
+        Text { text: "Sent as"; font-size: 12px; font-weight: 600; color: Theme.muted; }
+        Rectangle {
+            background: Theme.panel;
+            border-radius: 8px;
+            min-height: 40px;
             HorizontalLayout {
-                alignment: start;
-                Btn { text: "Shuffle"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
+                padding: 10px;
+                Text {
+                    text: root.try-text == "" ? " " : root.try-writing(root.account.id, root.try-text);
+                    wrap: word-wrap;
+                    color: Theme.text;
+                }
             }
         }
     }
-    Card {
+    if root.tab == "security": Card {
         title: "Verify this session";
         subtitle: root.account.has-identity
             ? "Confirms this Whisker login is really you, with one of your other sessions (e.g. Element) or your recovery key. People then stop seeing it as an unverified device, and it can receive your encryption keys."
@@ -1362,7 +1448,7 @@ component AccountPage inherits VerticalLayout {
             HorizontalLayout { alignment: start; Btn { text: "Set up verification"; primary: true; enabled: pw.text != ""; clicked => { root.profile-edit("secure", root.account.id, pw.text); pw.text = ""; } } }
         }
     }
-    if root.account.session-verified == 2: Card {
+    if root.tab == "security" && root.account.session-verified == 2: Card {
         title: "Recovery key";
         subtitle: "Lets a new login verify itself and read your older messages when no other session is around. Whisker backs your message keys up to your server, locked with it.";
         if root.account.recovery-key != "": VerticalLayout {
@@ -1390,13 +1476,13 @@ component AccountPage inherits VerticalLayout {
             Btn { text: "Make a recovery key"; clicked => { root.profile-edit("make-recovery", root.account.id, ""); } }
         }
     }
-    if root.account.session-verified == 1 && root.account.has-identity: Card {
+    if root.tab == "security" && root.account.session-verified == 1 && root.account.has-identity: Card {
         title: "Can't verify? Start over";
         subtitle: "For when you've lost every other session and your recovery key, or verifying fails (\"MAC mismatch\"). Start over with new verification keys made here: this session can send again at once. Your other sessions and anyone who verified you will need to verify again, and the key backup on your server is deleted, so older messages you have no keys for stay unreadable.";
         rpw := Input { password: true; placeholder: "Account password"; }
         HorizontalLayout { alignment: start; Btn { text: "Reset verification"; enabled: rpw.text != ""; clicked => { root.profile-edit("reset-identity", root.account.id, rpw.text); rpw.text = ""; } } }
     }
-    Card {
+    if root.tab == "security": Card {
         title: "Sessions";
         subtitle: "Every place this account is signed in. A session's name can be seen by your server and by people you share rooms with, so Whisker names its own \"Unnamed session\", which many apps' sessions are called, and doesn't give away which app you use.";
         if root.devices-status != "": Text { text: root.devices-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
@@ -1406,13 +1492,13 @@ component AccountPage inherits VerticalLayout {
             DeviceView { item: d; account: root.account.id; profile-edit(a, id, v) => { root.profile-edit(a, id, v); } }
         }
     }
-    Card {
+    if root.tab == "security": Card {
         title: "Read older encrypted messages";
         subtitle: "A new login has no keys for messages sent before it. Enter the recovery key (or security phrase) from another client to restore them from your server-side key backup.";
         key := Input { password: true; placeholder: "Recovery key"; }
         HorizontalLayout { alignment: start; Btn { text: "Restore keys"; enabled: key.text != ""; clicked => { root.recover(key.text); key.text = ""; } } }
     }
-    Card {
+    if root.tab == "security": Card {
         title: "Export or import room keys";
         subtitle: "Saves the keys for your encrypted messages to a file, locked with a passphrase, so another client (Element and others) or a new Whisker login can read them. Import reads such a file. Anyone with the file and its passphrase can read your messages.";
         keypass := Input { password: true; placeholder: "File passphrase"; }
@@ -1423,7 +1509,7 @@ component AccountPage inherits VerticalLayout {
             Btn { text: "Import keys…"; enabled: keypass.text != ""; clicked => { root.profile-edit("import-keys", root.account.id, keypass.text); keypass.text = ""; } }
         }
     }
-    Card {
+    if root.tab == "profile": Card {
         title: root.account.is-agent ? "AI" : "Use as an AI";
         subtitle: root.account.is-agent
             ? "This account is run by an AI. Its API, key and behaviour are under AI on the left. Turning it back stops the AI; its settings are kept."
@@ -1434,11 +1520,11 @@ component AccountPage inherits VerticalLayout {
             if root.account.is-agent: Btn { text: "Turn back into a normal account"; clicked => { root.profile-edit("make-human", root.account.id, ""); } }
         }
     }
-    if root.account.vaults.length <= 1 && !root.account.is-agent: Card {
+    if root.tab == "profile" && root.account.vaults.length <= 1 && !root.account.is-agent: Card {
         title: "Vault";
         subtitle: "To move this account into a hidden vault, first create or unlock one under General → Hidden vaults. Then pick it here.";
     }
-    if root.account.vaults.length > 1 && !root.account.is-agent: Card {
+    if root.tab == "profile" && root.account.vaults.length > 1 && !root.account.is-agent: Card {
         title: "Vault";
         subtitle: "Which of your unlocked vaults keeps this account. Moving it keeps it signed in, with its keys and messages: it then only appears when that vault is unlocked, and the other vault keeps nothing of it.";
         HorizontalLayout {
@@ -1451,7 +1537,7 @@ component AccountPage inherits VerticalLayout {
             }
         }
     }
-    Card {
+    if root.tab == "profile": Card {
         title: "Log out";
         subtitle: "Signs this device out on the server and deletes its local data.";
         HorizontalLayout { alignment: start; Btn { text: "Log out of " + root.account.user-id; danger: true; clicked => { root.logout(root.account.id); } } }
@@ -1999,6 +2085,9 @@ export component SettingsPage inherits Rectangle {
     callback save-account(AccountForm);
     callback copy-secret(string);
     callback profile-edit(string, string, string);
+    pure callback try-writing(string, string) -> string;
+    // The account page's tab, kept while moving between accounts.
+    in-out property <string> account-tab: "profile";
     callback recover(string);
     callback logout(string);
     in property <[DeviceRow]> devices;
@@ -2138,6 +2227,8 @@ export component SettingsPage inherits Rectangle {
                             devices-status: root.devices-status;
                             save-account(f) => { root.save-account(f); }
                             profile-edit(a, id, v) => { root.profile-edit(a, id, v); }
+                            try-writing(id, t) => { return root.try-writing(id, t); }
+                            tab <=> root.account-tab;
                             recover(k) => { root.recover(k); }
                             logout(id) => { root.logout(id); }
                         }

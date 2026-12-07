@@ -310,6 +310,8 @@ struct State {
     /// Stickers' pictures, small (`None`: couldn't be loaded).
     sticker_pics: HashMap<String, Option<Pixels>>,
     editing: Option<OwnedEventId>,
+    /// Messages ticked in the open room, to delete together.
+    checked: HashSet<OwnedEventId>,
     /// What the servers said about files linked in messages (`None`: they
     /// couldn't say), by address.
     linked: HashMap<OwnedMxcUri, Option<files::LinkedFile>>,
@@ -777,7 +779,11 @@ impl Win {
     /// `rows` cut to the window (noting what's left out).
     fn cut<T>(&mut self, rows: &mut Vec<T>, id: impl Fn(&T) -> &OwnedEventId) {
         let all = rows.len();
-        let end = self.end.as_ref().and_then(|e| rows.iter().position(|r| id(r) == e)).map_or(all, |i| i + 1);
+        // The last drawn row deleted: the newest drawn one still there ends
+        // the window instead (it went back to the newest messages, losing
+        // your place).
+        let at = |e: &OwnedEventId| rows.iter().position(|r| id(r) == e);
+        let end = self.end.as_ref().and_then(|e| at(e).or_else(|| self.drawn.iter().rev().find_map(&at))).map_or(all, |i| i + 1);
         if end == all {
             self.end = None;
         }
@@ -2240,6 +2246,7 @@ impl Ctl {
                     picture_failed: matches!(st.pictures.get(&m.event_id), Some(None)),
                     picture_error: st.picture_errors.get(&m.event_id).cloned().unwrap_or_default(),
                     link_card: st.link_cards.get(&m.event_id).cloned(),
+                    checked: st.checked.contains(&m.event_id),
                     frames: st.animations.get(&m.event_id).cloned(),
                     mine: me.as_ref() == Some(&m.sender),
                     first,
@@ -3197,6 +3204,7 @@ impl Ctl {
             st.reply_to = None;
             release_pending(std::mem::take(&mut st.pending_files));
             st.editing = None;
+            st.checked.clear();
             st.thread = None;
             st.row_limit = Some(ROWS_FIRST);
             st.window.remove(&key);
@@ -3207,6 +3215,7 @@ impl Ctl {
             u.set_reply_to(s(""));
             u.set_pending_files(ModelRc::default());
             u.set_editing(s(""));
+            u.set_checked_count(0);
             u.set_stick_bottom(true);
         });
         // What we already have goes up first; the rest follows.
@@ -5757,9 +5766,69 @@ impl Ctl {
                 });
             }
             "delete" => match room.redact(&m.event_id, None, None).await {
-                Ok(_) => self.remove_message(&key, &m.event_id),
+                Ok(_) => {
+                    let n = {
+                        let mut st = self.st.lock().unwrap();
+                        st.checked.remove(&m.event_id);
+                        st.checked.len()
+                    };
+                    self.ui(move |u| u.set_checked_count(n as i32));
+                    self.remove_message(&key, &m.event_id)
+                }
                 Err(e) => self.status(format!("Couldn't delete: {e}")),
             },
+            // The small box on a message: ticked or not.
+            "check" => {
+                let n = {
+                    let mut st = self.st.lock().unwrap();
+                    if !st.checked.remove(&m.event_id) {
+                        st.checked.insert(m.event_id.clone());
+                    }
+                    st.checked.len()
+                };
+                self.ui(move |u| u.set_checked_count(n as i32));
+                self.update_message(&key, &m.event_id);
+            }
+            "uncheck-all" => {
+                let was: Vec<OwnedEventId> = self.st.lock().unwrap().checked.drain().collect();
+                self.ui(|u| u.set_checked_count(0));
+                for id in &was {
+                    self.update_message(&key, id);
+                }
+            }
+            // Everything ticked, deleted one after another; the chat stays
+            // where it is.
+            "delete-checked" => {
+                let ids: Vec<OwnedEventId> = self.st.lock().unwrap().checked.iter().cloned().collect();
+                let total = ids.len();
+                self.status(format!("Deleting {total} messages…"));
+                let mut gone = Vec::new();
+                let mut failed = None;
+                for id in ids {
+                    match room.redact(&id, None, None).await {
+                        Ok(_) => gone.push(id),
+                        Err(e) => failed = Some(e.to_string()),
+                    }
+                }
+                let n = {
+                    let mut st = self.st.lock().unwrap();
+                    for id in &gone {
+                        st.checked.remove(id);
+                    }
+                    st.checked.len()
+                };
+                self.ui(move |u| u.set_checked_count(n as i32));
+                self.forget_deleted(&key, &gone);
+                self.schedule_rooms();
+                if self.current().as_ref() == Some(&key) {
+                    self.show_messages().await;
+                    self.show_thread().await;
+                }
+                match failed {
+                    Some(e) => self.status(format!("Deleted {} of {total}; the rest couldn't be ({e}) and are still ticked", gone.len())),
+                    None => self.status(format!("Deleted {total} messages")),
+                }
+            }
             "kick" | "ban" => {
                 let a = if action == "kick" {
                     ModAction::Kick { user: m.sender.clone(), reason: None }
@@ -5804,6 +5873,7 @@ impl Ctl {
                 self.load_blocked().await;
             }
             "save" => self.save_media(&key, m, false).await,
+            "save-checked" => self.save_checked(&key).await,
             "share" => self.save_media(&key, m, true).await,
             a @ ("save-sticker" | "save-emoji") => {
                 let Some(media) = m.media.clone() else { return };
@@ -6504,6 +6574,70 @@ impl Ctl {
             Ok(shown) => format!("Saved to {shown}"),
             Err(e) => format!("Couldn't save: {e}"),
         });
+    }
+
+    /// Saves every ticked picture, video, sound and file: into a folder
+    /// picked once (phones: the Download folder), under their own names
+    /// (" (2)" added where one's taken). Ticked messages without a file are
+    /// left out.
+    async fn save_checked(&self, key: &RoomKey) {
+        let ids: Vec<OwnedEventId> = self.st.lock().unwrap().checked.iter().cloned().collect();
+        let mut items: Vec<HistoryItem> = ids.iter().filter_map(|id| self.find(key, id.as_str())).filter(|m| m.media.is_some()).collect();
+        items.sort_by_key(|m| m.ts);
+        if items.is_empty() {
+            return self.status("None of the checked messages has a file to save.");
+        }
+        #[cfg(not(target_os = "android"))]
+        let Some(folder) = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title("Save checked files to").pick_folder()).await.ok().flatten() else { return };
+        let Some(client) = self.mgr.client(key.0).await else { return };
+        let total = items.len();
+        let (mut saved, mut failed) = (0, None);
+        for (i, m) in items.into_iter().enumerate() {
+            let Some(media) = m.media else { continue };
+            self.status(format!("Saving {} of {total}…", i + 1));
+            let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
+            let name = if name.trim().is_empty() { "file".to_owned() } else { name };
+            #[cfg(not(target_os = "android"))]
+            let path = {
+                let (stem, ext) = match name.rsplit_once('.') {
+                    Some((a, b)) if !a.is_empty() => (a.to_owned(), format!(".{b}")),
+                    _ => (name.clone(), String::new()),
+                };
+                let mut path = folder.join(&name);
+                let mut n = 2;
+                while path.exists() {
+                    path = folder.join(format!("{stem} ({n}){ext}"));
+                    n += 1;
+                }
+                path
+            };
+            #[cfg(target_os = "android")]
+            let Some(path) = save_file_as("Save file", name).await else { continue };
+            let r = self.cancellable(whisker_core::media_fetch::save_to(&client, key.1.clone(), &media.source, &path)).await;
+            if let Err(e) = r {
+                let mut part = path.clone().into_os_string();
+                part.push(".part");
+                let _ = tokio::fs::remove_file(&part).await;
+                if e.to_string() == "cancelled" {
+                    return self.status(format!("Saved {saved} of {total}; the rest was cancelled."));
+                }
+                failed = Some(format!("{e:#}"));
+                continue;
+            }
+            let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
+            match finish_save(&path, &mime).await {
+                Ok(_) => saved += 1,
+                Err(e) => failed = Some(e),
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        let place = folder.display().to_string();
+        #[cfg(target_os = "android")]
+        let place = "Download".to_owned();
+        match failed {
+            Some(e) => self.status(format!("Saved {saved} of {total} to {place}; some couldn't be ({e})")),
+            None => self.status(format!("Saved {saved} files to {place}")),
+        }
     }
 
     async fn save_media(&self, key: &RoomKey, m: HistoryItem, share: bool) {

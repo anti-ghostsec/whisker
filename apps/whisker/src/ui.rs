@@ -186,48 +186,45 @@ impl Models {
     }
 }
 
-/// Replaces a list's rows, touching only rows that changed when the shape
-/// is the same (so the list doesn't reset its scroll position).
+/// Replaces a list's rows, keeping every row that stays (so only new ones
+/// get built and the list doesn't lose its scroll position). Rows can come
+/// or go anywhere: older ones in front, newer after, the drawn window
+/// moving, or one deleted from the middle (which used to redraw the whole
+/// list and drop you back at the newest message). Only rows whose order
+/// changed make it draw the list afresh.
 pub fn sync_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>, same_key: impl Fn(&T, &T) -> bool) {
-    let had = model.row_count();
-    // Where the rows shown and the new ones overlap: the shown ones from
-    // `drop_front` on are the new ones from `new_front` on, for `n` rows.
-    // Rows can come or go at either end (older ones in front, newer after,
-    // or the drawn window moving); rows that stay are kept, so only new
-    // ones get built and the rest of the view stays put. Anything else is
-    // drawn afresh.
-    let overlap = || -> Option<(usize, usize, usize)> {
-        let (first_shown, first_new) = (model.row_data(0)?, rows.first()?);
-        let (drop_front, new_front) = match (0..had).find(|&i| model.row_data(i).is_some_and(|o| same_key(&o, first_new))) {
-            Some(i) => (i, 0),
-            None => (0, rows.iter().position(|r| same_key(&first_shown, r))?),
-        };
-        let n = (had - drop_front).min(rows.len() - new_front);
-        (0..n)
-            .all(|k| model.row_data(drop_front + k).is_some_and(|o| same_key(&o, &rows[new_front + k])))
-            .then_some((drop_front, new_front, n))
-    };
-    let Some((drop_front, new_front, n)) = overlap() else { return model.set_vec(rows) };
-    // Shown rows past the overlap go (from the end first), then those before it.
-    for i in (drop_front + n..had).rev() {
-        model.remove(i);
+    // Where each shown row is among the new ones (None: it goes).
+    let had: Vec<T> = (0..model.row_count()).filter_map(|i| model.row_data(i)).collect();
+    let mut from = 0;
+    let mut at: Vec<Option<usize>> = Vec::with_capacity(had.len());
+    for o in &had {
+        // Rows mostly keep their order: looked for from the last one found.
+        let found = (from..rows.len()).find(|&j| same_key(o, &rows[j])).or_else(|| (0..from).find(|&j| same_key(o, &rows[j])));
+        if let Some(j) = found {
+            if j < from {
+                return model.set_vec(rows);
+            }
+            from = j + 1;
+        }
+        at.push(found);
     }
-    for _ in 0..drop_front {
-        model.remove(0);
-    }
-    let mut rows = rows;
-    let after = rows.split_off(new_front + n);
-    let kept = rows.split_off(new_front);
-    for (i, r) in kept.into_iter().enumerate() {
-        if model.row_data(i).as_ref() != Some(&r) {
-            model.set_row_data(i, r);
+    for i in (0..had.len()).rev() {
+        if at[i].is_none() {
+            model.remove(i);
         }
     }
-    for (i, r) in rows.into_iter().enumerate() {
-        model.insert(i, r);
-    }
-    for r in after {
-        model.push(r);
+    let kept: Vec<usize> = at.into_iter().flatten().collect();
+    // The rows kept are in order: new ones go in around them.
+    let mut next = kept.iter().peekable();
+    for (j, r) in rows.into_iter().enumerate() {
+        if next.peek() == Some(&&j) {
+            next.next();
+            if model.row_data(j).as_ref() != Some(&r) {
+                model.set_row_data(j, r);
+            }
+        } else {
+            model.insert(j, r);
+        }
     }
 }
 
@@ -345,6 +342,8 @@ pub struct MsgRow {
     pub thread: Option<(usize, String)>,
     pub trust: Trust,
     pub link_card: Option<LinkCard>,
+    /// Ticked, to be deleted with the others ticked.
+    pub checked: bool,
 }
 
 /// A poll as shown: (answer id, text, votes, picked by us) per answer.
@@ -453,7 +452,7 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     let loaded = |m: &Option<OwnedMxcUri>| m.as_ref().is_some_and(|m| matches!(pixels.lock().unwrap().get(m), Some(Some(_))));
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", r.item).hash(&mut h);
-    (r.mine, r.first, r.picture_failed, &r.picture_error, &r.day, &r.reply, &r.readers, &r.reactions, &r.thread, r.trust, &r.poll).hash(&mut h);
+    (r.checked, r.mine, r.first, r.picture_failed, &r.picture_error, &r.day, &r.reply, &r.readers, &r.reactions, &r.thread, r.trust, &r.poll).hash(&mut h);
     r.picture.as_ref().map(|p| (p.width(), p.height())).hash(&mut h);
     // Videos are sized by this setting.
     (r.item.media.as_ref().is_some_and(|m| m.kind == MediaKind::Video) && LARGE_VIDEOS.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
@@ -600,6 +599,7 @@ impl Models {
             bot_line: if r.item.bot { s(r.item.body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(200).collect::<String>()) } else { s("") },
             edited: r.item.edited,
             sealed: whisker_core::secure::was_sealed(&r.item.event_id),
+            checked: r.checked,
             reply_name: s(reply_name),
             reply_text: s(reply_text),
             media,
@@ -694,8 +694,8 @@ mod tests {
         assert_eq!(picture_size(Some(100), Some(50), None, true), (100.0, 50.0));
     }
 
-    /// Rows added in front or after keep the ones already there; anything
-    /// else replaces the list. Either way it ends up as asked.
+    /// Rows added or removed anywhere keep the ones already there; rows in
+    /// another order replace the list. Either way it ends up as asked.
     #[test]
     fn sync_rows_adds_around_what_is_there() {
         let model = VecModel::<(i32, i32)>::default();
@@ -719,6 +719,16 @@ mod tests {
         assert_eq!(kept(&model), Some((3, 9)));
         sync_rows(&model, vec![(0, 0), (1, 0), (2, 0), (3, 9)], same);
         assert_eq!(all(&model), [(0, 0), (1, 0), (2, 0), (3, 9)]);
+        // One deleted from the middle, then one put back: the rest kept.
+        sync_rows(&model, vec![(0, 0), (1, 0), (3, 9)], same);
+        assert_eq!(all(&model), [(0, 0), (1, 0), (3, 9)]);
+        sync_rows(&model, vec![(0, 0), (1, 0), (2, 5), (3, 9)], same);
+        assert_eq!(all(&model), [(0, 0), (1, 0), (2, 5), (3, 9)]);
+        // Several gone at once, and rows in another order.
+        sync_rows(&model, vec![(1, 0), (3, 9)], same);
+        assert_eq!(all(&model), [(1, 0), (3, 9)]);
+        sync_rows(&model, vec![(3, 9), (1, 0)], same);
+        assert_eq!(all(&model), [(3, 9), (1, 0)]);
         // Something else entirely, then nothing.
         sync_rows(&model, vec![(7, 0), (1, 0)], same);
         assert_eq!(all(&model), [(7, 0), (1, 0)]);

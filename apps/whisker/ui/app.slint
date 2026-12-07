@@ -239,6 +239,8 @@ export struct MessageItem {
     edited: bool,
     // Came sealed with the post-quantum lock: a small lock by it.
     sealed: bool,
+    // Ticked, to be deleted with the others ticked.
+    checked: bool,
     reply-name: string,
     reply-text: string,
     // 0 none, 1 image, 2 video, 3 audio, 4 file
@@ -1048,6 +1050,8 @@ component VideoBar inherits Rectangle {
 
 component MessageRow inherits Rectangle {
     in property <MessageItem> item;
+    // How many messages are ticked in the room (see `checked`).
+    in property <int> checked-count;
     // Which list it's in ("m" the room, "t" a thread), for drag selection.
     in property <string> list: "m";
     in property <bool> can-moderate;
@@ -1176,6 +1180,9 @@ component MessageRow inherits Rectangle {
                 if root.shown.poll-can-end: MenuItem { title: "End poll"; activated => { root.action("end-poll", root.shown.id); } }
                 MenuSeparator {}
                 if root.shown.mine || root.can-moderate: MenuItem { title: "Delete"; activated => { root.action("delete", root.shown.id); } }
+                if root.checked-count > 0: MenuItem { title: "Save " + root.checked-count + " checked…"; activated => { root.action("save-checked", root.shown.id); } }
+                if root.checked-count > 0: MenuItem { title: "Delete " + root.checked-count + " checked"; activated => { root.action("delete-checked", root.shown.id); } }
+                if root.checked-count > 0: MenuItem { title: "Uncheck all"; activated => { root.action("uncheck-all", root.shown.id); } }
                 if !root.shown.mine && root.can-moderate: Menu {
                     title: "Moderate " + root.shown.menu-name;
                     MenuItem { title: "Kick"; activated => { root.action("kick", root.shown.id); } }
@@ -1741,6 +1748,26 @@ component MessageRow inherits Rectangle {
                 }
             }
         }
+    }
+    // A small box to tick messages, then delete or save them all at once
+    // from the menu ("Delete N checked", "Save N checked…"). Faint, and only on hover, once something
+    // is ticked, or on messages ticked: it doesn't change the row's size.
+    Rectangle {
+        visible: !root.item.notice && (root.item.mine || root.can-moderate || (root.item.media > 0 && root.item.media < 5)) && (area.has-hover || box-ta.has-hover || root.item.checked || root.checked-count > 0);
+        x: root.width - 24px;
+        y: root.item.first ? 12px : 4px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.item.checked ? Theme.danger : Theme.muted;
+        background: root.item.checked ? Theme.danger : transparent;
+        opacity: root.item.checked || box-ta.has-hover ? 1 : 0.4;
+        accessible-role: checkbox;
+        accessible-checked: root.item.checked;
+        accessible-label: "Check, to delete or save with others";
+        if root.item.checked: Text { text: "✓"; font-size: 10px; color: white; horizontal-alignment: center; vertical-alignment: center; }
+        box-ta := TouchArea { mouse-cursor: pointer; clicked => { root.action("check", root.item.id); } }
     }
 }
 
@@ -2348,6 +2375,7 @@ component MessageSheet inherits Rectangle {
     callback close();
     property <bool> links-open;
     property <bool> mod-open;
+    in property <int> checked-count;
     function run(a: string) { root.action(a, root.item.id); root.close(); }
     background: #00000099;
     TouchArea { clicked => { root.close(); } }
@@ -2429,7 +2457,11 @@ component MessageSheet inherits Rectangle {
                         if Prefs.menu-block && !root.item.mine && !root.item.notice: SheetRow { text: "Block " + root.item.menu-name; clicked => { root.run("block"); } }
                         if Prefs.menu-source: SheetRow { text: "Show source"; clicked => { root.run("source"); } }
                         if !root.item.mine && root.can-moderate && !root.item.notice: SheetRow { text: "Moderate " + root.item.menu-name + " ›"; danger: true; clicked => { root.mod-open = true; } }
+                        if (root.item.mine || root.can-moderate || (root.item.media > 0 && root.item.media < 5)) && !root.item.notice: SheetRow { text: root.item.checked ? "Uncheck" : "Check (to save or delete several)"; clicked => { root.run("check"); } }
                         if (root.item.mine || root.can-moderate) && !root.item.notice: SheetRow { text: "Delete"; danger: true; clicked => { root.run("delete"); } }
+                        if root.checked-count > 0: SheetRow { text: "Save " + root.checked-count + " checked"; clicked => { root.run("save-checked"); } }
+                        if root.checked-count > 0: SheetRow { text: "Delete " + root.checked-count + " checked"; danger: true; clicked => { root.run("delete-checked"); } }
+                        if root.checked-count > 0: SheetRow { text: "Uncheck all"; clicked => { root.run("uncheck-all"); } }
                     }
                 }
             }
@@ -2629,6 +2661,8 @@ export component AppWindow inherits Window {
     in property <string> reply-label;
     in-out property <string> editing;
     in-out property <bool> stick-bottom: true;
+    // Messages ticked in the open room, to delete together.
+    in-out property <int> checked-count: 0;
     // "Bob is typing…" for the open room, or "".
     in property <string> typing-text;
     // Offered while typing @name or :emoji (kind 0 person, 1 emoji).
@@ -3645,6 +3679,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     can-moderate: root.can-moderate;
+                                    checked-count: root.checked-count;
                                     room-id: root.current-room;
                                     quick-reactions: root.quick-reactions;
                                     pick-reaction => { root.emoji-for = m.id; root.emoji-search(""); root.emoji-open = true; }
@@ -4381,6 +4416,7 @@ export component AppWindow inherits Window {
                                     item: m;
                                     list: "t";
                                     can-moderate: root.can-moderate;
+                                    checked-count: root.checked-count;
                                     room-id: root.current-room;
                                     quick-reactions: root.quick-reactions;
                                     pick-reaction => { root.emoji-for = m.id; root.emoji-search(""); root.emoji-open = true; }
@@ -5050,6 +5086,7 @@ export component AppWindow inherits Window {
 
         if root.sheet-open: MessageSheet {
             item: root.sheet-item;
+            checked-count: root.checked-count;
             can-moderate: root.can-moderate;
             room-id: root.current-room;
             quick-reactions: root.quick-reactions;

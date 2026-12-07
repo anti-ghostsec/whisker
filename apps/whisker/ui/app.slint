@@ -3111,6 +3111,7 @@ export component AppWindow inherits Window {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
+    callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
     callback set-twin-keys(bool);
@@ -5027,6 +5028,7 @@ export component AppWindow inherits Window {
             set-show-hidden(b) => { root.set-show-hidden(b); }
             set-collapse-notices(b) => { root.set-collapse-notices(b); }
             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
+            set-utc-times(b) => { root.set-utc-times(b); }
             set-typst(b) => { root.set-typst(b); }
             set-forward-as-is(b) => { root.set-forward-as-is(b); }
             set-twin-keys(b) => { root.set-twin-keys(b); }
@@ -5952,7 +5954,7 @@ export component AppWindow inherits Window {
             dismiss => { root.clear-open = false; }
             Text { text: root.clear-own ? "Clear my messages" : "Clear messages"; font-size: 18px; font-weight: 800; color: Theme.text; }
             Text {
-                text: (root.clear-own ? "Deletes the messages you sent in " : "Deletes messages in ") + root.current-room-name + " for everyone, newest first. Their text is gone from the server and every app; this can't be undone. " + (root.clear-own ? "Other people's messages stay; the numbers count yours only." : "Room events (joins, renames) stay.") + (root.files-deleted-too ? " Files you sent are removed from your server for everyone they were shared with; copies other servers already fetched, or people saved, can't be removed." : "");
+                text: (root.clear-own ? "Deletes the messages you sent in " : "Deletes messages in ") + root.current-room-name + " for everyone, newest first. Their text is gone from the server and every app; this can't be undone. " + (root.clear-own ? "Other people's messages stay; the numbers count yours only." : "Room events (joins, renames) stay.") + " Bookmarked messages stay too; delete them one by one." + (root.files-deleted-too ? " Files you sent are removed from your server for everyone they were shared with; copies other servers already fetched, or people saved, can't be removed." : "");
                 color: Theme.muted; font-size: 12px; wrap: word-wrap;
             }
             HorizontalLayout {

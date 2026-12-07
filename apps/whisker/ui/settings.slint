@@ -45,6 +45,14 @@ export struct AccountForm {
     style-stop: bool,
     style-uk: bool,
     style-nose: bool,
+    // Its "ok", "thanks" and "yeah" (indexes), smileys as emoji, "…",
+    // and no exclamation marks.
+    style-ok: int,
+    style-thanks: int,
+    style-yes: int,
+    style-emoji: bool,
+    style-ellipsis: bool,
+    style-calm: bool,
 }
 
 // One of an account's sessions (logins), for the account page.
@@ -161,6 +169,31 @@ component Toggle inherits HorizontalLayout {
     Switch { checked <=> root.checked; }
 }
 
+// A switch showing `checked` even after it was flipped by hand (a flip
+// would otherwise cut it loose, and the next account's page showed it).
+component StyleSwitch inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled(bool);
+    spacing: 8px;
+    Text { text: root.text; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+    sw := Switch { checked: root.checked; toggled => { root.toggled(self.checked); } }
+    changed checked => { sw.checked = root.checked; }
+}
+
+// A pick from a list, likewise always showing `index`.
+component StylePick inherits Field {
+    in property <[string]> model;
+    in property <int> index;
+    callback picked(int);
+    cb := ComboBox {
+        model: root.model;
+        current-index: root.index;
+        selected => { root.picked(self.current-index); }
+    }
+    changed index => { cb.current-index = root.index; }
+}
+
 component Number inherits HorizontalLayout {
     in property <string> text;
     in property <string> hint;
@@ -189,7 +222,9 @@ component UpSwitch inherits HorizontalLayout {
         Text { text: root.text; wrap: word-wrap; color: Theme.text; }
         if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
     }
-    Switch { checked: root.checked; toggled => { root.toggled(self.checked); } }
+    sw := Switch { checked: root.checked; toggled => { root.toggled(self.checked); } }
+    // Shows `checked` even after a flip by hand cut the switch loose.
+    changed checked => { sw.checked = root.checked; }
 }
 
 component UpNumber inherits HorizontalLayout {
@@ -295,6 +330,7 @@ component GeneralPage inherits VerticalLayout {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
+    callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
     callback set-twin-keys(bool);
@@ -495,6 +531,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.typst;
                 toggled => { root.set-typst(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Show times in UTC"; color: Theme.text; }
+                Text {
+                    text: "Message times, days and the room list use UTC instead of your time zone (on by default), so a screenshot doesn't show where you are. Others never see your time zone either way.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.utc-times;
+                toggled => { root.set-utc-times(self.checked); }
             }
         }
         // Only Android stops screenshots.
@@ -1238,13 +1290,11 @@ component AccountPage inherits VerticalLayout {
     if !root.account.is-agent: Card {
         title: "Writing style";
         subtitle: "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
-        Field {
+        StylePick {
             label: "This account writes";
-            ComboBox {
-                model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];
-                current-index: root.account.style-mode;
-                selected => { root.profile-edit("writing", root.account.id, "mode\n" + self.current-index); }
-            }
+            model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];
+            index: root.account.style-mode;
+            picked(i) => { root.profile-edit("writing", root.account.id, "mode\n" + i); }
         }
         if root.account.style-mode == 1: Text {
             text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
@@ -1252,34 +1302,37 @@ component AccountPage inherits VerticalLayout {
         }
         if root.account.style-mode == 2: VerticalLayout {
             spacing: 8px;
-            Field {
+            StylePick {
                 label: "Laughs as";
-                ComboBox {
-                    model: ["haha", "hehe", "lol", "lmao"];
-                    current-index: root.account.style-laugh;
-                    selected => { root.profile-edit("writing", root.account.id, "laugh\n" + self.current-index); }
-                }
+                model: ["haha", "hehe", "lol", "lmao", "hahaha", "heh", "lmfao", "ahah"];
+                index: root.account.style-laugh;
+                picked(i) => { root.profile-edit("writing", root.account.id, "laugh\n" + i); }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Starts sentences in lowercase"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { checked: root.account.style-lower; toggled => { root.profile-edit("writing", root.account.id, "lower\n" + (self.checked ? "1" : "0")); } }
+            StylePick {
+                label: "Says ok as";
+                model: ["ok", "okay", "k"];
+                index: root.account.style-ok;
+                picked(i) => { root.profile-edit("writing", root.account.id, "ok\n" + i); }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Ends messages with a full stop"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { checked: root.account.style-stop; toggled => { root.profile-edit("writing", root.account.id, "stop\n" + (self.checked ? "1" : "0")); } }
+            StylePick {
+                label: "Says thanks as";
+                model: ["thanks", "thx", "ty", "thank you"];
+                index: root.account.style-thanks;
+                picked(i) => { root.profile-edit("writing", root.account.id, "thanks\n" + i); }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "British spelling (colour, realise)"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { checked: root.account.style-uk; toggled => { root.profile-edit("writing", root.account.id, "uk\n" + (self.checked ? "1" : "0")); } }
+            StylePick {
+                label: "Says yes as";
+                model: ["yeah", "yep", "yes", "yup"];
+                index: root.account.style-yes;
+                picked(i) => { root.profile-edit("writing", root.account.id, "yes\n" + i); }
             }
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Smileys with a nose :-)"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                Switch { checked: root.account.style-nose; toggled => { root.profile-edit("writing", root.account.id, "nose\n" + (self.checked ? "1" : "0")); } }
-            }
+            StyleSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
+            StyleSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
             HorizontalLayout {
                 alignment: start;
                 Btn { text: "Shuffle"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
@@ -1913,6 +1966,7 @@ export component SettingsPage inherits Rectangle {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-allow-screenshots(bool);
+    callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
     callback set-twin-keys(bool);
@@ -2041,6 +2095,7 @@ export component SettingsPage inherits Rectangle {
                             set-show-hidden(b) => { root.set-show-hidden(b); }
                             set-collapse-notices(b) => { root.set-collapse-notices(b); }
                             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
+                            set-utc-times(b) => { root.set-utc-times(b); }
                             set-typst(b) => { root.set-typst(b); }
                             set-forward-as-is(b) => { root.set-forward-as-is(b); }
                             set-twin-keys(b) => { root.set-twin-keys(b); }

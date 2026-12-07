@@ -411,9 +411,29 @@ struct Ctl {
     uploading: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-fn local(ts: MilliSecondsSinceUnixEpoch) -> Option<chrono::DateTime<chrono::Local>> {
+/// Times shown in UTC, not this device's time zone (Settings → Privacy):
+/// a screenshot then doesn't tell where you are.
+pub(crate) static UTC_TIMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// The zone times are shown in: UTC, or this device's.
+fn shown_zone() -> chrono::FixedOffset {
+    if UTC_TIMES.load(std::sync::atomic::Ordering::Relaxed) {
+        chrono::FixedOffset::east_opt(0).expect("UTC")
+    } else {
+        *chrono::Local::now().offset()
+    }
+}
+
+/// `ts` in the zone times are shown in.
+fn local(ts: MilliSecondsSinceUnixEpoch) -> Option<chrono::DateTime<chrono::FixedOffset>> {
     let ms: i64 = ts.get().into();
-    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&chrono::Local))
+    let t = chrono::DateTime::from_timestamp_millis(ms)?;
+    Some(if UTC_TIMES.load(std::sync::atomic::Ordering::Relaxed) { t.fixed_offset() } else { t.with_timezone(&chrono::Local).fixed_offset() })
+}
+
+/// Today's date where times are shown.
+fn today() -> chrono::NaiveDate {
+    chrono::Utc::now().with_timezone(&shown_zone()).date_naive()
 }
 
 pub(crate) fn fmt_time(ts: MilliSecondsSinceUnixEpoch) -> String {
@@ -423,7 +443,7 @@ pub(crate) fn fmt_time(ts: MilliSecondsSinceUnixEpoch) -> String {
 /// "14:05" today, "Mon" this week, "12 Oct" before that.
 fn fmt_when(ts: MilliSecondsSinceUnixEpoch) -> String {
     let Some(t) = local(ts) else { return String::new() };
-    match (chrono::Local::now().date_naive() - t.date_naive()).num_days() {
+    match (today() - t.date_naive()).num_days() {
         0 => t.format("%H:%M").to_string(),
         1..=6 => t.format("%a").to_string(),
         _ => t.format("%-d %b").to_string(),
@@ -441,7 +461,7 @@ fn is_listed_file(m: &HistoryItem) -> bool {
 /// Divider text for a day: "Today", "Yesterday", "Monday 12 October".
 fn day_label(ts: MilliSecondsSinceUnixEpoch) -> String {
     let Some(t) = local(ts) else { return String::new() };
-    match (chrono::Local::now().date_naive() - t.date_naive()).num_days() {
+    match (today() - t.date_naive()).num_days() {
         0 => "Today".into(),
         1 => "Yesterday".into(),
         _ => t.format("%A %-d %B %Y").to_string(),
@@ -451,7 +471,7 @@ fn day_label(ts: MilliSecondsSinceUnixEpoch) -> String {
 /// When a session was last seen: "Today 14:02", "Yesterday 09:15", "3 March 2026".
 fn seen_label(ts: MilliSecondsSinceUnixEpoch) -> String {
     let Some(t) = local(ts) else { return String::new() };
-    match (chrono::Local::now().date_naive() - t.date_naive()).num_days() {
+    match (today() - t.date_naive()).num_days() {
         0 => t.format("today %H:%M").to_string(),
         1 => t.format("yesterday %H:%M").to_string(),
         _ => t.format("%-d %B %Y").to_string(),
@@ -7723,7 +7743,9 @@ impl Ctl {
     }
 
     async fn clear_messages(&self, n: i32) {
-        let Some((_, room)) = self.current_room().await else { return };
+        let Some((key, room)) = self.current_room().await else { return };
+        // Bookmarked messages stay: they go only when deleted one by one.
+        let keep: HashSet<String> = self.bookmarks_of(key.0).into_iter().filter(|b| !b.removed && b.room == key.1.as_str()).map(|b| b.event).collect();
         // Decided here, not by what the dialog said: only your own unless
         // the room lets you delete other people's.
         let own = match clear_rights(&room).await {
@@ -7739,7 +7761,7 @@ impl Ctl {
         self.status(format!("Clearing {what}…"));
         let me = self.clone();
         let limit = usize::try_from(n).ok().filter(|n| *n > 0);
-        match timeline::clear_room(&room, limit, own.as_deref(), move |done| me.status(format!("Clearing {what}… {done} deleted"))).await {
+        match timeline::clear_room(&room, limit, own.as_deref(), &keep, move |done| me.status(format!("Clearing {what}… {done} deleted"))).await {
             Ok((done, 0)) => self.status(format!("Deleted {done} {of}.")),
             Ok((done, failed)) => self.status(format!("Deleted {done} {of}; {failed} couldn't be deleted.")),
             Err(e) => self.status(format!("Couldn't clear messages: {e:#}")),
@@ -8303,6 +8325,20 @@ impl Ctl {
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_collapse_notices(on);
         }
+    }
+
+    fn set_utc_times(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.utc_times = on;
+        let _ = st.save(self.mgr.data_dir());
+        drop(st);
+        UTC_TIMES.store(on, std::sync::atomic::Ordering::Relaxed);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_utc_times(on);
+        }
+        self.schedule_rooms();
+        let c = self.clone();
+        self.spawn(async move { c.show_messages().await });
     }
 
     fn set_show_hidden(&self, on: bool) {
@@ -9091,6 +9127,12 @@ impl Ctl {
                         style_stop: acct_writing.own.as_ref().is_some_and(|o| o.full_stop),
                         style_uk: acct_writing.own.as_ref().is_some_and(|o| o.british),
                         style_nose: acct_writing.own.as_ref().is_some_and(|o| o.nose),
+                        style_ok: acct_writing.own.as_ref().and_then(|o| o.ok.as_deref()).and_then(|l| writing::OKS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
+                        style_thanks: acct_writing.own.as_ref().and_then(|o| o.thanks.as_deref()).and_then(|l| writing::THANKS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
+                        style_yes: acct_writing.own.as_ref().and_then(|o| o.yes.as_deref()).and_then(|l| writing::YESES.iter().position(|x| *x == l)).unwrap_or(0) as i32,
+                        style_emoji: acct_writing.own.as_ref().is_some_and(|o| o.emoji),
+                        style_ellipsis: acct_writing.own.as_ref().is_some_and(|o| o.ellipsis),
+                        style_calm: acct_writing.own.as_ref().is_some_and(|o| o.calm),
                     }
                 }
                 None => AccountForm::default(),
@@ -10127,6 +10169,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_show_hidden(prefs.show_hidden);
     ui.global::<Prefs>().set_collapse_notices(prefs.collapse_notices);
     ui.global::<Prefs>().set_allow_screenshots(prefs.allow_screenshots);
+    ui.global::<Prefs>().set_utc_times(prefs.utc_times);
+    UTC_TIMES.store(prefs.utc_times, std::sync::atomic::Ordering::Relaxed);
     ui.global::<Prefs>().set_typst(prefs.typst);
     ui.global::<Prefs>().set_forward_as_is(prefs.forward_as_is);
     ui.global::<Prefs>().set_twin_keys(prefs.twin_keys);
@@ -10556,6 +10600,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_set_allow_screenshots(move |b| c.set_allow_screenshots(b));
+        let c = ctl.clone();
+        ui.on_set_utc_times(move |b| c.set_utc_times(b));
     }
     // Android: the apps files may go to, and the sheet that offers them.
     #[cfg(target_os = "android")]

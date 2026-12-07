@@ -290,6 +290,24 @@ pub struct Style {
     /// Smileys with a nose (":-)").
     #[serde(default)]
     pub nose: bool,
+    /// "ok" as: one of [`OKS`] (`None`: "ok").
+    #[serde(default)]
+    pub ok: Option<String>,
+    /// "thanks" as: one of [`THANKS`] (`None`: "thanks").
+    #[serde(default)]
+    pub thanks: Option<String>,
+    /// "yeah" as: one of [`YESES`] (`None`: "yeah").
+    #[serde(default)]
+    pub yes: Option<String>,
+    /// Smileys as emoji (🙂), not drawn with marks.
+    #[serde(default)]
+    pub emoji: bool,
+    /// "…" (one character) rather than "...".
+    #[serde(default)]
+    pub ellipsis: bool,
+    /// No exclamation marks: "great!" → "great.".
+    #[serde(default)]
+    pub calm: bool,
 }
 
 /// Your own list (Settings → Spelling): words changed as they're sent,
@@ -352,22 +370,57 @@ impl AccountWriting {
 }
 
 /// What an account's laughter can be.
-pub const LAUGHS: [&str; 4] = ["haha", "hehe", "lol", "lmao"];
+pub const LAUGHS: [&str; 8] = ["haha", "hehe", "lol", "lmao", "hahaha", "heh", "lmfao", "ahah"];
+/// What "ok", "thanks" and "yeah" can be.
+pub const OKS: [&str; 3] = ["ok", "okay", "k"];
+pub const THANKS: [&str; 4] = ["thanks", "thx", "ty", "thank you"];
+pub const YESES: [&str; 4] = ["yeah", "yep", "yes", "yup"];
+
+/// The account's own word for `canon` ("ok", "thanks", "yeah"), if it has one.
+fn voiced<'a>(style: &'a Style, canon: &str) -> Option<&'a str> {
+    match canon {
+        "ok" => style.ok.as_deref(),
+        "thanks" => style.thanks.as_deref(),
+        "yeah" => style.yes.as_deref(),
+        _ => None,
+    }
+}
+
+/// A plain smiley as an emoji.
+fn smiley_emoji(e: &str) -> &'static str {
+    match e {
+        ":)" => "🙂",
+        ":(" => "🙁",
+        ":D" => "😄",
+        ";)" => "😉",
+        ":P" => "😛",
+        ":/" => "😕",
+        ":|" => "😐",
+        _ => "😮",
+    }
+}
 
 impl Style {
     /// The plain form everyone shares.
-    pub const PLAIN: Style = Style { laugh: None, lowercase: false, full_stop: false, british: false, nose: false };
+    pub const PLAIN: Style = Style { laugh: None, lowercase: false, full_stop: false, british: false, nose: false, ok: None, thanks: None, yes: None, emoji: false, ellipsis: false, calm: false };
 
     /// Habits picked at random, for an account of its own.
     pub fn random() -> Style {
-        let mut b = [0u8; 5];
+        let mut b = [0u8; 11];
         getrandom::fill(&mut b).expect("the system's random numbers");
+        let pick = |list: &[&str], r: u8| Some(list[r as usize % list.len()].to_owned());
         Style {
-            laugh: Some(LAUGHS[b[0] as usize % LAUGHS.len()].to_owned()),
+            laugh: pick(&LAUGHS, b[0]),
             lowercase: b[1] % 3 == 0,
             full_stop: b[2] % 3 == 0,
             british: b[3] % 2 == 0,
             nose: b[4] % 4 == 0,
+            ok: pick(&OKS, b[5]),
+            thanks: pick(&THANKS, b[6]),
+            yes: pick(&YESES, b[7]),
+            emoji: b[8] % 4 == 0,
+            ellipsis: b[9] % 3 == 0,
+            calm: b[10] % 4 == 0,
         }
     }
 }
@@ -443,6 +496,7 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
     let mut words: Vec<String> = pieces
         .iter()
         .map(|p| match unify.then(|| emoticon(p).or_else(|| CANON_SMILEYS.iter().find(|s| **s == p.as_str()).copied())).flatten() {
+            Some(e) if style.emoji => smiley_emoji(e).to_owned(),
             Some(e) if style.nose => format!("{}-{}", &e[..1], &e[1..]),
             Some(e) => e.to_owned(),
             None if untouchable(p) => p.clone(),
@@ -460,6 +514,7 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
                 .then(|| UNIFY_PAIRS.iter().find(|(x, y, _)| a.1.eq_ignore_ascii_case(x) && b.1.eq_ignore_ascii_case(y)))
                 .flatten();
             if let Some((_, _, to)) = hit {
+                let to = voiced(style, to).unwrap_or(to);
                 words[i] = format!("{}{}{}", a.0, same_case(&a.1, to), b.2);
                 words.remove(i + 1);
                 spaces.remove(i + 1);
@@ -477,6 +532,24 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
                 pieces.remove(i);
             } else {
                 i += 1;
+            }
+        }
+        // "…" for a style that uses it (never in links and the like).
+        if style.ellipsis {
+            for (w, p) in words.iter_mut().zip(&pieces) {
+                if !untouchable(p) {
+                    *w = w.replace("...", "…");
+                }
+            }
+        }
+        // A calm style has no exclamation marks.
+        if style.calm {
+            for (w, p) in words.iter_mut().zip(&pieces) {
+                let base = w.trim_end_matches('!');
+                if untouchable(p) || base.len() == w.len() || base.is_empty() || base.ends_with('?') {
+                    continue;
+                }
+                *w = if base.ends_with('.') { base.to_owned() } else { format!("{base}.") };
             }
         }
         // Each sentence starts with a capital (or, for a lowercase style,
@@ -576,6 +649,11 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String 
         .then(|| FIXES.iter().find(|(a, _)| *a == lower).copied())
         .flatten()
         .or_else(|| unify.then(|| UNIFY.iter().find(|(a, _)| *a == lower).copied().or_else(spelling)).flatten());
+    // The account's own "okay", "thx", "yep"…
+    let canon = found.map_or(lower.as_str(), |(_, to)| to);
+    if unify && let Some(v) = voiced(style, canon) {
+        return format!("{before}{}{after}", same_case(&word, v));
+    }
     match found {
         // A lone "I" stays capital; "Im" → "I'm".
         Some((_, to)) => format!("{before}{}{after}", if to.starts_with("I") && lower.starts_with('i') { to.to_owned() } else { same_case(&word, to) }),
@@ -880,7 +958,7 @@ mod tests {
 
     #[test]
     fn an_account_can_write_its_own_way() {
-        let own = Style { laugh: Some("hehe".into()), lowercase: true, full_stop: true, british: true, nose: true };
+        let own = Style { laugh: Some("hehe".into()), lowercase: true, full_stop: true, british: true, nose: true, ..Style::PLAIN };
         let o = |t: &str| tidy_(t, false, Some(&own));
         assert_eq!(o("Hahaha that color is great :) lmao"), "hehe that colour is great :-) hehe");
         assert_eq!(o("Sure. See you later"), "sure. see you later.");
@@ -891,6 +969,17 @@ mod tests {
         assert_ne!(plain, o("hahaha the colour is nice."));
         // Styles picked at random vary.
         assert!((0..40).map(|_| Style::random()).collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    fn more_habits_of_its_own() {
+        let own = Style { ok: Some("okay".into()), thanks: Some("thx".into()), yes: Some("yep".into()), emoji: true, ellipsis: true, calm: true, laugh: Some("lmfao".into()), ..Style::PLAIN };
+        let o = |t: &str| tidy_(t, false, Some(&own));
+        assert_eq!(o("ok thank you! yeah :)"), "Okay thx. Yep 🙂");
+        assert_eq!(o("k, ty... great!!! really?!"), "Okay, thx… great. Really?!");
+        assert_eq!(o("haha"), "Lmfao");
+        // Links keep their marks.
+        assert_eq!(o("see https://a.org/x...!"), "See https://a.org/x...!");
     }
 
     #[test]

@@ -1814,7 +1814,8 @@ pub async fn forward(
 ///
 /// With `only`, just that person's messages are deleted and counted (what
 /// someone who can't delete others' messages clears: their own).
-pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>, progress: impl Fn(usize)) -> Result<(usize, usize)> {
+/// Messages in `keep` (bookmarked ones) stay, and don't count.
+pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>, keep: &std::collections::HashSet<String>, progress: impl Fn(usize)) -> Result<(usize, usize)> {
     let limit = limit.unwrap_or(usize::MAX);
     let (mut done, mut failed) = (0usize, 0usize);
     let mut from: Option<String> = None;
@@ -1847,6 +1848,9 @@ pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>
                 continue;
             }
             let Some(id) = ev.event_id() else { continue };
+            if keep.contains(id.as_str()) {
+                continue;
+            }
             // Our own files go from the server too (anoncat).
             let files = crate::anoncat::files_of(room, ev).await;
             match room.redact(id, None, None).await {

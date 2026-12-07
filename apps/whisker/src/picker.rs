@@ -342,7 +342,10 @@ fn list(dir: &Path, exts: &[String]) -> Vec<(PathBuf, bool, String)> {
     files.sort_by(|a, b| b.0.cmp(&a.0));
     let mut out: Vec<(PathBuf, bool, String)> = dirs.into_iter().map(|(_, p)| (p, true, String::new())).collect();
     out.extend(files.into_iter().map(|(m, p, len)| {
-        let when = m.map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%-d %b %Y %H:%M").to_string()).unwrap_or_default();
+        let when = m.map(|t| {
+            let t = chrono::DateTime::<chrono::Utc>::from(t);
+            if crate::UTC_TIMES.load(std::sync::atomic::Ordering::Relaxed) { t.format("%-d %b %Y %H:%M UTC").to_string() } else { t.with_timezone(&chrono::Local).format("%-d %b %Y %H:%M").to_string() }
+        }).unwrap_or_default();
         (p, false, format!("{}  ·  {when}", size(len)))
     }));
     out

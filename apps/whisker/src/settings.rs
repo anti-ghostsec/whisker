@@ -61,6 +61,10 @@ pub struct AppSettings {
     /// picture show Whisker (off: the screen stays blank in all of them).
     #[serde(default)]
     pub allow_screenshots: bool,
+    /// Times shown in UTC instead of this device's time zone, so a
+    /// screenshot doesn't tell where you are. On by default.
+    #[serde(default = "yes")]
+    pub utc_times: bool,
     /// Android: the apps (package names) files may go to, when shared or
     /// opened elsewhere. Empty: any app that takes files.
     #[serde(default)]

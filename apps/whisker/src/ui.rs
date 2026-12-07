@@ -463,6 +463,8 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     // Videos are sized by this setting.
     (r.item.media.as_ref().is_some_and(|m| m.kind == MediaKind::Video) && LARGE_VIDEOS.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
     r.frames.as_ref().map(|f| (f.0.len(), f.1)).hash(&mut h);
+    // The time shown follows this setting.
+    crate::UTC_TIMES.load(std::sync::atomic::Ordering::Relaxed).hash(&mut h);
     loaded(&r.item.sender_avatar).hash(&mut h);
     whisker_core::secure::was_sealed(&r.item.event_id).hash(&mut h);
     r.link_card.as_ref().map(|c| (c.state, &c.title, &c.description, c.picture.as_ref().map(|p| (p.width(), p.height())))).hash(&mut h);

@@ -41,7 +41,7 @@ impl Ctl {
         }
     }
 
-    fn bookmarks_of(&self, account: AccountId) -> Vec<Bookmark> {
+    pub(crate) fn bookmarks_of(&self, account: AccountId) -> Vec<Bookmark> {
         self.st.lock().unwrap().bookmarks.get(&account).cloned().unwrap_or_default()
     }
 
@@ -262,7 +262,7 @@ impl Ctl {
     /// index in `LAUGHS`), "lower", "stop", "uk", "nose" ("1"/"0"), or
     /// "shuffle" (new habits at random).
     pub(crate) async fn set_account_writing(&self, id: String, what: String, value: String) {
-        use crate::writing::{AccountWriting, LAUGHS, Style, VAULT_KEY};
+        use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, YESES};
         let Ok(id) = id.parse::<AccountId>() else { return };
         let Some(a) = self.mgr.accounts().await.into_iter().find(|a| a.id == id) else { return };
         let on = value == "1";
@@ -277,6 +277,12 @@ impl Ctl {
                 "stop" => own.full_stop = on,
                 "uk" => own.british = on,
                 "nose" => own.nose = on,
+                "ok" => own.ok = value.parse::<usize>().ok().and_then(|i| OKS.get(i)).map(|l| (*l).to_owned()),
+                "thanks" => own.thanks = value.parse::<usize>().ok().and_then(|i| THANKS.get(i)).map(|l| (*l).to_owned()),
+                "yes" => own.yes = value.parse::<usize>().ok().and_then(|i| YESES.get(i)).map(|l| (*l).to_owned()),
+                "emoji" => own.emoji = on,
+                "ellipsis" => own.ellipsis = on,
+                "calm" => own.calm = on,
                 "shuffle" => *own = Style::random(),
                 _ => return,
             }

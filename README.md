@@ -6,6 +6,11 @@ A Matrix chat app for Linux, Windows and Android, written in Rust.
 
 Whisker keeps all your accounts signed in at once, on any server, inside an encrypted vault. Alt accounts can sit in a hidden vault that only opens with its own passphrase.
 
+![A group chat in Whisker](docs/screenshots/chat.png)
+
+| ![Creating a vault](docs/screenshots/unlock.png) | ![Settings](docs/screenshots/settings.png) |
+|---|---|
+
 ## Download
 
 Get the latest build from [Releases](https://github.com/anti-ghostsec/whisker/releases/latest): `whisker-windows-x86_64-setup.exe`, `whisker-linux-x86_64.tar.gz` or `whisker.apk`. Whisker updates itself after that, and only installs files signed with its own key.

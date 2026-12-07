@@ -2685,6 +2685,16 @@ impl Ctl {
         loaded(self) && self.scroll_to(key, &m.event_id).await
     }
 
+    /// Asks the server to delete our files from a message just deleted, in
+    /// the background (anoncat; elsewhere there are none).
+    fn delete_files(&self, room: &matrix_sdk::Room, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
+        let client = room.client();
+        self.spawn(async move { whisker_core::anoncat::delete_files(&client, &files).await });
+    }
+
     /// A message that isn't in the loaded part of the room, on its own.
     async fn show_message_alone(&self, room: &matrix_sdk::Room, target: OwnedEventId) {
         let locks = self.locks.load(std::sync::atomic::Ordering::SeqCst);
@@ -3252,9 +3262,11 @@ impl Ctl {
             (Ok(pl), Some(me)) => (pl.user_can_kick(me) || pl.user_can_ban(me), pl.user_can_redact_event_of_other(me)),
             _ => (false, false),
         };
+        let files_go = whisker_core::anoncat::deletes_files(&client);
         self.ui(move |u| {
             u.set_can_moderate(can_moderate);
             u.set_can_delete_others(can_delete_others);
+            u.set_files_deleted_too(files_go);
         });
         self.refresh_rooms().await;
 
@@ -5827,8 +5839,13 @@ impl Ctl {
                     u.set_draft(s(body));
                 });
             }
-            "delete" => match room.redact(&m.event_id, None, None).await {
+            "delete" => {
+                // Our own message's files, read before deleting empties it,
+                // so the server can delete them too (anoncat).
+                let files = if m.sender == room.own_user_id() { whisker_core::anoncat::own_files(&room, &m.event_id).await } else { Vec::new() };
+                match room.redact(&m.event_id, None, None).await {
                 Ok(_) => {
+                    self.delete_files(&room, files);
                     let n = {
                         let mut st = self.st.lock().unwrap();
                         st.checked.remove(&m.event_id);
@@ -5838,7 +5855,8 @@ impl Ctl {
                     self.remove_message(&key, &m.event_id)
                 }
                 Err(e) => self.status(format!("Couldn't delete: {e}")),
-            },
+                }
+            }
             "bookmark" => self.toggle_bookmark(&key, &m).await,
             // The small box on a message: ticked or not.
             "check" => {
@@ -5876,8 +5894,12 @@ impl Ctl {
                 let mut gone = Vec::new();
                 let mut failed = None;
                 for id in ids {
+                    let files = if self.find(&key, id.as_str()).is_some_and(|m| m.sender == me) { whisker_core::anoncat::own_files(&room, &id).await } else { Vec::new() };
                     match room.redact(&id, None, None).await {
-                        Ok(_) => gone.push(id),
+                        Ok(_) => {
+                            self.delete_files(&room, files);
+                            gone.push(id)
+                        }
                         Err(e) => failed = Some(e.to_string()),
                     }
                 }

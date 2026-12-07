@@ -304,12 +304,15 @@ pub fn blocks(body: &str) -> ModelRc<Block> {
     let v: Vec<Block> = format::merged(body)
         .into_iter()
         .map(|l| {
-            // Paragraphs and quotes with web links: the links clickable.
-            let rich = matches!(l.kind, format::Kind::Text | format::Kind::Quote)
-                .then(|| format::linked_markdown(&l.source))
-                .flatten()
-                .and_then(|md| slint::StyledText::from_markdown(&md).ok());
-            Block { kind: l.kind as i32, plain: s(&l.source), linked: rich.is_some(), rich: rich.unwrap_or_default() }
+            // Paragraphs and quotes: bold, italic, code and struck-out text
+            // drawn so, and web links clickable.
+            let (plain, rich) = match l.kind {
+                format::Kind::Text | format::Kind::Quote => format::styled(&l.source),
+                format::Kind::Heading => (format::styled(&l.source).0, None),
+                _ => (l.source, None),
+            };
+            let rich = rich.and_then(|md| slint::StyledText::from_markdown(&md).ok());
+            Block { kind: l.kind as i32, plain: s(&plain), linked: rich.is_some(), rich: rich.unwrap_or_default() }
         })
         .collect();
     ModelRc::new(VecModel::from(v))

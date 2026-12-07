@@ -22,19 +22,29 @@ pub struct Line {
 /// Splits a body into lines and blocks (no Slint types, so it's testable).
 pub fn split(body: &str) -> Vec<Line> {
     let mut out = Vec::new();
-    let mut code: Option<Vec<&str>> = None;
+    // An open code block: its lines, and how many backticks opened it.
+    let mut code: Option<(Vec<&str>, usize)> = None;
     for raw in body.lines() {
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") {
-            match code.take() {
-                Some(lines) => out.push(Line { kind: Kind::Code, source: lines.join("\n") }),
-                None => code = Some(Vec::new()),
+        let ticks = trimmed.len() - trimmed.trim_start_matches('`').len();
+        match code.as_mut() {
+            // Closed by a line of only backticks, at least as many.
+            Some((_, n)) if ticks >= *n && trimmed.trim_end().len() == ticks => {
+                let (lines, _) = code.take().unwrap_or_default();
+                out.push(Line { kind: Kind::Code, source: lines.join("\n") });
+                continue;
             }
-            continue;
-        }
-        if let Some(lines) = code.as_mut() {
-            lines.push(raw);
-            continue;
+            Some((lines, _)) => {
+                lines.push(raw);
+                continue;
+            }
+            // Opened by three or more, but not when a backtick follows on
+            // the line: ```like this``` is code in the line, not a block.
+            None if ticks >= 3 && !trimmed[ticks..].contains('`') => {
+                code = Some((Vec::new(), ticks));
+                continue;
+            }
+            None => {}
         }
         let line = if raw.trim().is_empty() {
             Line { kind: Kind::Blank, source: String::new() }
@@ -47,7 +57,7 @@ pub fn split(body: &str) -> Vec<Line> {
         };
         out.push(line);
     }
-    if let Some(lines) = code {
+    if let Some((lines, _)) = code {
         // Unclosed fence: still show it as code.
         out.push(Line { kind: Kind::Code, source: lines.join("\n") });
     }
@@ -64,13 +74,13 @@ pub fn split(body: &str) -> Vec<Line> {
 
 /// Lines merged into selectable blocks: consecutive text lines become one
 /// block (so a drag can cover a whole paragraph or list), likewise quotes.
-/// Inline Markdown markers are removed so the text reads cleanly.
+/// Their inline Markdown (bold, italic, code…) is kept, for [`styled`].
 pub fn merged(body: &str) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
     for l in split(body) {
         let source = match l.kind {
             Kind::Code => l.source,
-            _ => plain_inline(&l.source),
+            _ => prepared(&l.source),
         };
         match out.last_mut() {
             Some(prev) if prev.kind == l.kind && matches!(l.kind, Kind::Text | Kind::Quote) => {
@@ -84,8 +94,16 @@ pub fn merged(body: &str) -> Vec<Line> {
 }
 
 /// Markdown inline syntax to plain text: `[t](url)` → `t (url)`, list
-/// markers → bullets, and `**`, `__`, `~~` and backticks dropped.
+/// markers → bullets, and the markers of bold, italic, struck-out text and
+/// code dropped.
+#[cfg(test)]
 pub fn plain_inline(s: &str) -> String {
+    styled(&prepared(s)).0
+}
+
+/// List markers → bullets and `[t](url)` → `t (url)`; bold, italic and
+/// the like stay as written.
+fn prepared(s: &str) -> String {
     let mut line = s.to_owned();
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
@@ -108,10 +126,139 @@ pub fn plain_inline(s: &str) -> String {
         rest = &rest[end + 1..];
     }
     out.push_str(rest);
-    for m in ["**", "__", "~~", "`"] {
-        out = out.replace(m, "");
-    }
     out
+}
+
+/// A paragraph's inline Markdown (as people type it and other apps show
+/// it: **bold**, *italic*, ~~struck out~~, `code`), read the way Markdown
+/// reads it: as plain text, and as Markdown for a Slint `StyledText` with
+/// only those styles and web links, everything else shown as written.
+/// The second is `None` when there's nothing to style or link.
+pub fn styled(text: &str) -> (String, Option<String>) {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    // Only inline Markdown: what would start a block (a heading, list,
+    // quote, rule, code block) or be HTML, a Markdown link or an entity is
+    // escaped first, and every line stays a line.
+    let mut input = String::with_capacity(text.len() + 16);
+    for (n, line) in text.split('\n').enumerate() {
+        if n > 0 {
+            input.push_str("\\\n");
+        }
+        let body = line.trim_start_matches([' ', '\t']);
+        // Leading spaces kept as spaces, not as an indented code block.
+        for _ in 0..line.len() - body.len() {
+            input.push_str("&#32;");
+        }
+        let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let rule = body.chars().all(|c| matches!(c, '*' | '_' | '-' | '=' | ' '));
+        for (i, c) in body.char_indices() {
+            let first = i == 0;
+            let escape = match c {
+                '<' | '>' | '&' | '[' | ']' | '!' | '#' | '|' => true,
+                '-' | '+' | '=' => first,
+                '*' | '_' => first && (rule || body[1..].starts_with(' ')),
+                '~' => first && body.starts_with("~~~"),
+                '.' | ')' => digits > 0 && i == digits,
+                _ => false,
+            };
+            if escape {
+                input.push('\\');
+            }
+            input.push(c);
+        }
+    }
+    let (mut plain, mut rich, mut any) = (String::new(), String::new(), false);
+    // Text comes in pieces; links are looked for in all of it at once.
+    let mut pending = String::new();
+    let flush = |pending: &mut String, plain: &mut String, rich: &mut String, any: &mut bool| {
+        plain.push_str(pending);
+        *any |= push_linked(rich, pending);
+        pending.clear();
+    };
+    for ev in Parser::new_ext(&input, Options::ENABLE_STRIKETHROUGH) {
+        match ev {
+            Event::Text(t) => {
+                pending.push_str(&t);
+                continue;
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                flush(&mut pending, &mut plain, &mut rich, &mut any);
+                plain.push('\n');
+                rich.push_str("\\\n");
+                continue;
+            }
+            _ => flush(&mut pending, &mut plain, &mut rich, &mut any),
+        }
+        let marker = match ev {
+            Event::Code(t) => {
+                plain.push_str(&t);
+                // Fenced by more backticks than it has in a row.
+                let run = t.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+                let fence = "`".repeat(run + 1);
+                let pad = if t.starts_with(['`', ' ']) || t.ends_with(['`', ' ']) { " " } else { "" };
+                rich.push_str(&format!("{fence}{pad}{t}{pad}{fence}"));
+                any = true;
+                continue;
+            }
+            Event::Start(Tag::Strong) | Event::End(TagEnd::Strong) => "**",
+            Event::Start(Tag::Emphasis) | Event::End(TagEnd::Emphasis) => "*",
+            Event::Start(Tag::Strikethrough) | Event::End(TagEnd::Strikethrough) => "~~",
+            _ => continue,
+        };
+        rich.push_str(marker);
+        any = true;
+    }
+    flush(&mut pending, &mut plain, &mut rich, &mut any);
+    (plain, any.then_some(rich))
+}
+
+/// Adds `text` to Slint Markdown `out`: its web addresses as links,
+/// everything else escaped, so shown exactly as written. Whether it had a
+/// link.
+fn push_linked(out: &mut String, text: &str) -> bool {
+    fn plain(out: &mut String, t: &str) {
+        for (n, line) in t.split('\n').enumerate() {
+            if n > 0 {
+                // A hard line break: lines stay lines.
+                out.push_str("\\\n");
+            }
+            for c in line.chars() {
+                // Spaces starting a line stay spaces, not a code block.
+                if c == ' ' && (out.is_empty() || out.ends_with('\n') || out.ends_with("&#32;")) {
+                    out.push_str("&#32;");
+                    continue;
+                }
+                if c.is_ascii_punctuation() {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        }
+    }
+    let mut at = 0;
+    let mut any = false;
+    for r in link_ranges(text) {
+        // Shown exactly as it will open: the parsed address (look-alike
+        // letters in the name as punycode, `xn--…`). The link target is
+        // escaped too, so Markdown can't turn `&#64;` or the like into
+        // something else when it's clicked.
+        let Some(url) = clean_link(&text[r.clone()]) else { continue };
+        plain(out, &text[at..r.start]);
+        out.push('[');
+        plain(out, &url);
+        out.push_str("](<");
+        for c in url.chars() {
+            if c.is_ascii_punctuation() {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push_str(">)");
+        at = r.end;
+        any = true;
+    }
+    plain(out, &text[at..]);
+    any
 }
 
 /// Where the web addresses in `text` are: byte ranges, in order.
@@ -146,57 +293,6 @@ fn link_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// `text` as Markdown for a Slint `StyledText`, with its web addresses as
-/// links and everything else shown exactly as written (escaped). `None`
-/// when it has no links (it's then shown as plain, selectable text).
-pub fn linked_markdown(text: &str) -> Option<String> {
-    let ranges = link_ranges(text);
-    if ranges.is_empty() {
-        return None;
-    }
-    fn plain(out: &mut String, t: &str) {
-        for (n, line) in t.split('\n').enumerate() {
-            if n > 0 {
-                // A hard line break: lines stay lines.
-                out.push_str("\\\n");
-            }
-            // Leading spaces would make an indented code block.
-            let line = if out.is_empty() || out.ends_with('\n') { line.trim_start() } else { line };
-            for c in line.chars() {
-                if c.is_ascii_punctuation() {
-                    out.push('\\');
-                }
-                out.push(c);
-            }
-        }
-    }
-    let mut out = String::new();
-    let mut at = 0;
-    let mut any = false;
-    for r in ranges {
-        // Shown exactly as it will open: the parsed address (look-alike
-        // letters in the name as punycode, `xn--…`). The link target is
-        // escaped too, so Markdown can't turn `&#64;` or the like into
-        // something else when it's clicked.
-        let Some(url) = clean_link(&text[r.clone()]) else { continue };
-        plain(&mut out, &text[at..r.start]);
-        out.push('[');
-        plain(&mut out, &url);
-        out.push_str("](<");
-        for c in url.chars() {
-            if c.is_ascii_punctuation() {
-                out.push('\\');
-            }
-            out.push(c);
-        }
-        out.push_str(">)");
-        at = r.end;
-        any = true;
-    }
-    plain(&mut out, &text[at..]);
-    any.then_some(out)
-}
-
 /// A web address as it really is: parsed and written back out (the host
 /// in punycode when it has non-ASCII letters, which can look like others).
 /// `None` for one that isn't a plain http(s) address.
@@ -225,26 +321,50 @@ pub fn links(body: &str) -> Vec<String> {
 mod merged_tests {
     use super::*;
 
+    fn rich(t: &str) -> Option<String> {
+        styled(t).1
+    }
+
     #[test]
     fn links_become_markdown_links() {
-        assert_eq!(linked_markdown("no links here"), None);
-        assert_eq!(linked_markdown("see https://a.org/x."), Some("see [https\\:\\/\\/a\\.org\\/x](<https\\:\\/\\/a\\.org\\/x>)\\.".to_owned()));
-        // Everything else is shown as written: no Markdown, no HTML.
-        let md = linked_markdown("*hi* <b> (https://b.org)").unwrap();
-        assert!(md.starts_with("\\*hi\\* \\<b\\> \\("), "{md}");
+        assert_eq!(rich("no links here"), None);
+        assert_eq!(rich("see https://a.org/x."), Some("see [https\\:\\/\\/a\\.org\\/x](<https\\:\\/\\/a\\.org\\/x>)\\.".to_owned()));
+        // Everything else is shown as written: no HTML, no Markdown links.
+        let md = rich("<b> [x](https://c.org) (https://b.org)").unwrap();
+        assert!(md.starts_with("\\<b\\> \\[x\\]\\("), "{md}");
         assert!(md.ends_with("](<https\\:\\/\\/b\\.org\\/>)\\)"), "{md}");
         assert_eq!(link_ranges("x https://w.org/a_(b) y").len(), 1);
         assert_eq!(&"x https://w.org/a_(b) y"[link_ranges("x https://w.org/a_(b) y")[0].clone()], "https://w.org/a_(b)");
         assert!(link_ranges("nohttps://x.org").is_empty());
         // What's shown is what opens: no entity tricks, and look-alike
         // letters in punycode.
-        let md = linked_markdown("https://bank.com&#64;evil.example").unwrap();
+        let md = rich("https://bank.com&#64;evil.example").unwrap();
         assert!(!md.contains("&#64;evil"), "{md}");
-        // Shown and opened the same: the parsed address.
         assert!(md.contains(r"[https\:\/\/bank\.com\&\/\#64\;evil\.example](<https\:\/\/bank\.com\&\/\#64\;evil\.example>)"), "{md}");
-        let md = linked_markdown("https://аpple.com/").unwrap();
+        let md = rich("https://аpple.com/").unwrap();
         assert!(md.contains("xn\\-\\-"), "{md}");
         assert!(!md.contains('а'), "{md}");
+        // A link in the middle of underscores is still one link.
+        let md = rich("see https://x.org/a_b_c now").unwrap();
+        assert!(md.contains("a\\_b\\_c>)"), "{md}");
+    }
+
+    #[test]
+    fn bold_italic_and_code_are_drawn() {
+        assert_eq!(styled("***both***"), ("both".to_owned(), Some("***both***".to_owned())));
+        assert_eq!(styled("an *em* and **strong**").0, "an em and strong");
+        assert_eq!(styled("~~gone~~ and `x * y`"), ("gone and x * y".to_owned(), Some("~~gone~~ and `x * y`".to_owned())));
+        assert_eq!(styled("snake_case_name stays").1, None);
+        assert_eq!(styled("2 * 3 * 4").1, None);
+        // Nothing turns into a block: lists, numbers, rules, quotes.
+        assert_eq!(styled("1. one\n* two\n---\n> no"), ("1. one\n* two\n---\n> no".to_owned(), None));
+        assert_eq!(styled("  indented"), ("  indented".to_owned(), None));
+        assert_eq!(styled("a\n**b**").1.as_deref(), Some("a\\\n**b**"));
+        let md = styled("    **deep**").1.unwrap();
+        assert!(md.starts_with("&#32;&#32;&#32;&#32;**"), "{md}");
+        // A code span with backticks in it.
+        assert_eq!(styled("`` a`b ``").1.as_deref(), Some("``a`b``"));
+        assert!(slint::StyledText::from_markdown(&styled("***x*** `y` ~~z~~ https://a.org").1.unwrap()).is_ok());
     }
 
     #[test]
@@ -258,13 +378,20 @@ mod merged_tests {
         assert_eq!(l[2].source, "quoted");
         assert_eq!(l[4].source, "let x = 1;\n");
         assert_eq!(l[5].source, "Title");
+        // ```x``` on one line is code in the line, not a code block.
+        assert_eq!(split("```test```"), [Line { kind: Kind::Text, source: "```test```".into() }]);
+        assert_eq!(styled("```test```"), ("test".to_owned(), Some("`test`".to_owned())));
+        let l = split("````\n```\nstill code\n````\nafter");
+        assert_eq!(l[0], Line { kind: Kind::Code, source: "```\nstill code".into() });
+        assert_eq!(l[1].kind, Kind::Text);
     }
 
     #[test]
     fn merges_and_strips() {
         let m = merged("hi **bold** and `code`\n- one\n- two\n> q1\n> q2\n```\nx\n```");
         assert_eq!(m.len(), 3);
-        assert_eq!(m[0].source, "hi bold and code\n• one\n• two");
+        assert_eq!(m[0].source, "hi **bold** and `code`\n• one\n• two");
+        assert_eq!(plain_inline("hi **bold** and `code`"), "hi bold and code");
         assert_eq!(m[1].source, "q1\nq2");
         assert_eq!(m[2].kind, Kind::Code);
         assert_eq!(plain_inline("see [docs](https://x.org) now"), "see docs (https://x.org) now");

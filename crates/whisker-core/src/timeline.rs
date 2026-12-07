@@ -1847,8 +1847,11 @@ pub async fn clear_room(room: &Room, limit: Option<usize>, only: Option<&UserId>
                 continue;
             }
             let Some(id) = ev.event_id() else { continue };
+            // Our own files go from the server too (anoncat).
+            let files = crate::anoncat::files_of(room, ev).await;
             match room.redact(id, None, None).await {
                 Ok(_) => {
+                    crate::anoncat::delete_files(&room.client(), &files).await;
                     done += 1;
                     progress(done);
                 }

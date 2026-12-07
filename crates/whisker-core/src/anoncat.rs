@@ -97,9 +97,113 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Files deleted with the message. Matrix only hides a deleted message: the
+// file in it stays on the server, and forwards (which reuse its mxc) keep
+// showing it. anoncat deletes a file its uploader asks it to, everywhere it
+// was shared. In a clear room the server does this by itself when the
+// message is deleted; in an encrypted one it can't see the file's address,
+// so the app asks, after deleting its own message.
+
+/// Every `mxc://` address in an event's content (decrypted, or opened from
+/// its post-quantum seal): the file, its thumbnail, a sticker, anything.
+pub fn mxcs_in(content: &serde_json::Value) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if s.starts_with("mxc://") && !s.contains(char::is_whitespace) => {
+                if !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(content, &mut out);
+    out
+}
+
+/// Of `mxcs`, the ones the server can delete for this account: only on an
+/// anoncat server, and only files on the account's own server.
+pub fn deletable(client: &Client, mxcs: Vec<String>) -> Vec<String> {
+    let Some(server) = anoncat_server(client) else { return Vec::new() };
+    mxcs.into_iter()
+        .filter(|m| m.strip_prefix("mxc://").and_then(|r| r.split('/').next()).is_some_and(|h| h.eq_ignore_ascii_case(&server)))
+        .collect()
+}
+
+/// The account's server name, when it's an anoncat server.
+fn anoncat_server(client: &Client) -> Option<String> {
+    let server = client.user_id()?.server_name().as_str().to_ascii_lowercase();
+    crate::addresses::KNOWN_SERVERS.contains(&server.as_str()).then_some(server)
+}
+
+/// Whether deleting our own messages deletes their files from the server.
+pub fn deletes_files(client: &Client) -> bool {
+    anoncat_server(client).is_some()
+}
+
+/// The files in our own message `id` that the server can delete once the
+/// message is: read before it's deleted (deleting empties its content).
+/// Someone else's message, deleted as a moderator, has none.
+pub async fn own_files(room: &matrix_sdk::Room, id: &matrix_sdk::ruma::EventId) -> Vec<String> {
+    let client = room.client();
+    if anoncat_server(&client).is_none() {
+        return Vec::new();
+    }
+    let Ok(ev) = room.load_or_fetch_event(id, None).await else { return Vec::new() };
+    files_of(room, &ev).await
+}
+
+/// [`own_files`] for an event already at hand.
+pub async fn files_of(room: &matrix_sdk::Room, ev: &matrix_sdk::deserialized_responses::TimelineEvent) -> Vec<String> {
+    let client = room.client();
+    let me = client.user_id().map(|u| u.as_str().to_owned());
+    if me.is_none() || ev.raw().get_field::<String>("sender").ok().flatten() != me {
+        return Vec::new();
+    }
+    let Ok(raw) = crate::secure::opened(room, ev).await else { return Vec::new() };
+    let content = raw.get_field::<serde_json::Value>("content").ok().flatten().unwrap_or_default();
+    deletable(&client, mxcs_in(&content))
+}
+
+/// Asks the server to delete our files `mxcs`, everywhere they were shared.
+/// Best effort: a server without this yet (404), or one that says no, is
+/// left as it is; the message is deleted either way.
+pub async fn delete_files(client: &Client, mxcs: &[String]) {
+    let url = format!("{}{BASE}/media/delete", base(client));
+    for mxc in mxcs {
+        let mut req = client.http_client().post(&url).json(&serde_json::json!({ "mxc": mxc }));
+        if let Some(t) = client.access_token() {
+            req = req.bearer_auth(t);
+        }
+        match req.send().await {
+            Ok(r) if r.status().is_success() => tracing::debug!("deleted the file {mxc} from the server"),
+            // Not on this server yet: nothing more to ask.
+            Ok(r) if r.status().as_u16() == 404 => return,
+            Ok(r) => tracing::debug!("the server didn't delete {mxc}: {}", r.status()),
+            Err(e) => tracing::debug!("couldn't ask the server to delete {mxc}: {e}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_every_file_in_a_message() {
+        let c = serde_json::json!({
+            "msgtype": "m.image", "body": "see mxc://x/y", "url_in_text": "mxc://anoncat.cc/abc please",
+            "file": {"url": "mxc://anoncat.cc/abc", "key": {}},
+            "info": {"thumbnail_file": {"url": "mxc://anoncat.cc/thumb"}, "thumbnail_url": "mxc://anoncat.cc/abc"},
+        });
+        let mut got = mxcs_in(&c);
+        got.sort();
+        assert_eq!(got, ["mxc://anoncat.cc/abc", "mxc://anoncat.cc/thumb"]);
+    }
 
     #[test]
     fn parses_listing() {

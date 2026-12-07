@@ -3159,6 +3159,8 @@ export component AppWindow inherits Window {
     in-out property <bool> clear-open;
     // The dialog is for your own messages only (you can't delete others').
     in-out property <bool> clear-own;
+    // Deleting your own message deletes its files from your server (anoncat).
+    in-out property <bool> files-deleted-too;
     callback clear-messages(int);
     callback set-menu-entry(string, bool);
 
@@ -5950,7 +5952,7 @@ export component AppWindow inherits Window {
             dismiss => { root.clear-open = false; }
             Text { text: root.clear-own ? "Clear my messages" : "Clear messages"; font-size: 18px; font-weight: 800; color: Theme.text; }
             Text {
-                text: (root.clear-own ? "Deletes the messages you sent in " : "Deletes messages in ") + root.current-room-name + " for everyone, newest first. Their text is gone from the server and every app; this can't be undone. " + (root.clear-own ? "Other people's messages stay; the numbers count yours only." : "Room events (joins, renames) stay.");
+                text: (root.clear-own ? "Deletes the messages you sent in " : "Deletes messages in ") + root.current-room-name + " for everyone, newest first. Their text is gone from the server and every app; this can't be undone. " + (root.clear-own ? "Other people's messages stay; the numbers count yours only." : "Room events (joins, renames) stay.") + (root.files-deleted-too ? " Files you sent are removed from your server for everyone they were shared with; copies other servers already fetched, or people saved, can't be removed." : "");
                 color: Theme.muted; font-size: 12px; wrap: word-wrap;
             }
             HorizontalLayout {

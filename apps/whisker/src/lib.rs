@@ -32,6 +32,7 @@ mod spell_marks;
 mod typeset;
 mod ui;
 mod voice;
+mod writing;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod call;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -4831,6 +4832,12 @@ impl Ctl {
 
     async fn send(&self, text: String) {
         let text = emoji::replace_open_shortcodes(text.trim());
+        // Settings → Writing, done quietly as it goes out.
+        let (fix, unify) = {
+            let st = self.settings.lock().unwrap();
+            (st.light_fixes, st.unify_writing)
+        };
+        let text = writing::tidy(&text, fix, unify);
         let Some((key, room)) = self.current_room().await else {
             return;
         };
@@ -7781,6 +7788,23 @@ impl Ctl {
         }
     }
 
+    /// Settings → Writing: light fixes ("fix") or unified wording ("unify").
+    fn set_writing(&self, which: &str, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        match which {
+            "fix" => st.light_fixes = on,
+            "unify" => st.unify_writing = on,
+            _ => return,
+        }
+        let _ = st.save(self.mgr.data_dir());
+        if let Some(u) = self.ui.upgrade() {
+            match which {
+                "fix" => u.global::<Prefs>().set_light_fixes(on),
+                _ => u.global::<Prefs>().set_unify_writing(on),
+            }
+        }
+    }
+
     fn set_spell_check(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.spell_check = on;
@@ -10018,6 +10042,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui::LARGE_VIDEOS.store(prefs.large_videos, std::sync::atomic::Ordering::Relaxed);
     ui.set_voice_available(voice::available());
     ui.global::<Prefs>().set_spell_check(prefs.spell_check);
+    ui.global::<Prefs>().set_light_fixes(prefs.light_fixes);
+    ui.global::<Prefs>().set_unify_writing(prefs.unify_writing);
     spell_marks::set_on(&ui, prefs.spell_check);
     ui.global::<Prefs>().set_link_posters(prefs.link_posters);
     ui.global::<Prefs>().set_security_notes(prefs.security_notes);
@@ -10495,6 +10521,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_voice_send(move || c.voice_send());
         let c = ctl.clone();
         ui.on_set_spell_check(move |b| c.set_spell_check(b));
+        let c = ctl.clone();
+        ui.on_set_writing(move |k, b| c.set_writing(&k, b));
         {
             let weak = ui.as_weak();
             ui.on_spell_refresh(move || {

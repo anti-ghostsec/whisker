@@ -305,6 +305,8 @@ component GeneralPage inherits VerticalLayout {
     callback check-relay();
     callback set-large-videos(bool);
     callback set-spell-check(bool);
+    // "fix" (light fixes) or "unify" (unify how I write), on or off.
+    callback set-writing(string, bool);
     callback set-link-posters(bool);
     callback set-security-notes(bool);
     callback set-ask-file-servers(bool);
@@ -651,6 +653,38 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.spell-check;
                 toggled => { root.set-spell-check(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Fix plain typos when sending"; color: Theme.text; }
+                Text {
+                    text: "Only typos that can mean one thing: teh → the, dont → don't, that''s → that's. Done as the message goes out; code, links and names are left alone.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.light-fixes;
+                toggled => { root.set-writing("fix", self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Write like everyone else"; color: Theme.text; }
+                Text {
+                    text: "Makes your messages harder to tell apart by how they're written: words that hint where you're from or how you type are sent in one plain form (y'all → you all, colour → color, gonna → going to, !!! → !). Playful words like OwO stay as they are. Done quietly as the message goes out.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.unify-writing;
+                toggled => { root.set-writing("unify", self.checked); }
             }
         }
         Field {
@@ -1822,6 +1856,8 @@ export component SettingsPage inherits Rectangle {
     callback set-large-videos(bool);
     callback set-clear-command(string);
     callback set-spell-check(bool);
+    // "fix" (light fixes) or "unify" (unify how I write), on or off.
+    callback set-writing(string, bool);
     callback set-link-posters(bool);
     callback set-security-notes(bool);
     callback set-ask-file-servers(bool);
@@ -1948,6 +1984,7 @@ export component SettingsPage inherits Rectangle {
                             set-large-videos(b) => { root.set-large-videos(b); }
                             set-clear-command(t) => { root.set-clear-command(t); }
                             set-spell-check(b) => { root.set-spell-check(b); }
+                            set-writing(k, b) => { root.set-writing(k, b); }
                             set-link-posters(b) => { root.set-link-posters(b); }
                             set-security-notes(b) => { root.set-security-notes(b); }
                             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }

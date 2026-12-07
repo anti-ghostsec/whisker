@@ -119,6 +119,14 @@ pub struct AppSettings {
     /// on right-click.
     #[serde(default = "yes")]
     pub spell_check: bool,
+    /// Plain typos fixed as a message is sent ("teh" → "the"; see
+    /// writing.rs).
+    #[serde(default = "yes")]
+    pub light_fixes: bool,
+    /// Wording that tells people apart made the same for everyone as a
+    /// message is sent ("y'all" → "you all"; see writing.rs).
+    #[serde(default)]
+    pub unify_writing: bool,
     /// Message menu entries turned off (see `Prefs.menu-*` in the UI).
     #[serde(default)]
     pub menu_hidden: std::collections::BTreeSet<String>,

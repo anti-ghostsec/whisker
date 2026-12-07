@@ -58,7 +58,8 @@ keyed by device id:
   **Don't remove other devices' entries just because you don't know those
   devices yet.** A brand-new sibling device may not have reached you, and
   removing its entry hides it from everyone. Whisker prunes entries of
-  removed devices only once the object reaches 32 entries.
+  removed devices only once the object reaches 8 entries (entries are
+  about 7 kB with an identity signature, and a profile holds 64 kB).
 - Publish when the device starts, and again now and then (Whisker: every
   3 hours) in case something overwrote it.
 
@@ -95,6 +96,45 @@ content: { "v": 1, "device_id": "ABCDEFGH", "key": "<base64 public key>" }
 
 Accept it only when Megolm's encryption info names that sender and device,
 with checks 3 to 7 above. Timestamps never decide between two keys.
+
+### The account's post-quantum identity
+
+Checks 1 to 6 rest on Ed25519. To make a **forged new device** fail even if
+Ed25519 is broken, an account has a post-quantum identity: an ML-DSA-65 key
+pair (FIPS 204), shared by the account's devices.
+
+- **Where it lives:** its 32-byte seed (base64) is kept in the account's
+  **secret storage** (SSSS) as the secret `org.whisker.pq.identity`.
+  Secret storage is encrypted with AES-256 under the recovery key, which a
+  quantum computer doesn't break. A device takes the seed when the
+  recovery key is entered there, or makes it (and stores it) when the
+  account has none. Making a new recovery key stores the device's seed
+  again under the new key, so the identity stays the same.
+- **A device verified with emoji** instead of the recovery key gets the
+  seed from the device that verified it, once the emoji matched: wrapped
+  like a room secret (section 2) to the new device's published ML-KEM key,
+  with `room = ""`, `E = "org.whisker.pq.identity"` and `snd` the user,
+  sent as an Olm-encrypted to-device message of type
+  `org.whisker.pq.identity` with content `{ "v": 1, "sender_device": …,
+  "copy": <copy> }`. Take it only from your own cross-signed device, and
+  only if you have no identity yet.
+- **Publishing:** the public key goes in the same profile field under the
+  key `org.whisker.pq.identity`, as `{ "key": "<base64 1952-byte key>" }`.
+  That isn't a device id, so older clients pass over it. Each device that
+  has the seed signs its own entry and puts the signature in
+  `unsigned.pq_signature` (base64), where older clients' Ed25519 check
+  ignores it. The ML-DSA signature (context `whisker pq identity v1`,
+  deterministic) covers the UTF-8 of `user_id`, `device_id`, `key` and
+  `ts` (as a decimal), joined with the byte 0x1f.
+- **Checking:** pin each user's identity key the first time you see it,
+  like their master key (check 6). A different one later counts only if
+  you've verified the user since. **Once a user's identity is pinned,
+  accept a published entry only if it's signed by that identity, or its
+  key is one you already knew for that device** (devices from before the
+  identity keep working). An entry that fails this gets nothing until that
+  device has the recovery key entered.
+
+Someone whose identity you never saw is checked as before (checks 1 to 7).
 
 ## 2. Room secrets ("epochs")
 
@@ -190,8 +230,9 @@ ordinary `org.whisker.pq.keys` to-device message:
 3. The asker is joined to or invited in the room, and their identity
    passes check 6 of section 1.
 4. The device's key passes section 1 (including the pin), and the secret
-   was made for that exact key, or while its owner was in the room. That
-   is the same rule as for handing a late joiner their earlier secrets.
+   was made for that exact key, or while its owner was in the room and the
+   device existed (see "Late keys" below). That is the same rule as for
+   handing a late joiner their earlier secrets.
 
 Answer the same request at most once every 5 minutes. A request never
 gets anyone a secret that a late hand-out wouldn't give them.
@@ -224,12 +265,18 @@ one of these is true:
   must not let them either.
 
 When a new secret is needed, make one, hand copies to every reader, and
-remember the user ids that were members at that moment.
+remember the user ids that were members at that moment, **and the device
+ids those members had then** (from `/keys/query`, whether or not they have
+a padlock key).
 
 **Late keys.** A device whose key appears after a secret was made (a new
 device, or someone invited who only just published) is owed every one of
 your secrets made while its **user** was a member and not yet handed to
-it. Send each one as a to-device message. Whisker looks for such devices:
+it, **if the device existed then**: it's among the devices remembered for
+that secret, or nothing was known of its user's devices at the time (an
+invitee whose devices hadn't been fetched). A device made later, forged or
+not, never gets what was said before it existed. A new device of your own
+reads earlier messages through key backup, not through these secrets. Send each one as a to-device message. Whisker looks for such devices:
 
 - when a member joins;
 - 3, 10, 30 and 90 seconds after each send;
@@ -293,9 +340,13 @@ ct  = XChaCha20-Poly1305(k, nonce, plaintext = JSON {"type": <real type>, "conte
 ## What it doesn't cover
 
 Who a key belongs to still rests on Ed25519 (device signatures and
-cross-signing). Pinning each device's first key (check 7) means breaking
-those later can't swap a known device's key. It can still introduce a key
-for a device you haven't seen yet, or a forged new device. The lock protects recorded traffic from being opened later
+cross-signing) for anyone whose post-quantum identity you haven't seen.
+Pinning each device's first key (check 7) means breaking those later
+can't swap a known device's key. Once you've seen someone's identity, a
+forged new device of theirs fails its signature. And even before that, a
+device that didn't exist when a secret was made is never handed it later.
+What's left: the first identity you see for someone is trusted as it is,
+as the first master key is. The lock protects recorded traffic from being opened later
 by a quantum computer ("harvest now, decrypt later"). It doesn't protect
 against an attacker who can forge signatures while you're talking. It
 covers events, not room state, membership, timing or sizes. It hasn't had

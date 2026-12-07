@@ -390,10 +390,12 @@ async fn published_keys_reach_offline_devices() {
     // The phone: verified, publishes, goes offline.
     let phone_mgr = AccountManager::new(base.join("phone"));
     let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
-    let phone = phone_mgr.client(login(&phone_mgr, phone_vault, name.clone(), false).await).await.unwrap();
+    let phone_id = login(&phone_mgr, phone_vault, name.clone(), false).await;
+    let phone = phone_mgr.client(phone_id).await.unwrap();
     let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
-    phone.encryption().recovery().recover(&key).await.unwrap();
-    assert!(whisker_core::secure::publish(&phone).await.unwrap(), "the phone published its key");
+    // As the app does it: the account's post-quantum identity comes too,
+    // and the phone's key is published signed by it.
+    phone_mgr.recover(phone_id, &key).await.unwrap();
     assert!(!whisker_core::secure::publish(&phone).await.unwrap(), "published once is enough");
     let phone_device = phone.device_id().unwrap().to_owned();
     drop(phone);
@@ -547,5 +549,85 @@ async fn a_lost_secret_is_asked_for() {
     eprintln!("bo asked and got it again");
     amy_mgr.lock_all().await;
     bo_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The account's post-quantum identity: made with the recovery key, taken
+/// by a device that enters it, and signing each one's published key. Once
+/// someone has seen it, a new device without it (as a forged one would be)
+/// isn't trusted with their secrets; the devices with it are.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn the_identity_vouches_for_devices() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-id-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let name = format!("ida{tag}");
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String, register: bool| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register, token: register.then_some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let pc_mgr = AccountManager::new(base.join("pc"));
+    let pc_vault = pc_mgr.create_vault("pc vault pass").await.unwrap();
+    let pc = pc_mgr.client(login(&pc_mgr, pc_vault, name.clone(), true).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&pc, Some("a long test password")).await.unwrap());
+    let key = whisker_core::verify::enable_recovery(&pc).await.unwrap().expect("a recovery key");
+    let ida = pc.user_id().unwrap().to_owned();
+
+    // The phone enters the recovery key: it takes the same identity.
+    let phone_mgr = AccountManager::new(base.join("phone"));
+    let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
+    let phone_id = login(&phone_mgr, phone_vault, name.clone(), false).await;
+    let phone = phone_mgr.client(phone_id).await.unwrap();
+    let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
+    phone_mgr.recover(phone_id, &key).await.unwrap();
+    whisker_core::secure::publish(&phone).await.unwrap();
+
+    // Someone else sees both, signed.
+    let gus_mgr = AccountManager::new(base.join("gus"));
+    let gus_vault = gus_mgr.create_vault("gus vault pass").await.unwrap();
+    let gus = gus_mgr.client(login(&gus_mgr, gus_vault, format!("gus{tag}"), true).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&gus, Some("a long test password")).await.unwrap());
+    let (pc_dev, phone_dev) = (pc.device_id().unwrap().to_string(), phone.device_id().unwrap().to_string());
+    until("gus to see both devices", || {
+        let (gus, ida, pc_dev, phone_dev) = (gus.clone(), ida.clone(), pc_dev.clone(), phone_dev.clone());
+        async move {
+            let seen = whisker_core::secure::published_devices(&gus, &ida).await;
+            seen.contains(&pc_dev) && seen.contains(&phone_dev)
+        }
+    })
+    .await;
+
+    // A third device that never got the recovery key: not trusted.
+    let new_mgr = AccountManager::new(base.join("new"));
+    let new_vault = new_mgr.create_vault("new vault pass").await.unwrap();
+    let new = new_mgr.client(login(&new_mgr, new_vault, name.clone(), false).await).await.unwrap();
+    let _ = whisker_core::verify::ensure_identity(&new, Some("a long test password")).await;
+    whisker_core::secure::publish(&new).await.unwrap();
+    let new_dev = new.device_id().unwrap().to_string();
+    whisker_core::secure::forget_published(&ida);
+    let seen = whisker_core::secure::published_devices(&gus, &ida).await;
+    eprintln!("gus sees {seen:?}; the new one is {new_dev}");
+    assert!(seen.contains(&pc_dev) && seen.contains(&phone_dev), "the signed ones stay");
+    assert!(!seen.contains(&new_dev), "a device without the identity was trusted");
+
+    // Verified with emoji by the PC (as `verify` does when it's done): the
+    // PC hands it the identity, and then it's trusted too.
+    whisker_core::secure::share_identity(&pc, new.device_id().unwrap()).await;
+    until("the new device to be trusted once handed the identity", || {
+        let (gus, ida, new_dev) = (gus.clone(), ida.clone(), new_dev.clone());
+        async move {
+            whisker_core::secure::forget_published(&ida);
+            whisker_core::secure::published_devices(&gus, &ida).await.contains(&new_dev)
+        }
+    })
+    .await;
+    eprintln!("the new device took the identity");
+    for m in [pc_mgr, phone_mgr, gus_mgr, new_mgr] {
+        m.lock_all().await;
+    }
     let _ = std::fs::remove_dir_all(&base);
 }

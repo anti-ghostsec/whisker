@@ -88,7 +88,7 @@ pub async fn start(client: &Client, tx: &broadcast::Sender<ClientEvent>, account
         .ok_or_else(|| anyhow!("{user} hasn't set up encryption keys (cross-signing) yet, so there's nothing to verify"))?;
     let request = identity.request_verification().await?;
     let _ = tx.send(event(account, user, request.flow_id(), VerifyState::Waiting));
-    tokio::spawn(watch_request(request, tx.clone(), account));
+    tokio::spawn(watch_request(request, tx.clone(), account, client.clone()));
     Ok(())
 }
 
@@ -97,7 +97,7 @@ pub async fn accept(client: &Client, tx: &broadcast::Sender<ClientEvent>, accoun
     let request = client.encryption().get_verification_request(user, flow_id).await.ok_or_else(|| anyhow!("that request has expired"))?;
     request.accept().await?;
     let _ = tx.send(event(account, user, flow_id, VerifyState::Waiting));
-    tokio::spawn(watch_request(request, tx.clone(), account));
+    tokio::spawn(watch_request(request, tx.clone(), account, client.clone()));
     Ok(())
 }
 
@@ -130,7 +130,7 @@ fn event(account: AccountId, user: &UserId, flow_id: &str, state: VerifyState) -
 
 /// Follows a request until it turns into an emoji comparison, finishes or
 /// is cancelled.
-async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<ClientEvent>, account: AccountId) {
+async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<ClientEvent>, account: AccountId, client: Client) {
     let user: OwnedUserId = request.other_user_id().to_owned();
     let flow = request.flow_id().to_owned();
     let mut states = request.changes();
@@ -146,7 +146,7 @@ async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<Clien
         };
         match state {
             VerificationRequestState::Ready { .. } if request.we_started() => match request.start_sas().await {
-                Ok(Some(sas)) => return watch_sas(sas, flow, tx, account).await,
+                Ok(Some(sas)) => return watch_sas(sas, flow, tx, account, client).await,
                 Ok(None) => {
                     let _ = tx.send(event(account, &user, &flow, VerifyState::Cancelled("their device can't do emoji verification".into())));
                     return;
@@ -158,7 +158,7 @@ async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<Clien
             },
             VerificationRequestState::Transitioned { verification } => {
                 if let Some(sas) = verification.sas() {
-                    return watch_sas(sas, flow, tx, account).await;
+                    return watch_sas(sas, flow, tx, account, client).await;
                 }
             }
             VerificationRequestState::Done => {
@@ -174,7 +174,7 @@ async fn watch_request(request: VerificationRequest, tx: broadcast::Sender<Clien
     }
 }
 
-async fn watch_sas(sas: SasVerification, flow: String, tx: broadcast::Sender<ClientEvent>, account: AccountId) {
+async fn watch_sas(sas: SasVerification, flow: String, tx: broadcast::Sender<ClientEvent>, account: AccountId, client: Client) {
     let user: OwnedUserId = sas.other_user_id().to_owned();
     let mut states = sas.changes();
     let mut next = Some(sas.state());
@@ -200,7 +200,16 @@ async fn watch_sas(sas: SasVerification, flow: String, tx: broadcast::Sender<Cli
             )),
             SasState::KeysExchanged { emojis: None, .. } => Some(VerifyState::Cancelled("their device only offers number comparison".into())),
             SasState::Confirmed => Some(VerifyState::Confirmed),
-            SasState::Done { .. } => Some(VerifyState::Done),
+            SasState::Done { .. } => {
+                // Another of your own devices, checked by you just now: it's
+                // handed the account's post-quantum identity (if this one
+                // has it), so it needn't have the recovery key entered.
+                if client.user_id() == Some(&*user) {
+                    let (client, device) = (client.clone(), sas.other_device().device_id().to_owned());
+                    tokio::spawn(async move { crate::secure::share_identity(&client, &device).await });
+                }
+                Some(VerifyState::Done)
+            }
             SasState::Cancelled(info) => Some(VerifyState::Cancelled(explain_cancel(info.reason()))),
             _ => None,
         };
@@ -284,7 +293,19 @@ pub async fn enable_recovery(client: &Client) -> Result<Option<String>> {
         // One exists but isn't known here (lost, or made before a reset): a
         // new one replaces it.
         RecoveryState::Incomplete => new_recovery_key(client).await.map(Some),
-        _ => Ok(Some(r.enable().wait_for_backups_to_upload().await?)),
+        _ => {
+            let key = r.enable().wait_for_backups_to_upload().await?;
+            keep_identity(client, &key).await;
+            Ok(Some(key))
+        }
+    }
+}
+
+/// The account's post-quantum identity, kept in the secret storage this
+/// recovery key opens (see `secure::adopt_identity`).
+async fn keep_identity(client: &Client, key: &str) {
+    if let Err(e) = crate::secure::adopt_identity(client, key).await {
+        tracing::warn!("couldn't keep this account's post-quantum identity with the recovery key: {e:#}");
     }
 }
 
@@ -298,7 +319,9 @@ pub async fn new_recovery_key(client: &Client) -> Result<String> {
     if !complete {
         bail!("this session doesn't hold your account's signing keys yet. Verify it with another session first (or wait a minute after verifying), then try again");
     }
-    Ok(client.encryption().recovery().reset_key().await?)
+    let key = client.encryption().recovery().reset_key().await?;
+    keep_identity(client, &key).await;
+    Ok(key)
 }
 
 /// Whether a recovery key is set up and unlocked on this session.

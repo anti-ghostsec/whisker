@@ -786,6 +786,10 @@ pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events:
         answer(client, &v, info).await;
         return;
     }
+    if v["type"].as_str() == Some(IDENTITY_SECRET) {
+        take_identity(client, &v, info).await;
+        return;
+    }
     if v["type"].as_str() != Some(pq::KEYS_TYPE) {
         return;
     }
@@ -801,7 +805,7 @@ pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events:
     let task = async move {
         for wait in [0u64, 3, 10, 30, 90, 240] {
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
-            match olm_vouched(&room, &info, &sender, &from_device).await {
+            match olm_vouched(&room.client(), &info, &sender, &from_device).await {
                 Some(true) => {}
                 Some(false) => continue,
                 None => return,
@@ -920,7 +924,7 @@ async fn answer(client: &Client, v: &Value, info: Option<&EncryptionInfo>) {
     if !ring.keys.lock().unwrap().has_own(room_id.as_str(), &me, epoch) {
         return;
     }
-    if olm_vouched(&room, info, user, device).await != Some(true) {
+    if olm_vouched(&room.client(), info, user, device).await != Some(true) {
         tracing::info!("a request for a post-quantum room secret not from the device it names; ignored");
         return;
     }
@@ -965,13 +969,13 @@ async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &
 /// Whether Olm's `info` shows `user`'s `device` sent it, and that device is
 /// cross-signed by its owner: Some(false) when it may yet be (its signature
 /// still on its way), None when it never will.
-async fn olm_vouched(room: &Room, info: &EncryptionInfo, user: &str, device: &str) -> Option<bool> {
+async fn olm_vouched(client: &Client, info: &EncryptionInfo, user: &str, device: &str) -> Option<bool> {
     if info.sender.as_str() != user || info.sender_device.as_deref().map(|d| d.as_str()) != Some(device) || info.forwarder.is_some() {
         return None;
     }
     let matrix_sdk::deserialized_responses::AlgorithmInfo::OlmV1Curve25519AesSha2 { curve25519_public_key_base64 } = &info.algorithm_info else { return None };
     let uid = UserId::parse(user).ok()?;
-    let enc = room.client().encryption();
+    let enc = client.encryption();
     let dev = enc.get_device(&uid, device.into()).await.ok().flatten();
     let dev = match dev {
         Some(d) if d.is_cross_signed_by_owner() => d,
@@ -1075,7 +1079,19 @@ async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
     }
     let known = ring.keys.lock().unwrap().keys(room_id);
     let members: BTreeSet<String> = member_ids(room).await?.iter().map(|m| m.to_string()).collect();
+    // The devices members have now: devices made later never get this
+    // secret as a late hand-out (see `pq::KeptEpoch::existing`).
+    let mut existing = BTreeSet::new();
+    let enc = room.client().encryption();
+    for m in &members {
+        if let Ok(uid) = UserId::parse(m)
+            && let Ok(devices) = enc.get_user_devices(&uid).await
+        {
+            existing.extend(devices.devices().map(|d| pq::device_name(m, d.device_id().as_str())));
+        }
+    }
     let (epoch, secret) = ring.keys.lock().unwrap().new_epoch(room_id, &me, readers.clone(), members, now());
+    ring.keys.lock().unwrap().set_existing(room_id, &me, &epoch, existing);
     ring.persist();
     let mut copies = Vec::new();
     for reader in &readers {
@@ -1537,7 +1553,14 @@ async fn own_entry(client: &Client, key: &[u8]) -> Result<Value> {
     let all = serde_json::to_value(&signatures)?;
     let key_id = format!("ed25519:{device}");
     let sig = all[&user][&key_id].as_str().context("the device didn't sign")?.to_owned();
-    entry["signatures"] = json!({ user: { key_id: sig } });
+    entry["signatures"] = json!({ user.clone(): { key_id: sig } });
+    // The account's post-quantum identity vouches for this device too, once
+    // this device has it (from secret storage).
+    if let Ok(ring) = ring(client)
+        && let Some(pq_sig) = ring.keys.lock().unwrap().sign_device(&user, &device, &B64.encode(key), ts)
+    {
+        entry["unsigned"] = json!({ "pq_signature": pq_sig });
+    }
     Ok(entry)
 }
 
@@ -1558,7 +1581,9 @@ pub async fn publish(client: &Client) -> Result<bool> {
         _ => json!({}),
     };
     let mut map = current.as_object().cloned().unwrap_or_default();
-    if map.get(&device).is_some_and(|e| e["key"].as_str() == Some(&B64.encode(&key))) {
+    let identity = ring.keys.lock().unwrap().identity_public();
+    let signed_as_needed = |e: &Value| identity.is_none() || (e["unsigned"]["pq_signature"].is_string() && map.get(IDENTITY_ENTRY).and_then(|i| i["key"].as_str()) == identity.as_deref());
+    if map.get(&device).is_some_and(|e| e["key"].as_str() == Some(&B64.encode(&key)) && signed_as_needed(e)) {
         return Ok(false);
     }
     // Others' entries are kept even for devices this one doesn't know yet:
@@ -1566,11 +1591,16 @@ pub async fn publish(client: &Client) -> Result<bool> {
     // its published key. Entries of removed devices are harmless (readers
     // use only devices the account still has), and pruned only when the
     // list grows long.
-    if map.len() >= 32 {
+    // (Entries are about 7 kB with the identity's signature, and a profile
+    // holds 64 kB: pruned past 8.)
+    if map.len() >= 8 {
         let devices = client.encryption().get_user_devices(&uid).await?;
-        map.retain(|d, _| d == &device || devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d.as_str())).is_some());
+        map.retain(|d, _| d == &device || d == IDENTITY_ENTRY || devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d.as_str())).is_some());
     }
     map.insert(device, own_entry(client, &key).await?);
+    if let Some(id) = identity {
+        map.insert(IDENTITY_ENTRY.to_owned(), json!({ "key": id }));
+    }
     let value = matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new(PUBLISHED_FIELD, Value::Object(map))?;
     account.set_profile_field(value).await?;
     tracing::info!("published this device's post-quantum key");
@@ -1648,7 +1678,7 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
         Ok(Ok(Some(v))) => v.value().into_owned(),
         _ => Value::Null,
     };
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String, u64, Option<String>)> = Vec::new();
     // Devices of someone this device doesn't follow yet (a member of a big
     // room whose list wasn't loaded) aren't known: asked for, rather than
     // their keys left out (and nobody handing them anything).
@@ -1677,11 +1707,159 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
                 tracing::warn!("{user}'s published post-quantum key for {device} isn't signed by that device; not used");
                 continue;
             }
-            out.push((device.clone(), key.to_owned(), ts));
+            let pq_sig = entry["unsigned"]["pq_signature"].as_str().map(str::to_owned);
+            out.push((device.clone(), key.to_owned(), ts, pq_sig));
         }
     }
+    let identity = value.get(IDENTITY_ENTRY).and_then(|i| i["key"].as_str()).map(str::to_owned);
+    let out = with_identity(client, user, identity, out).await;
     let misses = if out.is_empty() { misses.saturating_add(1) } else { 0 };
     PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone(), misses));
+    out
+}
+
+/// Name of the account's post-quantum identity in secret storage.
+const IDENTITY_SECRET: &str = "org.whisker.pq.identity";
+
+/// The recovery key was entered (or made) here: this account's post-quantum
+/// identity is taken from secret storage, or made and kept there if it has
+/// none (this device's own, if it had one, so a new recovery key keeps the
+/// identity), and this device's key is published signed by it.
+pub async fn adopt_identity(client: &Client, recovery_key: &str) -> Result<()> {
+    let ring = ring(client)?;
+    let store = client.encryption().secret_storage().open_secret_store(recovery_key.trim()).await?;
+    let stored = store.get_secret(IDENTITY_SECRET).await?;
+    let seed = match stored {
+        Some(s) => s,
+        None => {
+            let seed = ring.keys.lock().unwrap().identity().unwrap_or_else(pq::new_identity);
+            store.put_secret(IDENTITY_SECRET, &seed).await?;
+            tracing::info!("made this account's post-quantum identity");
+            seed
+        }
+    };
+    if ring.keys.lock().unwrap().set_identity(&seed)? {
+        ring.persist();
+    }
+    publish(client).await?;
+    Ok(())
+}
+
+/// Another of this account's devices was just verified here (emoji
+/// compared by you): it's handed the account's post-quantum identity,
+/// wrapped to its published ML-KEM key (checked as any published key is),
+/// as an Olm-encrypted to-device message. Tried for a minute or so while
+/// its key isn't published yet.
+pub async fn share_identity(client: &Client, device: &matrix_sdk::ruma::DeviceId) {
+    let Ok(ring) = ring(client) else { return };
+    let Some(seed) = ring.keys.lock().unwrap().identity() else { return };
+    let Some((user, my_device)) = me(client) else { return };
+    let Ok(uid) = UserId::parse(&user) else { return };
+    let Some(secret) = B64.decode(seed.trim_end_matches('=')).ok().and_then(|b| pq::Secret::from_bytes(&b)) else { return };
+    let enc = client.encryption();
+    for wait in [0u64, 5, 15, 30, 60] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        let _ = enc.request_user_identity(&uid).await;
+        let Ok(Some(dev)) = enc.get_device(&uid, device).await else { continue };
+        let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(PUBLISHED_FIELD);
+        let Ok(Some(v)) = client.account().fetch_profile_field_of(uid.clone(), field).await else { continue };
+        let v = v.value().into_owned();
+        let entry = &v[device.as_str()];
+        if entry["user_id"].as_str() != Some(&user) || entry["device_id"].as_str() != Some(device.as_str()) || entry["algorithm"].as_str() != Some(PUBLISHED_ALGORITHM) {
+            continue;
+        }
+        let Some(key) = entry["key"].as_str().and_then(|k| B64.decode(k.trim_end_matches('=')).ok()) else { continue };
+        let signed = (|| {
+            let sig = entry["signatures"][&user][format!("ed25519:{device}")].as_str()?;
+            let sig = matrix_sdk::encryption::vodozemac::Ed25519Signature::from_base64(sig).ok()?;
+            dev.ed25519_key()?.verify(signing_json(entry).ok()?.as_bytes(), &sig).ok()
+        })();
+        if signed.is_none() || dev.is_blacklisted() {
+            return;
+        }
+        let Ok(copy) = pq::wrap("", IDENTITY_SECRET, &user, &user, device.as_str(), &key, &secret) else { return };
+        let content = json!({ "v": pq::VERSION, "sender_device": my_device, "copy": copy });
+        let Ok(raw) = Raw::new(&content) else { return };
+        match enc.encrypt_and_send_raw_to_device(vec![&dev], IDENTITY_SECRET, raw.cast_unchecked(), matrix_sdk_base::crypto::CollectStrategy::AllDevices).await {
+            Ok(missed) if missed.is_empty() => {
+                tracing::info!("handed the account's post-quantum identity to a device just verified");
+                return;
+            }
+            _ => continue,
+        }
+    }
+}
+
+/// The account's post-quantum identity, handed over by another of its
+/// devices (see [`share_identity`]): taken if Olm says it came from one of
+/// this account's cross-signed devices and this device has none yet (one
+/// it has isn't replaced this way), then this device's key is published
+/// signed by it.
+async fn take_identity(client: &Client, v: &Value, info: Option<&EncryptionInfo>) {
+    let Some(info) = info else { return };
+    let Some((user, _)) = me(client) else { return };
+    let (Some(sender), Some(from)) = (v["sender"].as_str(), v["content"]["sender_device"].as_str()) else { return };
+    if sender != user || olm_vouched(client, info, sender, from).await != Some(true) {
+        return;
+    }
+    let Ok(ring) = ring(client) else { return };
+    if ring.keys.lock().unwrap().identity().is_some() {
+        return;
+    }
+    let Ok(copy) = serde_json::from_value::<pq::Copy>(v["content"]["copy"].clone()) else { return };
+    let Ok(key) = ring.keys.lock().unwrap().device_key() else { return };
+    let Ok(secret) = pq::unwrap(&key, "", IDENTITY_SECRET, &user, &copy) else { return };
+    if ring.keys.lock().unwrap().set_identity(&B64.encode(secret.bytes())).is_ok() {
+        ring.persist();
+        tracing::info!("took this account's post-quantum identity from another of its devices");
+        if let Err(e) = publish(client).await {
+            tracing::info!("couldn't publish this device's key signed by the identity: {e:#}");
+        }
+    }
+}
+
+/// Where a published list keeps its account's post-quantum identity (as
+/// `{ "key": <base64 ML-DSA-65 key> }`): not a device id, so Whisker before
+/// 0.41.82 passes over it.
+const IDENTITY_ENTRY: &str = "org.whisker.pq.identity";
+
+/// The entries of `user`'s published list that pass their post-quantum
+/// identity: signed by it, or (for a device seen before the identity was)
+/// already known. Someone with no identity seen yet: all of them, as
+/// before. Their identity is pinned on first sight; a different one later
+/// counts only once they're verified.
+async fn with_identity(client: &Client, user: &UserId, identity: Option<String>, entries: Vec<(String, String, u64, Option<String>)>) -> Vec<(String, String, u64)> {
+    let Ok(ring) = ring(client) else { return entries.into_iter().map(|(d, k, t, _)| (d, k, t)).collect() };
+    let mut good_identity = None;
+    if let Some(id) = identity.filter(|i| i.len() < 4096) {
+        let verified = client.encryption().get_user_identity(user).await.ok().flatten().is_some_and(|i| i.is_verified());
+        let (ok, news) = {
+            let mut k = ring.keys.lock().unwrap();
+            let had = k.has_identity_pin(user.as_str());
+            (k.identity_pinned(user.as_str(), &id, verified), !had)
+        };
+        if news {
+            ring.persist();
+        }
+        if ok {
+            good_identity = Some(id);
+        } else {
+            tracing::warn!("{user}'s post-quantum identity changed and they aren't verified: their new devices aren't trusted with secrets");
+        }
+    }
+    let pinned = ring.keys.lock().unwrap().has_identity_pin(user.as_str());
+    let mut out = Vec::new();
+    for (device, key, ts, sig) in entries {
+        let signed = match (&good_identity, &sig) {
+            (Some(id), Some(sig)) => pq::device_signed(id, sig, user.as_str(), &device, &key, ts),
+            _ => false,
+        };
+        if signed || !pinned || ring.keys.lock().unwrap().knows_device(&pq::device_name(user.as_str(), &device), &key) {
+            out.push((device, key, ts));
+        } else {
+            tracing::info!("{user}'s {device} isn't signed by their post-quantum identity (it needs the recovery key entered there); not used");
+        }
+    }
     out
 }
 

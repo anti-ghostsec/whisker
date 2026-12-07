@@ -3063,6 +3063,7 @@ export component AppWindow inherits Window {
     callback call-mute();
     callback set-large-videos(bool);
     callback set-spell-check(bool);
+    callback set-writing(string, bool);
     // Spell check: red lines under misspelled words in the composer, and
     // for the word right-clicked, suggestions (set just before the menu opens).
     in property <[SpellMark]> spell-marks;
@@ -4879,6 +4880,7 @@ export component AppWindow inherits Window {
             check-relay => { root.check-relay(); }
             set-large-videos(b) => { root.set-large-videos(b); }
             set-spell-check(b) => { root.set-spell-check(b); }
+            set-writing(k, b) => { root.set-writing(k, b); }
             set-link-posters(b) => { root.set-link-posters(b); }
             set-security-notes(b) => { root.set-security-notes(b); }
             set-ask-file-servers(b) => { root.set-ask-file-servers(b); }

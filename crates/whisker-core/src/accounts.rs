@@ -2501,6 +2501,10 @@ impl AccountManager {
                 e.into()
             }
         })?;
+        // The post-quantum identity is in secret storage too.
+        if let Err(e) = crate::secure::adopt_identity(&c, recovery_key).await {
+            tracing::warn!("couldn't take this account's post-quantum identity: {e:#}");
+        }
         Ok(())
     }
 

@@ -96,6 +96,15 @@ impl Secret {
     pub fn generate() -> Secret {
         Secret(Zeroizing::new(random()))
     }
+
+    /// 32 bytes as a secret (an identity seed, to wrap like a room secret).
+    pub fn from_bytes(b: &[u8]) -> Option<Secret> {
+        Some(Secret(Zeroizing::new(b.try_into().ok()?)))
+    }
+
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// One device's copy of an epoch, as sent.
@@ -227,6 +236,13 @@ struct KeptEpoch {
     /// handed it then; anyone who came after never is.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     members: BTreeSet<String>,
+    /// For one this device made: the devices those members had then
+    /// (`user|device`). A device that turns up later is handed it only if
+    /// it was among them (or nothing was known of its owner's devices then,
+    /// like someone invited whose devices hadn't been fetched): a device
+    /// made since, forged or not, never gets what was said before it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    existing: BTreeSet<String>,
     #[serde(default)]
     made: u64,
     /// For one this device made: messages sealed with it.
@@ -302,6 +318,16 @@ pub struct Keyring {
     /// it and be handed the room's earlier secrets.
     #[serde(default)]
     device_pins: BTreeMap<String, String>,
+    /// This account's post-quantum identity (the ML-DSA-65 seed, base64),
+    /// shared by its devices through secret storage (which the recovery key
+    /// opens, AES-256: a quantum computer doesn't break it). It signs each
+    /// device's published key, so a device someone forges (with Ed25519
+    /// broken) can't pass as one of this account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    /// Others' post-quantum identities as first seen (user → base64 key).
+    #[serde(default)]
+    identity_pins: BTreeMap<String, String>,
 }
 
 impl Drop for Keyring {
@@ -317,7 +343,7 @@ fn epoch_key(owner: &str, epoch: &str) -> String {
 
 impl Keyring {
     pub fn new() -> Keyring {
-        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new() }
+        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new(), identity: None, identity_pins: BTreeMap::new() }
     }
 
     pub fn from_json(json: &str) -> Result<Keyring> {
@@ -447,6 +473,61 @@ impl Keyring {
         Ok(true)
     }
 
+    /// Whether a key was ever seen for `user|device` (before a post-quantum
+    /// identity was, say).
+    pub fn knows_device(&self, name: &str, key_b64: &str) -> bool {
+        let Ok(key) = B64.decode(key_b64.trim_end_matches('=')) else { return false };
+        let same = |k: &str| B64.decode(k.trim_end_matches('=')).is_ok_and(|b| b == key);
+        self.device_pins.get(name).is_some_and(|k| same(k)) || self.rooms.values().any(|r| r.keys.get(name).is_some_and(|k| same(&k.key)))
+    }
+
+    /// This account's post-quantum identity seed (base64), if this device has it.
+    pub fn identity(&self) -> Option<String> {
+        self.identity.clone()
+    }
+
+    /// Takes this account's identity seed (from secret storage). Whether
+    /// that changed anything.
+    pub fn set_identity(&mut self, seed_b64: &str) -> Result<bool> {
+        let seed = B64.decode(seed_b64.trim()).context("not base64")?;
+        if seed.len() != 32 {
+            bail!("not an ML-DSA seed");
+        }
+        Ok(self.identity.replace(B64.encode(&seed)).as_deref() != Some(&B64.encode(&seed)))
+    }
+
+    /// The public half of this account's identity (base64).
+    pub fn identity_public(&self) -> Option<String> {
+        Some(B64.encode(identity_key(self.identity.as_ref()?)?.expanded_key().verifying_key().encode()))
+    }
+
+    /// This account's identity's signature on a device's published key.
+    pub fn sign_device(&self, user: &str, device: &str, key_b64: &str, ts: u64) -> Option<String> {
+        let sk = identity_key(self.identity.as_ref()?)?;
+        let sig = sk.expanded_key().sign_deterministic(&device_message(user, device, key_b64, ts), IDENTITY_CONTEXT).ok()?;
+        Some(B64.encode(sig.encode()))
+    }
+
+    /// Whether `identity` is the post-quantum identity `user` had when first
+    /// seen (pinned then). `verified`: the user is verified now, which moves
+    /// the pin to this one.
+    pub fn identity_pinned(&mut self, user: &str, identity: &str, verified: bool) -> bool {
+        match self.identity_pins.get(user) {
+            Some(p) if p == identity => true,
+            Some(_) if !verified => false,
+            _ => {
+                self.identity_pins.insert(user.to_owned(), identity.to_owned());
+                true
+            }
+        }
+    }
+
+    /// Whether `user` has a post-quantum identity pinned: their devices then
+    /// need its signature (devices seen before it aside).
+    pub fn has_identity_pin(&self, user: &str) -> bool {
+        self.identity_pins.contains_key(user)
+    }
+
     /// Others' known keys in a room.
     pub fn keys(&self, room: &str) -> BTreeMap<String, Vec<u8>> {
         // Only ML-KEM-1024 keys: ML-KEM-768 ones learned before 0.41.68 get
@@ -506,7 +587,7 @@ impl Keyring {
     pub fn new_epoch(&mut self, room: &str, me: &str, devices: BTreeSet<String>, members: BTreeSet<String>, now: u64) -> (String, Secret) {
         let id = B64.encode(random::<16>());
         let secret = Secret::generate();
-        let kept = KeptEpoch { secret: B64.encode(*secret.0), to: devices, members, made: now, sent: 0 };
+        let kept = KeptEpoch { secret: B64.encode(*secret.0), to: devices, members, existing: BTreeSet::new(), made: now, sent: 0 };
         self.room(room).epochs.insert(epoch_key(me, &id), kept);
         (id, secret)
     }
@@ -526,7 +607,7 @@ impl Keyring {
         if r.epochs.contains_key(&k) || r.epochs.len() >= MAX_EPOCHS {
             return false;
         }
-        r.epochs.insert(k, KeptEpoch { secret: B64.encode(*secret.0), to: BTreeSet::new(), members: BTreeSet::new(), made: now, sent: 0 });
+        r.epochs.insert(k, KeptEpoch { secret: B64.encode(*secret.0), to: BTreeSet::new(), members: BTreeSet::new(), existing: BTreeSet::new(), made: now, sent: 0 });
         true
     }
 
@@ -539,7 +620,7 @@ impl Keyring {
         let mut out: Vec<(u64, String, Secret)> = r
             .epochs
             .iter()
-            .filter(|(k, e)| k.starts_with(&prefix) && e.members.contains(user) && !e.to.contains(reader))
+            .filter(|(k, e)| k.starts_with(&prefix) && e.members.contains(user) && existed(e, user, reader) && !e.to.contains(reader))
             .filter_map(|(k, e)| Some((e.made, k[prefix.len()..].to_owned(), secret_of(e)?)))
             .collect();
         out.sort_by_key(|(made, _, _)| *made);
@@ -551,7 +632,14 @@ impl Keyring {
     /// that very key, or while `user` was in the room.
     pub fn again(&self, room: &str, me: &str, user: &str, reader: &str, epoch: &str) -> Option<Secret> {
         let e = self.rooms.get(room)?.epochs.get(&epoch_key(me, epoch))?;
-        if e.to.contains(reader) || e.members.contains(user) { secret_of(e) } else { None }
+        if e.to.contains(reader) || (e.members.contains(user) && existed(e, user, reader)) { secret_of(e) } else { None }
+    }
+
+    /// Notes the devices `me`'s `epoch` was made among (see `existing`).
+    pub fn set_existing(&mut self, room: &str, me: &str, epoch: &str, devices: BTreeSet<String>) {
+        if let Some(e) = self.room(room).epochs.get_mut(&epoch_key(me, epoch)) {
+            e.existing = devices;
+        }
     }
 
     /// Whether `epoch` is one this device made (from `me`) in `room`.
@@ -594,6 +682,43 @@ impl Keyring {
     pub fn epoch(&self, room: &str, owner: &str, epoch: &str) -> Option<Secret> {
         secret_of(self.rooms.get(room)?.epochs.get(&epoch_key(owner, epoch))?)
     }
+}
+
+/// Whether `reader` (`user|device#fingerprint`) was among the devices `e`
+/// was made among, or nothing was known of `user`'s devices then (an epoch
+/// made before this was kept, too).
+fn existed(e: &KeptEpoch, user: &str, reader: &str) -> bool {
+    let name = reader.split_once('#').map_or(reader, |(n, _)| n);
+    let prefix = format!("{user}|");
+    !e.existing.iter().any(|d| d.starts_with(&prefix)) || e.existing.contains(name)
+}
+
+/// ML-DSA context for identity signatures on device keys.
+const IDENTITY_CONTEXT: &[u8] = b"whisker pq identity v1";
+
+fn identity_key(seed_b64: &str) -> Option<ml_dsa::SigningKey<ml_dsa::MlDsa65>> {
+    let raw = Zeroizing::new(B64.decode(seed_b64).ok()?);
+    let seed = ml_dsa::Seed::try_from(raw.as_slice()).ok()?;
+    Some(ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&seed))
+}
+
+/// What an identity signs for a device: its user, id, ML-KEM key and time.
+fn device_message(user: &str, device: &str, key_b64: &str, ts: u64) -> Vec<u8> {
+    [user.as_bytes(), device.as_bytes(), key_b64.as_bytes(), ts.to_string().as_bytes()].join(&0x1f)
+}
+
+/// A new identity seed (base64).
+pub fn new_identity() -> String {
+    B64.encode(random::<32>())
+}
+
+/// Whether `identity` (base64 ML-DSA-65 key) signed this device's key.
+pub fn device_signed(identity: &str, sig: &str, user: &str, device: &str, key_b64: &str, ts: u64) -> bool {
+    let (Ok(vk), Ok(sig)) = (B64.decode(identity), B64.decode(sig)) else { return false };
+    let Ok(vk) = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(vk.as_slice()) else { return false };
+    let Ok(sig) = ml_dsa::EncodedSignature::<ml_dsa::MlDsa65>::try_from(sig.as_slice()) else { return false };
+    let Some(sig) = ml_dsa::Signature::<ml_dsa::MlDsa65>::decode(&sig) else { return false };
+    ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::decode(&vk).verify_with_context(&device_message(user, device, key_b64, ts), IDENTITY_CONTEXT, &sig)
 }
 
 fn secret_of(e: &KeptEpoch) -> Option<Secret> {
@@ -704,6 +829,36 @@ mod tests {
         assert!(!alice.to_json().contains(ROOM));
     }
 
+    /// An identity signs device keys; a signature checks out only for what
+    /// it signed and under that identity; a changed identity is refused
+    /// unless verified.
+    #[test]
+    fn identity_signs_device_keys() {
+        let mut a = Keyring::new();
+        assert!(a.sign_device("@a:x.org", "A", "key", 1).is_none(), "no identity yet");
+        assert!(a.set_identity(&new_identity()).unwrap());
+        let id = a.identity_public().unwrap();
+        let sig = a.sign_device("@a:x.org", "A", "key", 1).unwrap();
+        assert!(device_signed(&id, &sig, "@a:x.org", "A", "key", 1));
+        assert!(!device_signed(&id, &sig, "@a:x.org", "B", "key", 1), "another device");
+        assert!(!device_signed(&id, &sig, "@a:x.org", "A", "other", 1), "another key");
+        let mut other = Keyring::new();
+        other.set_identity(&new_identity()).unwrap();
+        assert!(!device_signed(&other.identity_public().unwrap(), &sig, "@a:x.org", "A", "key", 1), "another identity");
+        // The same seed on another device: the same identity.
+        let mut sibling = Keyring::new();
+        sibling.set_identity(&a.identity().unwrap()).unwrap();
+        assert_eq!(sibling.identity_public(), Some(id.clone()));
+        // Pinned on first sight; another one only once verified.
+        let mut b = Keyring::new();
+        assert!(!b.has_identity_pin("@a:x.org"));
+        assert!(b.identity_pinned("@a:x.org", &id, false));
+        assert!(!b.identity_pinned("@a:x.org", &other.identity_public().unwrap(), false));
+        assert!(b.identity_pinned("@a:x.org", &other.identity_public().unwrap(), true));
+        assert!(Keyring::from_json(&b.to_json()).unwrap().has_identity_pin("@a:x.org"));
+        assert_eq!(Keyring::from_json(&a.to_json()).unwrap().identity_public(), Some(id));
+    }
+
     /// A member whose key turned up after a secret was made is owed it;
     /// someone who came later, or a device already handed it, isn't.
     #[test]
@@ -725,6 +880,15 @@ mod tests {
         // Kept across a restart.
         let back = Keyring::from_json(&alice.to_json()).unwrap();
         assert_eq!(back.owed(ROOM, "@a:x.org", "@b:x.org", bob).len(), 1);
+        // Made among Bob's devices then: one of those is owed it, a device
+        // that turned up since (forged, say) isn't, even when it asks.
+        let (third, _) = alice.new_epoch(ROOM, "@a:x.org", BTreeSet::new(), ["@b:x.org".to_owned()].into(), 4);
+        alice.set_existing(ROOM, "@a:x.org", &third, ["@b:x.org|BOB".to_owned(), "@b:x.org|OLD".to_owned()].into());
+        assert!(alice.owed(ROOM, "@a:x.org", "@b:x.org", "@b:x.org|OLD#fp").iter().any(|(i, _)| *i == third));
+        assert!(alice.owed(ROOM, "@a:x.org", "@b:x.org", "@b:x.org|NEW#fp").iter().all(|(i, _)| *i != third));
+        assert!(alice.again(ROOM, "@a:x.org", "@b:x.org", "@b:x.org|NEW#fp", &third).is_none());
+        assert!(alice.again(ROOM, "@a:x.org", "@b:x.org", "@b:x.org|OLD#fp", &third).is_some());
+        assert!(Keyring::from_json(&alice.to_json()).unwrap().again(ROOM, "@a:x.org", "@b:x.org", "@b:x.org|NEW#fp", &third).is_none());
     }
 
     #[test]

@@ -74,6 +74,13 @@ keyed by device id:
 6. The owner's master key is the one you first saw for them, or one you
    verified since. An unverified identity change gets nothing, because a
    server can create such a reset itself.
+7. The key is the first one you saw for that device, in any room. **Pin
+   the first key per device and never replace it.** A different key later
+   is refused, whatever its `ts` says. Checks 1 to 6 all rest on elliptic
+   curves (Ed25519, and Curve25519 for Olm). Someone who can break them for
+   one device could otherwise swap its key and be handed every earlier
+   secret owed to it. A device whose key really changed needs a new
+   session (a new device id).
 
 ### Saying it in a room (fallback only)
 
@@ -87,8 +94,7 @@ content: { "v": 1, "device_id": "ABCDEFGH", "key": "<base64 public key>" }
 ```
 
 Accept it only when Megolm's encryption info names that sender and device,
-with checks 3 to 6 above. When both exist, the newest key wins, by `ts` or
-by the event's `origin_server_ts`.
+with checks 3 to 7 above. Timestamps never decide between two keys.
 
 ## 2. Room secrets ("epochs")
 
@@ -147,6 +153,48 @@ content: {
 6. A copy in `to` names your own user and device.
 
 Then unwrap it with `room = room_id` and `snd = sender`.
+
+**On the sender's side,** a device counts as handed a secret only once
+the to-device message was really sent to it. `/sendToDevice` can fail for
+a device, for example one with no Olm session and no one-time keys left.
+A device it failed for is still owed the secret, and gets it on the next
+try.
+
+### Asking for a lost copy
+
+A copy can still go missing: a to-device message that was lost, or a
+device whose keys weren't loaded when it arrived. When a sealed message's
+secret is still missing about 15 seconds after the message came, ask the
+device that sent the message (Megolm says which; all the sender's devices
+when it can't):
+
+```
+type: org.whisker.pq.request   (Olm-encrypted, via /sendToDevice)
+content: {
+  "v": 1,
+  "room_id": "!room:example.org",
+  "epoch": "<epoch id>",
+  "requesting_device": "<your device id>"
+}
+```
+
+Ask at most once every 10 minutes for the same secret.
+
+**On receipt, answer only if all of these hold.** Then send the copy as an
+ordinary `org.whisker.pq.keys` to-device message:
+
+1. The epoch is one this device made in that room. Otherwise, ignore it
+   without answering.
+2. It arrived Olm-encrypted from `requesting_device`, under checks 2 and 3
+   of the hand-out above.
+3. The asker is joined to or invited in the room, and their identity
+   passes check 6 of section 1.
+4. The device's key passes section 1 (including the pin), and the secret
+   was made for that exact key, or while its owner was in the room. That
+   is the same rule as for handing a late joiner their earlier secrets.
+
+Answer the same request at most once every 5 minutes. A request never
+gets anyone a secret that a late hand-out wouldn't give them.
 
 ### Handing it out: in the room (old Whisker, still accepted)
 
@@ -245,7 +293,9 @@ ct  = XChaCha20-Poly1305(k, nonce, plaintext = JSON {"type": <real type>, "conte
 ## What it doesn't cover
 
 Who a key belongs to still rests on Ed25519 (device signatures and
-cross-signing). The lock protects recorded traffic from being opened later
+cross-signing). Pinning each device's first key (check 7) means breaking
+those later can't swap a known device's key. It can still introduce a key
+for a device you haven't seen yet, or a forged new device. The lock protects recorded traffic from being opened later
 by a quantum computer ("harvest now, decrypt later"). It doesn't protect
 against an attacker who can forge signatures while you're talking. It
 covers events, not room state, membership, timing or sizes. It hasn't had

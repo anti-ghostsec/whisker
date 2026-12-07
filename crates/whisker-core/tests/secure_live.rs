@@ -497,3 +497,55 @@ async fn published_keys_reach_offline_devices() {
     gus_mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A copy of a room secret that never arrived (a device locked away, a
+/// to-device message lost) is asked for, and sent again by its maker.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_lost_secret_is_asked_for() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-ask-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register: true, token: Some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let amy_mgr = AccountManager::new(base.join("amy"));
+    let amy_vault = amy_mgr.create_vault("amy vault pass").await.unwrap();
+    let amy = amy_mgr.client(login(&amy_mgr, amy_vault, format!("amy{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&amy, Some("a long test password")).await.unwrap());
+    let bo_mgr = AccountManager::new(base.join("bo"));
+    let bo_vault = bo_mgr.create_vault("bo vault pass").await.unwrap();
+    let bo = bo_mgr.client(login(&bo_mgr, bo_vault, format!("bo{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&bo, Some("a long test password")).await.unwrap());
+    let room = whisker_core::rooms::create_room(
+        &amy,
+        whisker_core::rooms::NewRoom { name: "Lost".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: vec![bo.user_id().unwrap().to_owned()], secure: whisker_core::secure::Kind { pq: true, hidden_state: false }, direct: true, space: false },
+    )
+    .await
+    .unwrap();
+    let room_id = room.room_id().to_owned();
+    until("bo's invitation", || async { bo.get_room(&room_id).is_some() }).await;
+    bo.join_room_by_id(&room_id).await.unwrap();
+    let opens = |id: matrix_sdk::ruma::OwnedEventId, text: &'static str| {
+        let (bo, room_id) = (bo.clone(), room_id.clone());
+        async move {
+            let Some(r) = bo.get_room(&room_id) else { return false };
+            let Ok(ev) = r.event(&id, None).await else { return false };
+            whisker_core::secure::opened(&r, &ev).await.is_ok_and(|raw| raw.json().get().contains(text))
+        }
+    };
+    let msg = whisker_core::timeline::send_text(&room, "lost and found", None, &[]).await.unwrap();
+    until("bo to read it", || opens(msg.clone(), "lost and found")).await;
+    let amy_id = amy.user_id().unwrap().to_string();
+    whisker_core::secure::lose_secrets_from(&bo, &room_id, &amy_id);
+    assert!(!opens(msg.clone(), "lost and found").await, "the secret wasn't forgotten");
+    until("bo to get it again", || opens(msg.clone(), "lost and found")).await;
+    eprintln!("bo asked and got it again");
+    amy_mgr.lock_all().await;
+    bo_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}

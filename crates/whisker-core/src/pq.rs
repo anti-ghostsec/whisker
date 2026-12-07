@@ -27,6 +27,9 @@ pub const MESSAGE_TYPE: &str = "org.whisker.pq.message";
 pub const KEYS_TYPE: &str = "org.whisker.pq.keys";
 /// Type of the event announcing a device's key.
 pub const DEVICE_TYPE: &str = "org.whisker.pq.device";
+/// Type of the to-device message asking an epoch's maker for a copy of it
+/// (a copy that never arrived).
+pub const REQUEST_TYPE: &str = "org.whisker.pq.request";
 
 /// Encoded public key size (ML-KEM-1024).
 pub const PUBLIC_KEY_LEN: usize = 1568;
@@ -293,6 +296,12 @@ pub struct Keyring {
     /// 0.41.68, left out then) or 1024.
     #[serde(default)]
     kem: u16,
+    /// Each device's ML-KEM key as first seen (`user|device` → base64): a
+    /// different one later isn't used. Breaking a device's elliptic-curve
+    /// keys (which vouch for this key) would otherwise be enough to swap
+    /// it and be handed the room's earlier secrets.
+    #[serde(default)]
+    device_pins: BTreeMap<String, String>,
 }
 
 impl Drop for Keyring {
@@ -308,7 +317,7 @@ fn epoch_key(owner: &str, epoch: &str) -> String {
 
 impl Keyring {
     pub fn new() -> Keyring {
-        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024 }
+        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new() }
     }
 
     pub fn from_json(json: &str) -> Result<Keyring> {
@@ -408,21 +417,31 @@ impl Keyring {
         }
     }
 
-    /// Notes another device's announced key (checked by the caller to be
-    /// really from that device), said at `ts`; an older one than known is
-    /// ignored. Whether it's new.
+    /// Notes another device's key (checked by the caller to be really from
+    /// that device). The first key seen for a device is kept for good: a
+    /// different one later is refused, whatever its time (a server sets
+    /// that), so it's never handed anything. Whether it's new here.
     pub fn learn_key(&mut self, room: &str, user: &str, device: &str, public_b64: &str, ts: u64) -> Result<bool> {
         let public = B64.decode(public_b64).context("not a key")?;
         if public.len() != PUBLIC_KEY_LEN || EncapsulationKey::new_from_slice(&public).is_err() {
             bail!("not an ML-KEM-1024 key (a device on Whisker before 0.41.68 has an ML-KEM-768 one: it needs updating)");
         }
         let key = B64.encode(&public);
-        let r = self.room(room);
         let name = device_name(user, device);
-        match r.keys.get(&name) {
-            Some(k) if k.ts > ts => return Ok(false),
-            Some(k) if k.key == key => return Ok(false),
-            _ => {}
+        // Pinned before 0.41.80: the key already kept in any room.
+        let pinned = self.device_pins.get(&name).cloned().or_else(|| {
+            self.rooms.values().filter_map(|r| r.keys.get(&name)).find(|k| B64.decode(&k.key).is_ok_and(|b| b.len() == PUBLIC_KEY_LEN)).map(|k| k.key.clone())
+        });
+        match pinned {
+            Some(p) if p != key => bail!("{name} has a different post-quantum key from the one first seen; it's not used"),
+            Some(_) => {}
+            None => {
+                self.device_pins.insert(name.clone(), key.clone());
+            }
+        }
+        let r = self.room(room);
+        if r.keys.get(&name).is_some_and(|k| k.key == key) {
+            return Ok(false);
         }
         r.keys.insert(name, KeptKey { key, ts });
         Ok(true)
@@ -525,6 +544,35 @@ impl Keyring {
             .collect();
         out.sort_by_key(|(made, _, _)| *made);
         out.into_iter().map(|(_, id, s)| (id, s)).collect()
+    }
+
+    /// This device's `epoch` (from `me`) again for `reader`
+    /// (`user|device#fingerprint`), who asked for it: only if it was made for
+    /// that very key, or while `user` was in the room.
+    pub fn again(&self, room: &str, me: &str, user: &str, reader: &str, epoch: &str) -> Option<Secret> {
+        let e = self.rooms.get(room)?.epochs.get(&epoch_key(me, epoch))?;
+        if e.to.contains(reader) || e.members.contains(user) { secret_of(e) } else { None }
+    }
+
+    /// Whether `epoch` is one this device made (from `me`) in `room`.
+    pub fn has_own(&self, room: &str, me: &str, epoch: &str) -> bool {
+        self.rooms.get(room).is_some_and(|r| r.epochs.get(&epoch_key(me, epoch)).is_some_and(|e| e.made > 0 && !(e.to.is_empty() && e.members.is_empty())))
+    }
+
+    /// Forgets the secrets `owner` handed this device in `room` (for tests:
+    /// a copy lost on the way).
+    #[doc(hidden)]
+    pub fn forget_epochs_of(&mut self, room: &str, owner: &str) {
+        if let Some(r) = self.rooms.get_mut(room) {
+            r.epochs.retain(|k, _| !k.starts_with(&format!("{owner}|")));
+        }
+    }
+
+    /// Takes back [`Keyring::handed`]: the copy never left.
+    pub fn unhand(&mut self, room: &str, me: &str, epoch: &str, reader: &str) {
+        if let Some(e) = self.room(room).epochs.get_mut(&epoch_key(me, epoch)) {
+            e.to.remove(reader);
+        }
     }
 
     /// Notes that `reader` was handed this device's `epoch` (from `me`).
@@ -717,14 +765,18 @@ mod tests {
         assert_eq!(back.public_key(), bob.public_key());
         let s = seal(ROOM, "@a:x.org", &id, &alice.epoch(ROOM, "@a:x.org", &id).unwrap(), &serde_json::json!({"x": 1})).unwrap();
         assert!(open(ROOM, "@a:x.org", &back.epoch(ROOM, "@a:x.org", &id).unwrap(), &s).is_ok());
-        // Keys learned must be real keys; an older one doesn't replace a newer.
+        // Keys learned must be real keys; the first one seen for a device
+        // stays, in every room, whatever time a later one claims.
         let (k1, k2) = (B64.encode(alice.public_key()), B64.encode(Keyring::new().public_key()));
         assert!(bob.learn_key(ROOM, "@a:x.org", "A", &k1, 10).unwrap());
         assert!(!bob.learn_key(ROOM, "@a:x.org", "A", &k1, 11).unwrap());
-        assert!(!bob.learn_key(ROOM, "@a:x.org", "A", &k2, 5).unwrap(), "an older key won");
+        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &k2, 20).is_err(), "a swapped key was taken");
+        assert!(bob.learn_key("!other:x.org", "@a:x.org", "A", &k2, 30).is_err(), "a swapped key was taken in another room");
+        assert!(bob.learn_key("!other:x.org", "@a:x.org", "A", &k1, 30).unwrap());
         assert_eq!(bob.keys(ROOM)[&device_name("@a:x.org", "A")], alice.public_key());
-        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &k2, 20).unwrap());
-        assert!(bob.learn_key(ROOM, "@a:x.org", "A", &B64.encode([0u8; 10]), 30).is_err());
+        assert!(bob.learn_key(ROOM, "@a:x.org", "B", &B64.encode([0u8; 10]), 30).is_err());
+        // Kept across a restart.
+        assert!(Keyring::from_json(&bob.to_json()).unwrap().learn_key(ROOM, "@a:x.org", "A", &k2, 40).is_err());
         // Once a room has the lock, it keeps it.
         assert!(!bob.is_pq(ROOM) && bob.mark_pq(ROOM) && !bob.mark_pq(ROOM) && bob.is_pq(ROOM));
         // A mark the creation event contradicts is taken back, once.

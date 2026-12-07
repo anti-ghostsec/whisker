@@ -175,6 +175,9 @@ export global Prefs {
     in-out property <bool> spell-check: true;
     in-out property <bool> light-fixes: true;
     in-out property <bool> unify-writing: false;
+    // Your own word list (Settings → Spelling): its text, and saving it.
+    in-out property <string> writing-words;
+    callback save-writing-words(string);
     in-out property <bool> link-posters: true;
     // Quiet notes about a room's security (elliptic-curve encryption only).
     in-out property <bool> security-notes: true;
@@ -291,6 +294,24 @@ export component Btn inherits Rectangle {
     }
 }
 
+// A bookmark ribbon: on a bookmarked message (filled), and on the button
+// that opens the Bookmarks list.
+export component BookmarkMark inherits Path {
+    in property <length> size: 12px;
+    in property <bool> filled: true;
+    in property <color> tint: Theme.accent;
+    width: root.size;
+    height: root.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.filled ? root.tint : transparent;
+    stroke: root.tint;
+    stroke-width: root.filled ? 1px : 1.8px;
+    commands: "M 6 3 H 18 V 21 L 12 16 L 6 21 Z";
+    accessible-role: image;
+    accessible-label: "Bookmarked";
+}
+
 export component IconBtn inherits Rectangle {
     in property <string> icon;
     // Draw a padlock instead of a text glyph (emoji fonts aren't everywhere).
@@ -301,6 +322,10 @@ export component IconBtn inherits Rectangle {
     // line style as the other icons: the 🖼 emoji was in full colour and
     // stood out.
     in property <bool> sticker;
+    // Draw a bookmark ribbon.
+    in property <bool> bookmark;
+    // Draw a magnifier.
+    in property <bool> magnifier;
     in property <length> size: 36px;
     in property <bool> active;
     callback clicked;
@@ -319,7 +344,17 @@ export component IconBtn inherits Rectangle {
         stroke-width: 1.8px;
         commands: "M 7 3 H 17 A 4 4 0 0 1 21 7 V 13 L 13 21 H 7 A 4 4 0 0 1 3 17 V 7 A 4 4 0 0 1 7 3 Z M 21 13 H 16 A 3 3 0 0 0 13 16 V 21 M 7.5 13.5 Q 9.5 16 12.5 15 M 9.6 9.5 A 0.6 0.6 0 1 0 8.4 9.5 A 0.6 0.6 0 1 0 9.6 9.5 Z M 15.6 9.5 A 0.6 0.6 0 1 0 14.4 9.5 A 0.6 0.6 0 1 0 15.6 9.5 Z";
     }
-    if !root.padlock && !root.gear && !root.sticker && root.icon != "✕": Text { text: root.icon; font-size: root.size * 0.48; color: root.active ? Theme.accent : Theme.muted; }
+    if root.bookmark: BookmarkMark { size: root.size * 0.5; filled: false; tint: root.active ? Theme.accent : Theme.muted; }
+    if root.magnifier: Path {
+        width: root.size * 0.5;
+        height: root.size * 0.5;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.active ? Theme.accent : Theme.muted;
+        stroke-width: 2px;
+        commands: "M 10.5 4 A 6.5 6.5 0 1 1 10.5 17 A 6.5 6.5 0 1 1 10.5 4 Z M 15.5 15.5 L 20 20";
+    }
+    if !root.padlock && !root.gear && !root.sticker && !root.bookmark && !root.magnifier && root.icon != "✕": Text { text: root.icon; font-size: root.size * 0.48; color: root.active ? Theme.accent : Theme.muted; }
     if !root.padlock && !root.gear && root.icon == "✕": Path {
         width: root.size * 0.4;
         height: root.size * 0.4;

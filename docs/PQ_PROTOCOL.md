@@ -351,3 +351,22 @@ by a quantum computer ("harvest now, decrypt later"). It doesn't protect
 against an attacker who can forge signatures while you're talking. It
 covers events, not room state, membership, timing or sizes. It hasn't had
 an outside review yet.
+
+## Keys made from the identity: bookmarks
+
+The account's ML-DSA-65 identity seed (above) also yields symmetric keys for
+the account's own data kept on the server: HKDF-SHA256 (salt "whisker pq
+v1") over the seed, with info `account` 0x1f user id 0x1f purpose. Only
+devices given the identity (through the recovery key or emoji
+verification) can make them.
+
+Bookmarks use purpose `bookmarks v1`. The list is JSON, deflated, prefixed
+with its length (u32, little-endian) and padded with zeros to a power of two
+(4 KiB at least), then sealed with XChaCha20-Poly1305 (random 24-byte nonce;
+AAD `org.whisker.bookmarks` 0x1f user id 0x1f identity fingerprint). It's
+kept in global account data `org.whisker.bookmarks`
+(`{v, by, nonce, parts, ct}`, `by` the identity's fingerprint), with base64
+ciphertext past 32 KiB in `org.whisker.bookmarks.1`, `.2`, … (written
+before the first part). Devices merge lists per message, the later change
+winning; a removal stays as a mark for 90 days. A copy sealed under another
+identity is left alone.

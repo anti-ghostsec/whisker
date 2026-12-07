@@ -344,6 +344,8 @@ pub struct MsgRow {
     pub link_card: Option<LinkCard>,
     /// Ticked, to be deleted with the others ticked.
     pub checked: bool,
+    /// Bookmarked (a small mark by its time).
+    pub bookmarked: bool,
 }
 
 /// A poll as shown: (answer id, text, votes, picked by us) per answer.
@@ -452,6 +454,7 @@ pub fn row_sig(r: &MsgRow, pixels: &PixelCache) -> u64 {
     let loaded = |m: &Option<OwnedMxcUri>| m.as_ref().is_some_and(|m| matches!(pixels.lock().unwrap().get(m), Some(Some(_))));
     let mut h = std::collections::hash_map::DefaultHasher::new();
     format!("{:?}", r.item).hash(&mut h);
+    r.bookmarked.hash(&mut h);
     (r.checked, r.mine, r.first, r.picture_failed, &r.picture_error, &r.day, &r.reply, &r.readers, &r.reactions, &r.thread, r.trust, &r.poll).hash(&mut h);
     r.picture.as_ref().map(|p| (p.width(), p.height())).hash(&mut h);
     // Videos are sized by this setting.
@@ -600,6 +603,7 @@ impl Models {
             edited: r.item.edited,
             sealed: whisker_core::secure::was_sealed(&r.item.event_id),
             checked: r.checked,
+            bookmarked: r.bookmarked,
             reply_name: s(reply_name),
             reply_text: s(reply_text),
             media,

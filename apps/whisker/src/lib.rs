@@ -33,6 +33,8 @@ mod typeset;
 mod ui;
 mod voice;
 mod writing;
+mod marks;
+mod find;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod call;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -115,6 +117,8 @@ type RoomKey = (AccountId, OwnedRoomId);
 /// The files found so far in the room whose panel is open, newest first.
 struct RoomFiles {
     key: RoomKey,
+    /// The words typed in the list's filter (folded; empty: everything).
+    words: Vec<String>,
     items: Vec<HistoryItem>,
     /// Small square previews of its pictures and videos, for the grid
     /// (`None`: there's none to be had).
@@ -162,6 +166,13 @@ fn file_tab(m: &HistoryItem) -> usize {
     match m.media.as_ref() {
         Some(x) if !x.linked => usize::from(!matches!(x.kind, MediaKind::Image | MediaKind::Video)),
         _ => 2,
+    }
+}
+
+impl RoomFiles {
+    /// Whether `m` is listed under `tab` (and matches the filter).
+    fn lists(&self, m: &HistoryItem, tab: usize) -> bool {
+        file_listed(m) && file_tab(m) == tab && find::hit(&self.words, m)
     }
 }
 
@@ -313,6 +324,15 @@ struct State {
     editing: Option<OwnedEventId>,
     /// Messages ticked in the open room, to delete together.
     checked: HashSet<OwnedEventId>,
+    /// Each unlocked account's bookmarks (with marks of taken-away ones).
+    bookmarks: HashMap<AccountId, Vec<whisker_core::bookmarks::Bookmark>>,
+    /// Accounts whose bookmarks stay on this device (it doesn't have the
+    /// account's identity to seal them with).
+    bookmarks_local: HashSet<AccountId>,
+    /// How each unlocked account's messages are evened out (from its vault).
+    writing: HashMap<AccountId, writing::AccountWriting>,
+    /// Each unlocked vault's own word list (Settings → Spelling), as written.
+    own_words: HashMap<VaultId, String>,
     /// What the servers said about files linked in messages (`None`: they
     /// couldn't say), by address.
     linked: HashMap<OwnedMxcUri, Option<files::LinkedFile>>,
@@ -1580,6 +1600,8 @@ impl Ctl {
             if let Some(words) = self.mgr.extra::<Vec<String>>(v, spell::VAULT_KEY).await {
                 spell::add_custom(words);
             }
+            let own: String = self.mgr.extra(v, writing::WORDS_KEY).await.unwrap_or_default();
+            self.st.lock().unwrap().own_words.insert(v.clone(), own);
             let kept = self.mgr.extra::<Vec<Sticker>>(v, stickers::VAULT_KEY).await.unwrap_or_default();
             let emoji = self.mgr.extra::<Vec<Sticker>>(v, stickers::EMOJI_KEY).await.unwrap_or_default();
             self.st.lock().unwrap().vault_stickers.insert(v.clone(), (kept, emoji));
@@ -2248,6 +2270,7 @@ impl Ctl {
                     picture_error: st.picture_errors.get(&m.event_id).cloned().unwrap_or_default(),
                     link_card: st.link_cards.get(&m.event_id).cloned(),
                     checked: st.checked.contains(&m.event_id),
+                    bookmarked: Ctl::is_bookmarked(&st, key, &m.event_id),
                     frames: st.animations.get(&m.event_id).cloned(),
                     mine: me.as_ref() == Some(&m.sender),
                     first,
@@ -3223,12 +3246,16 @@ impl Ctl {
         self.show_messages().await;
         self.show_typing(&key).await;
         self.schedule_marks(key.clone());
-        // Can our account kick/ban/delete others' messages here?
-        let can_moderate = match (room.power_levels().await, client.user_id()) {
-            (Ok(pl), Some(me)) => pl.user_can_kick(me) || pl.user_can_ban(me) || pl.user_can_redact_event_of_other(me),
-            _ => false,
+        // Can our account kick or ban here, and delete others' messages?
+        // (Only the second shows Delete on their messages.)
+        let (can_moderate, can_delete_others) = match (room.power_levels().await, client.user_id()) {
+            (Ok(pl), Some(me)) => (pl.user_can_kick(me) || pl.user_can_ban(me), pl.user_can_redact_event_of_other(me)),
+            _ => (false, false),
         };
-        self.ui(move |u| u.set_can_moderate(can_moderate));
+        self.ui(move |u| {
+            u.set_can_moderate(can_moderate);
+            u.set_can_delete_others(can_delete_others);
+        });
         self.refresh_rooms().await;
 
         let fetched = self.st.lock().unwrap().older.contains_key(&key);
@@ -3667,6 +3694,7 @@ impl Ctl {
             u.set_pending_files(ModelRc::default());
             u.set_editing(s(""));
             u.set_can_moderate(false);
+            u.set_can_delete_others(false);
             u.set_stick_bottom(true);
         });
         self.show_messages().await;
@@ -3753,6 +3781,11 @@ impl Ctl {
     }
 
     async fn profile_edit(&self, action: String, id: String, value: String) {
+        // The account's writing style (kept in its vault, not on the server).
+        if action == "writing" {
+            let (what, v) = value.split_once('\n').unwrap_or((&value, ""));
+            return self.set_account_writing(id, what.to_owned(), v.to_owned()).await;
+        }
         let Ok(aid) = id.parse::<AccountId>() else { return };
         let Some(client) = self.mgr.client(aid).await else { return };
         let r = match action.as_str() {
@@ -4399,11 +4432,21 @@ impl Ctl {
     /// isn't loaded yet is looked for first).
     async fn room_files(&self, what: String) {
         let Some((key, room)) = self.current_room().await else { return };
+        // The filter above the list: back to each tab's first page.
+        if let Some(q) = what.strip_prefix("filter:") {
+            {
+                let mut st = self.st.lock().unwrap();
+                let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
+                f.words = find::words(q);
+                f.page = [0; FILE_TABS];
+            }
+            return self.show_files(false);
+        }
         if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < FILE_TABS)?))) {
             let need_more = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
-                let count = f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count();
+                let count = f.items.iter().filter(|m| f.lists(m, tab)).count();
                 match dir.as_str() {
                     "newer" => {
                         f.page[tab] = f.page[tab].saturating_sub(1);
@@ -4432,7 +4475,7 @@ impl Ctl {
             let (turned, more) = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
-                let count = f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count();
+                let count = f.items.iter().filter(|m| f.lists(m, tab)).count();
                 let turned = (f.page[tab] + 1) * FILES_PAGE[tab] < count;
                 if turned {
                     f.page[tab] += 1;
@@ -4456,7 +4499,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new(), walked: Vec::new() });
+                st.files = Some(RoomFiles { key: key.clone(), words: Vec::new(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new(), walked: Vec::new() });
             }
         }
         // Enough for a first page of Media, the tab that opens first.
@@ -4504,7 +4547,7 @@ impl Ctl {
                 }
             }
             let met = match want {
-                Some((tab, n)) => self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.items.iter().filter(|m| file_listed(m) && file_tab(m) == tab).count() >= n),
+                Some((tab, n)) => self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.items.iter().filter(|m| f.lists(m, tab)).count() >= n),
                 None => found >= FILES_PER_LOOK,
             };
             if met || self.current().as_ref() != Some(key) {
@@ -4525,16 +4568,19 @@ impl Ctl {
     }
 
     fn show_files(&self, loading: bool) {
-        let (more, empty) = {
+        let (more, empty, filtered, none_match) = {
             let st = self.st.lock().unwrap();
             let Some(f) = st.files.as_ref() else { return };
-            (!f.asked || f.token.is_some(), f.items.is_empty())
+            let none_match = !f.words.is_empty() && !f.items.iter().any(|m| file_listed(m) && find::hit(&f.words, m));
+            (!f.asked || f.token.is_some(), f.items.is_empty(), !f.words.is_empty(), none_match)
         };
         let note = match (empty, more) {
+            _ if none_match && more => "Nothing matches in the files found so far. Older › looks further back.",
+            _ if none_match => "Nothing matches.",
             (true, false) => "No files have been sent in this room.",
             (true, true) => "No files found yet.",
-            (false, false) => "That's every file in the room.",
-            (false, true) => "",
+            (false, false) if !filtered => "That's every file in the room.",
+            _ => "",
         };
         self.ui(move |u| u.set_files_note(s(note)));
         self.show_files_list(loading);
@@ -4551,7 +4597,7 @@ impl Ctl {
             let cards = &st.link_cards;
             let Some(f) = st.files.as_mut() else { return };
             let more = !f.asked || f.token.is_some();
-            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| file_listed(m)).collect();
+            let mut items: Vec<&HistoryItem> = f.items.iter().filter(|m| file_listed(m) && find::hit(&f.words, m)).collect();
             items.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let mut shown: Vec<&HistoryItem> = Vec::new();
             let mut pages = [(0usize, false, false); FILE_TABS];
@@ -4837,7 +4883,15 @@ impl Ctl {
             let st = self.settings.lock().unwrap();
             (st.light_fixes, st.unify_writing)
         };
-        let text = writing::tidy(&text, fix, unify);
+        // Each account can write its own way (see its page in Settings).
+        let (style, own) = {
+            let st = self.st.lock().unwrap();
+            let style = st.account.and_then(|a| st.writing.get(&a).cloned()).unwrap_or_default().style(unify);
+            // The word list of the vault this account is kept in.
+            let own = st.account.and_then(|a| st.account_vaults.get(&a)).and_then(|v| st.own_words.get(v)).map(|t| writing::Words::parse(t)).unwrap_or_default();
+            (style, own)
+        };
+        let text = writing::tidy(&text, fix, style.as_ref(), &own);
         let Some((key, room)) = self.current_room().await else {
             return;
         };
@@ -5301,6 +5355,7 @@ impl Ctl {
     async fn note_account_vaults(&self) {
         let map: HashMap<AccountId, VaultId> = self.mgr.accounts().await.into_iter().map(|a| (a.id, a.vault)).collect();
         self.st.lock().unwrap().account_vaults = map;
+        self.load_bookmarks().await;
     }
 
     /// Shows only the open account's vault's stickers and emoji, when that
@@ -5784,6 +5839,7 @@ impl Ctl {
                 }
                 Err(e) => self.status(format!("Couldn't delete: {e}")),
             },
+            "bookmark" => self.toggle_bookmark(&key, &m).await,
             // The small box on a message: ticked or not.
             "check" => {
                 let n = {
@@ -5807,6 +5863,14 @@ impl Ctl {
             // where it is.
             "delete-checked" => {
                 let ids: Vec<OwnedEventId> = self.st.lock().unwrap().checked.iter().cloned().collect();
+                // Others' messages (ticked to save their pictures) only
+                // where this account may delete them.
+                let others_ok = self.ui.upgrade().is_some_and(|u| u.get_can_delete_others());
+                let me = room.own_user_id().to_owned();
+                let (ids, kept): (Vec<OwnedEventId>, Vec<OwnedEventId>) = ids.into_iter().partition(|id| others_ok || self.find(&key, id.as_str()).is_some_and(|m| m.sender == me));
+                if ids.is_empty() {
+                    return self.status("None of the checked messages are yours to delete.");
+                }
                 let total = ids.len();
                 self.status(format!("Deleting {total} messages…"));
                 let mut gone = Vec::new();
@@ -5833,7 +5897,8 @@ impl Ctl {
                 }
                 match failed {
                     Some(e) => self.status(format!("Deleted {} of {total}; the rest couldn't be ({e}) and are still ticked", gone.len())),
-                    None => self.status(format!("Deleted {total} messages")),
+                    None if kept.is_empty() => self.status(format!("Deleted {total} messages")),
+                    None => self.status(format!("Deleted {total} messages; {} checked aren't yours, so they're left (and still ticked)", kept.len())),
                 }
             }
             "kick" | "ban" => {
@@ -8841,7 +8906,29 @@ impl Ctl {
     }
 
     /// Shows settings at page `id` ("general", "account:<id>", "ai:<id>").
+    /// Settings → Spelling shows the open vault's own word list.
+    async fn show_own_words(&self) {
+        let Some(v) = self.spell_vault().await else { return };
+        let text = self.st.lock().unwrap().own_words.get(&v).cloned().unwrap_or_default();
+        self.ui(move |u| u.global::<Prefs>().set_writing_words(s(text)));
+    }
+
+    /// Its Save button.
+    async fn save_own_words(&self, text: String) {
+        let Some(v) = self.spell_vault().await else {
+            return self.settings_msg("Unlock an account first.");
+        };
+        match self.mgr.set_extra(&v, writing::WORDS_KEY, &text).await {
+            Ok(()) => {
+                self.st.lock().unwrap().own_words.insert(v, text);
+                self.settings_msg("Saved your words.");
+            }
+            Err(e) => self.settings_msg(format!("Couldn't save your words: {e:#}")),
+        }
+    }
+
     async fn open_settings(&self, id: String) {
+        self.show_own_words().await;
         let id = if id.is_empty() { "general".to_owned() } else { id };
         let accounts = self.mgr.accounts().await;
         // (id, title, subtitle, section, robot, avatar): plain data, Slint structs are built on the UI thread.
@@ -8933,6 +9020,7 @@ impl Ctl {
         let px = self.avatars.clone();
         let general = id == "general";
         let shown_account = account_data.as_ref().map(|(a, _, _)| a.id);
+        let acct_writing = shown_account.and_then(|a| self.st.lock().unwrap().writing.get(&a).cloned()).unwrap_or_default();
         self.ui(move |u| {
             let nav: Vec<NavItem> = ui::with(|m| {
                 nav.iter()
@@ -8975,6 +9063,12 @@ impl Ctl {
                         recovery_key: s(""),
                         vault: vault_list.iter().position(|(v, _)| *v == a.vault).unwrap_or(0) as i32,
                         vaults: ModelRc::new(VecModel::from(vault_names.clone())),
+                        style_mode: acct_writing.mode as i32,
+                        style_laugh: acct_writing.own.as_ref().and_then(|o| o.laugh.as_deref()).and_then(|l| writing::LAUGHS.iter().position(|x| *x == l)).unwrap_or(0) as i32,
+                        style_lower: acct_writing.own.as_ref().is_some_and(|o| o.lowercase),
+                        style_stop: acct_writing.own.as_ref().is_some_and(|o| o.full_stop),
+                        style_uk: acct_writing.own.as_ref().is_some_and(|o| o.british),
+                        style_nose: acct_writing.own.as_ref().is_some_and(|o| o.nose),
                     }
                 }
                 None => AccountForm::default(),
@@ -10245,6 +10339,20 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_room_edit, |n, t| room_edit);
     on!(on_room_avatar, |a| room_avatar);
     on!(on_forward_search, |q| forward_search);
+    on!(on_open_bookmarks, open_bookmarks);
+    {
+        let c = ctl.clone();
+        ui.global::<Prefs>().on_save_writing_words(move |text| {
+            let (c2, text) = (c.clone(), text.to_string());
+            c.spawn(async move { c2.save_own_words(text).await });
+        });
+    }
+    on!(on_find_search, |q| find_search);
+    on!(on_find_older, find_older);
+    on!(on_find_go, |id| find_go);
+    on!(on_bookmarks_search, |q| bookmarks_search);
+    on!(on_bookmark_open, |room, event| bookmark_open);
+    on!(on_bookmark_remove, |room, event| bookmark_remove);
     on!(on_forward_to, |id| forward_to);
     on!(on_forward_pick_account, |id| forward_pick_account);
     {
@@ -10872,6 +10980,111 @@ mod tests {
         assert!(folded().is_none() && whole(), "opened: all of it");
     }
 
+    /// Ctrl+F opens Find in chat; its results are listed, and a click on
+    /// one asks to go to it.
+    #[test]
+    fn ctrl_f_finds_in_the_chat() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        let settle = || {
+            for _ in 0..6 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        // Typing in the message box, as usual.
+        w.set_focus_request(w.get_focus_request() + 1);
+        settle();
+        assert!(!w.get_find_open());
+        use slint::platform::{Key, WindowEvent};
+        // A click in the message box, as when typing.
+        let c = ElementHandle::find_by_element_type_name(&w, "TextInput").find(|t| t.accessible_description().as_deref() == Some("composer")).expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the composer is drawn");
+        let (at, size) = (c.absolute_position(), c.size());
+        let pos = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        w.window().dispatch_event(WindowEvent::PointerPressed { position: pos, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
+        settle();
+        w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        w.window().dispatch_event(WindowEvent::KeyPressed { text: "f".into() });
+        w.window().dispatch_event(WindowEvent::KeyReleased { text: "f".into() });
+        w.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        settle();
+        assert!(w.get_find_open(), "Ctrl+F opens the bar");
+        let went = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let g = went.clone();
+        w.on_find_go(move |id| *g.borrow_mut() = id.to_string());
+        w.set_find_results(ModelRc::new(VecModel::from(vec![FindItem { id: "$hit".into(), who: "Ann".into(), when: "Today, 10:00".into(), text: "the old mill".into(), initial: "A".into(), hue: 1 }])));
+        w.set_find_status("1 found".into());
+        settle();
+        let row = ElementHandle::find_by_element_type_name(&w, "Text").find(|t| t.accessible_label().as_deref() == Some("the old mill")).expect("build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the result is listed");
+        let (at, size) = (row.absolute_position(), row.size());
+        let pos = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        w.window().dispatch_event(WindowEvent::PointerPressed { position: pos, button: slint::platform::PointerEventButton::Left });
+        w.window().dispatch_event(WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
+        settle();
+        assert_eq!(went.borrow().as_str(), "$hit");
+        // Another room: the bar closes.
+        w.set_current_room("!other:x.org".into());
+        settle();
+        assert!(!w.get_find_open());
+    }
+
+    /// A bookmarked message has its ribbon; the Bookmarks list shows a
+    /// bookmark, a click on it asks to open it, and its ✕ to take it away.
+    #[test]
+    fn bookmarks_show_and_open() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_current_room("!r:x.org".into());
+        let item = MessageItem { id: "$m".into(), name: "Ann".into(), body: "the recipe".into(), blocks: ui::blocks("the recipe"), first: true, bookmarked: true, ..Default::default() };
+        ui::with(|m| ui::sync_rows(&m.messages, vec![item], |a, b| a.id == b.id));
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let ribbons = || ElementHandle::find_by_accessible_label(&w, "Bookmarked").count();
+        assert_eq!(ribbons(), 1, "build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the message has its ribbon");
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let o = opened.clone();
+        w.on_bookmark_open(move |r, e| o.borrow_mut().push(format!("open {r} {e}")));
+        let o = opened.clone();
+        w.on_bookmark_remove(move |r, e| o.borrow_mut().push(format!("remove {r} {e}")));
+        w.set_bookmarks(ModelRc::new(VecModel::from(vec![BookmarkItem { room: "!r:x.org".into(), event: "$m".into(), who: "Ann".into(), place: "Kitchen".into(), when: "Mon".into(), text: "the recipe".into(), initial: "A".into(), hue: 3, gone: false }])));
+        w.set_bookmarks_total(1);
+        w.set_bookmarks_open(true);
+        settle();
+        assert!(w.get_messages_covered(), "the list covers the messages");
+        let place = ElementHandle::find_by_element_type_name(&w, "Text").find(|t| t.accessible_label().as_deref() == Some("in Kitchen")).expect("the bookmark is listed");
+        let click = |at: slint::LogicalPosition| {
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: at, button: slint::platform::PointerEventButton::Left });
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: at, button: slint::platform::PointerEventButton::Left });
+            settle();
+        };
+        let (at, size) = (place.absolute_position(), place.size());
+        click(slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0));
+        assert_eq!(opened.borrow().as_slice(), ["open !r:x.org $m"]);
+        // The row's ✕: the last one drawn (the card's own is first).
+        let x = ElementHandle::find_by_element_type_name(&w, "IconBtn").filter(|b| b.size().width < 28.0).last().expect("its ✕");
+        let (at, size) = (x.absolute_position(), x.size());
+        click(slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0));
+        assert_eq!(opened.borrow().last().map(String::as_str), Some("remove !r:x.org $m"));
+    }
+
     /// Settings → General has tabs; Filters lists the attachment rules and
     /// asks for the blocked list when it opens.
     #[test]
@@ -11099,6 +11312,44 @@ mod tests {
         settle();
         let empty = flick(&composer());
         assert!(empty + 10.0 < half, "the box didn't shrink when the text went ({half} → {empty})");
+    }
+
+    #[test]
+    fn dragging_on_the_picture_viewer_selects_nothing_behind_it() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(800.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        let text = |i: usize| format!("message {i} with enough words in it to be dragged across");
+        let item = |i: usize| MessageItem {
+            id: format!("$e{i}").into(),
+            name: "Someone".into(),
+            body: text(i).into(),
+            blocks: ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: text(i).into(), ..Default::default() }])),
+            first: true,
+            ..Default::default()
+        };
+        ui::with(|m| m.messages.set_vec((0..10).map(item).collect::<Vec<_>>()));
+        w.set_stick_bottom(true);
+        for _ in 0..6 {
+            slint::platform::update_timers_and_animations();
+            let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+        }
+        // A message's text on screen, as the selection finds it.
+        let spot = ElementHandle::find_by_element_type_name(&w, "TextInput")
+            .find(|t| t.accessible_description().is_some_and(|d| d.starts_with("sel|m|$e9|1")))
+            .map(|t| (t.absolute_position(), t.size()))
+            .expect("the last message is drawn");
+        let (from, to) = ((spot.0.x + 4.0, spot.0.y + spot.1.height / 2.0), (spot.0.x + spot.1.width - 4.0, spot.0.y + spot.1.height / 2.0));
+        assert!(select::drag_for_tests(&w, from, to).is_some(), "dragging over the text selects it");
+        // The picture viewer over it: the drag is the viewer's.
+        w.set_viewer_open(true);
+        assert!(select::drag_for_tests(&w, from, to).is_none(), "the drag selected text behind the viewer");
     }
 
     #[test]

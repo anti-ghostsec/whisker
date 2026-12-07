@@ -12,6 +12,7 @@ name = "whisker"
 path = "src/main.rs"
 
 [dependencies]
+getrandom.workspace = true
 url = "2"
 whisker-core.workspace = true
 whisker-agent.workspace = true

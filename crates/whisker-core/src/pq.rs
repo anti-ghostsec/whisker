@@ -501,6 +501,17 @@ impl Keyring {
         Some(B64.encode(identity_key(self.identity.as_ref()?)?.expanded_key().verifying_key().encode()))
     }
 
+    /// A key made from this account's identity for `purpose` (things of
+    /// its own kept encrypted on the server, like bookmarks: only devices
+    /// holding the identity can read them), and a short name of that
+    /// identity, so a copy made under another one is told apart.
+    pub fn identity_derived(&self, user: &str, purpose: &str) -> Option<(Zeroizing<[u8; 32]>, String)> {
+        let seed = Zeroizing::new(B64.decode(self.identity.as_ref()?.trim_end_matches('=')).ok()?);
+        let key = hkdf(&seed, &[b"account", user.as_bytes(), purpose.as_bytes()]);
+        let public = B64.decode(self.identity_public()?).ok()?;
+        Some((key, fingerprint(&public)))
+    }
+
     /// This account's identity's signature on a device's published key.
     pub fn sign_device(&self, user: &str, device: &str, key_b64: &str, ts: u64) -> Option<String> {
         let sk = identity_key(self.identity.as_ref()?)?;

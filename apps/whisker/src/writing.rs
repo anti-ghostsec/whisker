@@ -10,6 +10,15 @@
 //!   wording says less about who wrote it. Only listed words change: made-up
 //!   and playful ones ("OwO", "awroo", "nya") stay as they are.
 //!
+//!   Beyond words, the habits a writing-style model learns people by are
+//!   evened out too: laughter ("hahaha", "lmao", "jajaja", "kkkk", "xDD"
+//!   all become "haha", "lol" or "XD"), emoticons (":-)", "=)" → ":)"),
+//!   stretched words ("sooo" → "so", when the short one is a word, so
+//!   "awroooo" stays), the keyboard's marks (curly quotes, dashes, a
+//!   space before "?" as French keyboards add), capitals (each sentence
+//!   starts with one) and a full stop at the very end (left off, as most
+//!   do).
+//!
 //! Code (between backticks), links, addresses (@user, #room), :shortcodes:
 //! and commands ("/…") are never touched. The message box keeps what you
 //! typed: it's the message that goes out that's changed.
@@ -77,7 +86,6 @@ const UNIFY: &[(&str, &str)] = &[
     ("hella", "very"),
     ("innit", "isn't it"),
     ("bruv", "bro"),
-    ("mum", "mom"),
     ("mam", "mom"),
     ("whilst", "while"),
     ("amongst", "among"),
@@ -93,6 +101,62 @@ const UNIFY: &[(&str, &str)] = &[
     ("tho", "though"),
     ("okay", "ok"),
     ("kk", "ok"),
+    ("k", "ok"),
+    ("okie", "ok"),
+    ("okey", "ok"),
+    ("oki", "ok"),
+    ("okies", "ok"),
+    ("mkay", "ok"),
+    ("m'kay", "ok"),
+    ("yep", "yeah"),
+    ("yup", "yeah"),
+    ("yea", "yeah"),
+    ("yeh", "yeah"),
+    ("yah", "yeah"),
+    ("aye", "yeah"),
+    ("nah", "no"),
+    ("naw", "no"),
+    ("nope", "no"),
+    ("ty", "thanks"),
+    ("tysm", "thanks"),
+    ("thanx", "thanks"),
+    ("tnx", "thanks"),
+    ("thankyou", "thanks"),
+    ("cya", "see you"),
+    ("seeya", "see you"),
+    ("sup", "what's up"),
+    ("wassup", "what's up"),
+    ("whaddup", "what's up"),
+    ("r", "are"),
+    ("luv", "love"),
+    ("gud", "good"),
+    ("nite", "night"),
+    ("tonite", "tonight"),
+    ("thru", "through"),
+    ("abt", "about"),
+    ("prolly", "probably"),
+    ("probs", "probably"),
+    ("rly", "really"),
+    ("rlly", "really"),
+    ("srsly", "seriously"),
+    ("ppl", "people"),
+    ("msg", "message"),
+    ("tmrw", "tomorrow"),
+    ("tmr", "tomorrow"),
+    ("tomoz", "tomorrow"),
+    ("nvm", "never mind"),
+    ("imho", "imo"),
+    ("omfg", "omg"),
+    ("cannot", "can't"),
+    ("yinz", "you all"),
+    ("arse", "ass"),
+    ("maths", "math"),
+    ("aeroplane", "airplane"),
+];
+
+/// British spellings and their US forms: plain writing (and a style
+/// writing US English) uses the second, a style writing British the first.
+const SPELLING: &[(&str, &str)] = &[
     ("colour", "color"),
     ("colours", "colors"),
     ("coloured", "colored"),
@@ -132,26 +196,200 @@ const UNIFY: &[(&str, &str)] = &[
     ("tyre", "tire"),
     ("aluminium", "aluminum"),
     ("pyjamas", "pajamas"),
+    ("mum", "mom"),
+    ("apologised", "apologized"),
+    ("apologising", "apologizing"),
+    ("organising", "organizing"),
+    ("realises", "realizes"),
+    ("recognises", "recognizes"),
+    ("criticise", "criticize"),
+    ("emphasise", "emphasize"),
+    ("prioritise", "prioritize"),
+    ("summarise", "summarize"),
+    ("memorise", "memorize"),
+    ("minimise", "minimize"),
+    ("maximise", "maximize"),
+    ("optimise", "optimize"),
+    ("customise", "customize"),
+    ("finalise", "finalize"),
+    ("utilise", "utilize"),
+    ("analysed", "analyzed"),
+    ("catalogue", "catalog"),
+    ("cheque", "check"),
+    ("jewellery", "jewelry"),
+    ("manoeuvre", "maneuver"),
+    ("plough", "plow"),
+    ("sceptical", "skeptical"),
+    ("enrol", "enroll"),
+    ("fulfil", "fulfill"),
+    ("cancelled", "canceled"),
+    ("cancelling", "canceling"),
+    ("modelling", "modeling"),
+    ("labelled", "labeled"),
+    ("fuelled", "fueled"),
+    ("favourable", "favorable"),
+    ("favoured", "favored"),
+    ("honours", "honors"),
+    ("behaviours", "behaviors"),
+    ("neighbourhood", "neighborhood"),
+    ("mould", "mold"),
+    ("moustache", "mustache"),
+    ("ageing", "aging"),
+    ("judgement", "judgment"),
 ];
 
 /// Two-word ones: (first, second, plain form).
-const UNIFY_PAIRS: &[(&str, &str, &str)] = &[("you", "guys", "you all"), ("fixing", "to", "about to"), ("fixin", "to", "about to"), ("fixin'", "to", "about to")];
+const UNIFY_PAIRS: &[(&str, &str, &str)] = &[
+    ("you", "guys", "you all"),
+    ("you", "lot", "you all"),
+    ("fixing", "to", "about to"),
+    ("fixin", "to", "about to"),
+    ("fixin'", "to", "about to"),
+    ("see", "ya", "see you"),
+    ("thank", "u", "thanks"),
+    ("thank", "you", "thanks"),
+    // How formally someone writes "not" is a habit too: the short form
+    // (only for "not", which can always be shortened, even last).
+    ("do", "not", "don't"),
+    ("does", "not", "doesn't"),
+    ("did", "not", "didn't"),
+    ("is", "not", "isn't"),
+    ("are", "not", "aren't"),
+    ("was", "not", "wasn't"),
+    ("were", "not", "weren't"),
+    ("have", "not", "haven't"),
+    ("has", "not", "hasn't"),
+    ("had", "not", "hadn't"),
+    ("will", "not", "won't"),
+    ("would", "not", "wouldn't"),
+    ("could", "not", "couldn't"),
+    ("should", "not", "shouldn't"),
+    ("can", "not", "can't"),
+    ("must", "not", "mustn't"),
+];
 
-/// `text` as it's sent, with light fixes (`fix`) and/or unified wording
-/// (`unify`).
-pub fn tidy(text: &str, fix: bool, unify: bool) -> String {
-    if (!fix && !unify) || text.starts_with('/') {
+/// How an account writes once its wording is evened out: the plain form
+/// everyone shares ([`Style::PLAIN`]), or habits of its own, so that two
+/// accounts of one person don't write alike (kept per account, in its
+/// vault).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Style {
+    /// Laughter as: "haha", "hehe", "lol" or "lmao" (`None`: "haha" or
+    /// "lol", whichever it was).
+    #[serde(default)]
+    pub laugh: Option<String>,
+    /// Sentences start in lowercase (rather than with a capital).
+    #[serde(default)]
+    pub lowercase: bool,
+    /// A full stop at the end of a message that ends in a word.
+    #[serde(default)]
+    pub full_stop: bool,
+    /// British spellings (colour), rather than US (color).
+    #[serde(default)]
+    pub british: bool,
+    /// Smileys with a nose (":-)").
+    #[serde(default)]
+    pub nose: bool,
+}
+
+/// Your own list (Settings → Spelling): words changed as they're sent,
+/// and words never changed. Written one per line: "gonna = going to"
+/// (or "→" for "="), or a word on its own to keep it as you type it.
+/// Lines starting with "#" are notes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Words {
+    /// (what, into): what is lowercase; a phrase when it has spaces.
+    pub swaps: Vec<(String, String)>,
+    /// Kept as typed (lowercase).
+    pub keep: Vec<String>,
+}
+
+impl Words {
+    pub fn parse(text: &str) -> Words {
+        let mut w = Words::default();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let split = line.split_once('=').or_else(|| line.split_once('→')).or_else(|| line.split_once("->"));
+            match split {
+                Some((a, b)) if !a.trim().is_empty() => w.swaps.push((a.trim().to_lowercase(), b.trim().to_owned())),
+                Some(_) => {}
+                None => w.keep.push(line.to_lowercase()),
+            }
+        }
+        w
+    }
+
+    fn is_empty(&self) -> bool {
+        self.swaps.is_empty() && self.keep.is_empty()
+    }
+}
+
+/// Where each vault's own list is kept (its text).
+pub const WORDS_KEY: &str = "writing-words";
+
+/// Where accounts' writing is kept in a vault: by user id.
+pub const VAULT_KEY: &str = "writing-styles";
+
+/// How one account's messages are evened out.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AccountWriting {
+    /// 0: as Settings → Spelling says; 1: the plain form everyone shares;
+    /// 2: its own style.
+    #[serde(default)]
+    pub mode: u8,
+    #[serde(default)]
+    pub own: Option<Style>,
+}
+
+impl AccountWriting {
+    /// The style its messages are sent in (`unify`: the setting for all).
+    pub fn style(&self, unify: bool) -> Option<Style> {
+        match self.mode {
+            1 => Some(Style::PLAIN),
+            2 => Some(self.own.clone().unwrap_or(Style::PLAIN)),
+            _ => unify.then_some(Style::PLAIN),
+        }
+    }
+}
+
+/// What an account's laughter can be.
+pub const LAUGHS: [&str; 4] = ["haha", "hehe", "lol", "lmao"];
+
+impl Style {
+    /// The plain form everyone shares.
+    pub const PLAIN: Style = Style { laugh: None, lowercase: false, full_stop: false, british: false, nose: false };
+
+    /// Habits picked at random, for an account of its own.
+    pub fn random() -> Style {
+        let mut b = [0u8; 5];
+        getrandom::fill(&mut b).expect("the system's random numbers");
+        Style {
+            laugh: Some(LAUGHS[b[0] as usize % LAUGHS.len()].to_owned()),
+            lowercase: b[1] % 3 == 0,
+            full_stop: b[2] % 3 == 0,
+            british: b[3] % 2 == 0,
+            nose: b[4] % 4 == 0,
+        }
+    }
+}
+
+/// `text` as it's sent, with light fixes (`fix`) and/or its wording evened
+/// out to `style`.
+pub fn tidy(text: &str, fix: bool, style: Option<&Style>, own: &Words) -> String {
+    let unify = style.is_some();
+    let style = style.unwrap_or(&Style::PLAIN);
+    if (!fix && !unify && own.is_empty()) || text.starts_with('/') {
         return text.to_owned();
     }
     // Code (```…``` or `…`) is kept as it is; the rest is worked on.
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while !rest.is_empty() {
+        let first = out.is_empty();
         let Some(at) = rest.find('`') else {
-            out.push_str(&plain(rest, fix, unify));
+            out.push_str(&plain(rest, fix, unify, style, own, first, true));
             break;
         };
-        out.push_str(&plain(&rest[..at], fix, unify));
+        out.push_str(&plain(&rest[..at], fix, unify, style, own, first, false));
         let fence = if rest[at..].starts_with("```") { "```" } else { "`" };
         let after = at + fence.len();
         let end = rest[after..].find(fence).map_or(rest.len(), |e| after + e + fence.len());
@@ -162,9 +400,22 @@ pub fn tidy(text: &str, fix: bool, unify: bool) -> String {
 }
 
 /// Text outside code, a whitespace-separated piece at a time (spaces as
-/// they were, unless `unify`).
-fn plain(text: &str, fix: bool, unify: bool) -> String {
-    let text = if unify { calm_punctuation(text) } else { text.to_owned() };
+/// they were, unless `unify`). `first`: it starts the message; `last`: it
+/// ends it.
+fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: bool, last: bool) -> String {
+    let text = if unify { calm_punctuation(&typography(text)) } else { text.to_owned() };
+    let text = phrases(&text, own);
+    // "hi,how" → "hi, how", before it's cut into words (links and the like left).
+    let text = if unify {
+        text.split_inclusive(char::is_whitespace)
+            .map(|tok| {
+                let w = tok.trim_end();
+                if untouchable(w) { tok.to_owned() } else { comma_space(w) + &tok[w.len()..] }
+            })
+            .collect::<String>()
+    } else {
+        text
+    };
     let mut pieces: Vec<String> = Vec::new();
     let mut spaces: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -189,14 +440,23 @@ fn plain(text: &str, fix: bool, unify: bool) -> String {
         return text;
     }
     let trail = gap;
-    let mut words: Vec<String> = pieces.iter().map(|p| if untouchable(p) { p.clone() } else { piece(p, fix, unify) }).collect();
+    let mut words: Vec<String> = pieces
+        .iter()
+        .map(|p| match unify.then(|| emoticon(p).or_else(|| CANON_SMILEYS.iter().find(|s| **s == p.as_str()).copied())).flatten() {
+            Some(e) if style.nose => format!("{}-{}", &e[..1], &e[1..]),
+            Some(e) => e.to_owned(),
+            None if untouchable(p) => p.clone(),
+            None => piece(p, fix, unify, style, own),
+        })
+        .collect();
     if unify {
         // Pairs, where both words are plain and one space apart.
         let mut i = 0;
         while i + 1 < words.len() {
             let (a, b) = (core(&words[i]), core(&words[i + 1]));
             let gap = &spaces[i + 1];
-            let hit = (gap == " " && !untouchable(&pieces[i]) && !untouchable(&pieces[i + 1]) && a.2.is_empty() && b.0.is_empty())
+            let shouted = b.1.chars().count() > 1 && b.1.chars().all(|c| !c.is_alphabetic() || c.is_uppercase());
+            let hit = (gap == " " && !shouted && !untouchable(&pieces[i]) && !untouchable(&pieces[i + 1]) && a.2.is_empty() && b.0.is_empty())
                 .then(|| UNIFY_PAIRS.iter().find(|(x, y, _)| a.1.eq_ignore_ascii_case(x) && b.1.eq_ignore_ascii_case(y)))
                 .flatten();
             if let Some((_, _, to)) = hit {
@@ -206,6 +466,35 @@ fn plain(text: &str, fix: bool, unify: bool) -> String {
                 pieces.remove(i + 1);
             }
             i += 1;
+        }
+        // A mark on its own after a word ("what ?") goes on the word.
+        let mut i = 1;
+        while i < words.len() {
+            if spaces[i] == " " && ["?", "!", ".", ",", ";", ":", "?!", "!?"].contains(&pieces[i].as_str()) {
+                let mark = words.remove(i);
+                words[i - 1].push_str(&mark);
+                spaces.remove(i);
+                pieces.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        // Each sentence starts with a capital (or, for a lowercase style,
+        // without one).
+        for i in 0..words.len() {
+            let starts = if i == 0 { first } else { ends_sentence(&words[i - 1]) || spaces[i].contains('\n') };
+            if starts && !untouchable(&pieces[i]) {
+                words[i] = if style.lowercase { lowercased(&words[i]) } else { capitalized(&words[i]) };
+            }
+        }
+        // And the message doesn't end in a full stop (or, for a style
+        // that uses one, a message ending in a word gets one).
+        if last && pieces.last().is_some_and(|p| !untouchable(p)) && let Some(w) = words.last_mut() {
+            if !style.full_stop && w.ends_with('.') && !w.ends_with("..") && w.chars().rev().nth(1).is_some_and(|c| c.is_alphabetic() || c == ')' || c == '"') {
+                w.pop();
+            } else if style.full_stop && w.chars().last().is_some_and(char::is_alphabetic) && laugh(&w.to_lowercase()).is_none() {
+                w.push('.');
+            }
         }
     }
     let mut out = String::new();
@@ -244,12 +533,33 @@ fn core(p: &str) -> (String, String, String) {
     (p[..start].to_owned(), p[start..end].to_owned(), p[end..].to_owned())
 }
 
-fn piece(p: &str, fix: bool, unify: bool) -> String {
+fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words) -> String {
     let p = if fix { apostrophes(p) } else { p.to_owned() };
     let (before, word, after) = core(&p);
     if word.is_empty() || word.contains(['"']) {
         return p;
     }
+    // Your own list first: kept as typed, or changed as you said.
+    let lower = word.to_lowercase();
+    if own.keep.contains(&lower) {
+        return p;
+    }
+    if let Some((_, to)) = own.swaps.iter().find(|(a, _)| *a == lower) {
+        return format!("{before}{}{after}", same_case(&word, to));
+    }
+    if unify && let Some(l) = laugh(&word.to_lowercase()) {
+        let l = match &style.laugh {
+            Some(own) if l != "XD" => own.as_str(),
+            _ => l,
+        };
+        let to = if l == "XD" { l.to_owned() } else { same_case(&word, l) };
+        return format!("{before}{to}{after}");
+    }
+    // Stretched ("sooo"): the plain word, when there is one.
+    let (p, word) = match unify.then(|| unstretch(&word)).flatten() {
+        Some(w) => (format!("{before}{w}{after}"), w),
+        None => (p, word),
+    };
     // Shouty or mixed-case words (names, "OwO") are left alone, except one
     // that's all capitals (kept so).
     let caps = word.chars().filter(|c| c.is_uppercase()).count();
@@ -259,12 +569,183 @@ fn piece(p: &str, fix: bool, unify: bool) -> String {
         return p;
     }
     let lower = word.to_lowercase().replace('\u{2019}', "'");
-    let found = fix.then(|| FIXES.iter().find(|(a, _)| *a == lower)).flatten().or_else(|| unify.then(|| UNIFY.iter().find(|(a, _)| *a == lower)).flatten());
+    // A capital letter on its own ("vitamin K", "plan R") isn't chat shorthand.
+    let unify = unify && !(word.chars().count() == 1 && word.chars().all(char::is_uppercase));
+    let spelling = || SPELLING.iter().find_map(|&(uk, us)| if style.british { (lower == us).then_some((us, uk)) } else { (lower == uk).then_some((uk, us)) });
+    let found = fix
+        .then(|| FIXES.iter().find(|(a, _)| *a == lower).copied())
+        .flatten()
+        .or_else(|| unify.then(|| UNIFY.iter().find(|(a, _)| *a == lower).copied().or_else(spelling)).flatten());
     match found {
         // A lone "I" stays capital; "Im" → "I'm".
-        Some((_, to)) => format!("{before}{}{after}", if to.starts_with("I") && lower.starts_with('i') { (*to).to_owned() } else { same_case(&word, to) }),
+        Some((_, to)) => format!("{before}{}{after}", if to.starts_with("I") && lower.starts_with('i') { to.to_owned() } else { same_case(&word, to) }),
         None => p,
     }
+}
+
+/// "hi,how" → "hi, how": a missing space after a comma (between letters).
+fn comma_space(p: &str) -> String {
+    let c: Vec<char> = p.chars().collect();
+    let mut out = String::with_capacity(p.len() + 2);
+    for (i, &ch) in c.iter().enumerate() {
+        out.push(ch);
+        if ch == ',' && i > 0 && c[i - 1].is_alphabetic() && c.get(i + 1).is_some_and(|n| n.is_alphabetic()) {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// Your own phrases ("you lot = you all"), whole words only, any case.
+fn phrases(text: &str, own: &Words) -> String {
+    let mut text = text.to_owned();
+    for (from, to) in own.swaps.iter().filter(|(a, _)| a.contains(' ')) {
+        let mut out = String::with_capacity(text.len());
+        let lower = text.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(i) = lower[at..].find(from.as_str()).map(|i| i + at) {
+            let end = i + from.len();
+            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            if edge(text[..i].chars().last()) && edge(text[end..].chars().next()) {
+                out.push_str(&text[at..i]);
+                out.push_str(&same_case(&text[i..end], to));
+            } else {
+                out.push_str(&text[at..end]);
+            }
+            at = end;
+        }
+        out.push_str(&text[at..]);
+        text = out;
+    }
+    text
+}
+
+/// Laughter, in one form for everyone: "haha", "lol" or "XD".
+fn laugh(w: &str) -> Option<&'static str> {
+    let w = w.trim_end_matches(['\'', '\u{2019}']);
+    let n = w.chars().count();
+    let only = |set: &[char], min: usize| n >= min && w.chars().all(|c| set.contains(&c));
+    if matches!(w, "lol" | "lool" | "loool" | "lolol" | "lololol" | "lolz" | "lul" | "lel" | "rofl" | "roflmao" | "lmfao" | "lmaof") || (w.starts_with("lmao") && w[4..].chars().all(|c| c == 'o')) {
+        return Some("lol");
+    }
+    if w.starts_with('x') && w.len() >= 2 && w[1..].chars().all(|c| c == 'd') {
+        return Some("XD");
+    }
+    // kkkk (Portuguese), rsrs, www (Japanese), ㅋㅋ (Korean).
+    if only(&['k'], 3) || only(&['w'], 3) || only(&['ㅋ'], 2) || only(&['ㅎ'], 2) || (n >= 4 && n.is_multiple_of(2) && w.chars().collect::<Vec<_>>().chunks(2).all(|c| c == ['r', 's'])) {
+        return Some("haha");
+    }
+    // ha, he, hi, ja, je, ji repeated (hehe, jajaja, ahahah, hahah).
+    let c: Vec<char> = w.chars().collect();
+    let mut i = usize::from(c.first().is_some_and(|x| matches!(x, 'a' | 'e' | 'i')));
+    let mut pairs = 0;
+    while i + 1 < c.len() && matches!(c[i], 'h' | 'j') && matches!(c[i + 1], 'a' | 'e' | 'i') {
+        pairs += 1;
+        i += 2;
+    }
+    if i + 1 == c.len() && matches!(c[i], 'h' | 'j') {
+        i += 1;
+    }
+    (pairs >= 2 && i == c.len()).then_some("haha")
+}
+
+/// A stretched word ("sooo", "yesss", "goood") as the word it stretches,
+/// when that's a word; made-up ones ("awroooo") aren't changed.
+fn unstretch(word: &str) -> Option<String> {
+    let chars: Vec<char> = word.chars().collect();
+    let stretched = chars.windows(3).any(|w| w[0] == w[1] && w[1] == w[2] && w[0].is_alphabetic());
+    if !stretched {
+        return None;
+    }
+    let squeeze = |keep: usize| {
+        let mut out = String::new();
+        let mut run = 0;
+        let mut prev = '\0';
+        for &c in &chars {
+            run = if c.to_lowercase().eq(prev.to_lowercase()) { run + 1 } else { 1 };
+            prev = c;
+            if run <= keep {
+                out.push(c);
+            }
+        }
+        out
+    };
+    [squeeze(2), squeeze(1)].into_iter().find(|w| crate::spell::known(w))
+}
+
+/// The forms emoticons are evened out to.
+const CANON_SMILEYS: [&str; 8] = [":)", ":(", ":D", ";)", ":P", ":/", ":|", ":O"];
+
+/// Emoticons drawn with a nose or the other way round, in one form.
+fn emoticon(p: &str) -> Option<&'static str> {
+    Some(match p {
+        ":-)" | "=)" | ":]" | "(:" | "=]" | ":^)" => ":)",
+        ":-(" | "=(" | ":[" | "):" => ":(",
+        ":-D" | "=D" => ":D",
+        ";-)" | ";]" | "(;" => ";)",
+        ":-P" | ":p" | ":-p" | "=P" | "=p" => ":P",
+        ":-/" | "=/" | ":\\" | ":-\\" => ":/",
+        ":-|" | "=|" => ":|",
+        ":-O" | ":o" | ":-o" => ":O",
+        _ => return None,
+    })
+}
+
+/// Marks that come from the keyboard rather than the writer: curly quotes,
+/// « », long dashes and odd spaces, in their plain forms.
+fn typography(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{2018}' | '\u{2019}' | '\u{201B}' | '\u{2032}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{00AB}' | '\u{00BB}' | '\u{2033}' => out.push('"'),
+            '\u{00A0}' | '\u{202F}' | '\u{2009}' | '\u{2007}' | '\u{2002}' | '\u{2003}' => out.push(' '),
+            '\u{2013}' | '\u{2014}' | '\u{2015}' => {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push('-');
+                if chars.peek().is_some_and(|n| !n.is_whitespace()) {
+                    out.push(' ');
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.replace(" -- ", " - ")
+}
+
+/// Whether a word ends a sentence ("end." but not "wait...").
+fn ends_sentence(w: &str) -> bool {
+    let w = w.trim_end_matches(['"', ')', '\'']);
+    (w.ends_with(['.', '!', '?']) && !w.ends_with("..")) || w.ends_with("?!")
+}
+
+/// A sentence's first word with a capital, when it's a plain lowercase
+/// word (made-up ones like "owo" and "nya" stay as they are).
+fn capitalized(p: &str) -> String {
+    let (before, word, after) = core(p);
+    let lower = word.chars().all(|c| !c.is_alphabetic() || c.is_lowercase());
+    if word.is_empty() || !lower || !(crate::spell::known(&word) || laugh(&word).is_some()) {
+        return p.to_owned();
+    }
+    let mut c = word.chars();
+    let w: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    format!("{before}{w}{after}")
+}
+
+/// A sentence's first word without its capital, for a lowercase style
+/// ("I" and names that aren't also words stay).
+fn lowercased(p: &str) -> String {
+    let (before, word, after) = core(p);
+    let mut c = word.chars();
+    let capital_first = c.next().is_some_and(char::is_uppercase) && c.all(|c| !c.is_alphabetic() || c.is_lowercase());
+    let lower = word.to_lowercase();
+    if !capital_first || word == "I" || word.starts_with("I'") || !(crate::spell::known(&lower) || laugh(&lower).is_some()) {
+        return p.to_owned();
+    }
+    format!("{before}{}{after}", word.to_lowercase())
 }
 
 /// `to` in `like`'s case: all capitals, a capital first, or as it is.
@@ -330,11 +811,15 @@ fn calm_punctuation(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::tidy;
+    use super::{Style, Words, tidy};
+
+    fn tidy_(text: &str, fix: bool, style: Option<&Style>) -> String {
+        tidy(text, fix, style, &Words::default())
+    }
 
     #[test]
     fn light_fixes_only_fix_plain_typos() {
-        let f = |t: &str| tidy(t, true, false);
+        let f = |t: &str| tidy_(t, true, None);
         assert_eq!(f("tell tem teh news"), "tell them the news");
         assert_eq!(f("that''s it, that\"s fine"), "that's it, that's fine");
         assert_eq!(f("i dont know, Im sure"), "I don't know, I'm sure");
@@ -348,19 +833,87 @@ mod tests {
         assert_eq!(f("```\ndont teh\n``` dont"), "```\ndont teh\n``` don't");
         assert_eq!(f("/me dont"), "/me dont");
         // Off: nothing changes.
-        assert_eq!(tidy("teh  yall!!!", false, false), "teh  yall!!!");
+        assert_eq!(tidy_("teh  yall!!!", false, None), "teh  yall!!!");
     }
 
     #[test]
     fn unifying_leaves_playful_words() {
-        let u = |t: &str| tidy(t, false, true);
+        let u = |t: &str| tidy_(t, false, Some(&Style::PLAIN));
         assert_eq!(u("Y'all gonna love this colour!!!"), "You all going to love this color!");
-        assert_eq!(u("hey you guys, I'm fixin' to leave"), "hey you all, I'm about to leave");
+        assert_eq!(u("hey you guys, I'm fixin' to leave"), "Hey you all, I'm about to leave");
         assert_eq!(u("OwO what's this? awroo~ nya :3 uwu"), "OwO what's this? awroo~ nya :3 uwu");
-        assert_eq!(u("wait.....  what??"), "wait... what?");
-        assert_eq!(u("my Mum"), "my Mom");
+        assert_eq!(u("wait.....  what??"), "Wait... what?");
+        assert_eq!(u("my Mum"), "My Mom");
         // Line breaks stay.
-        assert_eq!(u("one\n\ntwo"), "one\n\ntwo");
-        assert_eq!(tidy("teh yall", true, true), "the you all");
+        assert_eq!(u("one\n\ntwo"), "One\n\nTwo");
+        assert_eq!(tidy_("teh yall", true, Some(&Style::PLAIN)), "The you all");
+    }
+
+    #[test]
+    fn unifying_evens_out_habits() {
+        let u = |t: &str| tidy_(t, false, Some(&Style::PLAIN));
+        // Laughter.
+        for l in ["hahaha", "hehe", "jajaja", "ahahah", "kkkkk", "rsrsrs", "hihihi", "hahah"] {
+            assert_eq!(u(&format!("ok {l}")), "Ok haha", "{l}");
+        }
+        assert_eq!(u("ok lmaooo"), "Ok lol");
+        assert_eq!(u("ok LOL"), "Ok LOL");
+        assert_eq!(u("ok xDDD"), "Ok XD");
+        assert_eq!(u("ha he"), "Ha he");
+        // Emoticons; playful ones stay.
+        assert_eq!(u("nice :-) =) (:"), "Nice :) :) :)");
+        assert_eq!(u("sure :3 >w< ^^"), "Sure :3 >w< ^^");
+        // Stretched words, only when the short one is a word.
+        assert_eq!(u("sooo goood, yesss"), "So good, yes");
+        assert_eq!(u("awroooo"), "awroooo");
+        // The keyboard's marks.
+        assert_eq!(u("it\u{2019}s \u{201C}fine\u{201D}\u{00A0}\u{2014}really"), "It's \"fine\" - really");
+        assert_eq!(u("what ? no !"), "What? No!");
+        // Sentences start with a capital; the end has no full stop.
+        assert_eq!(u("hello there. how are you? fine."), "Hello there. How are you? Fine");
+        assert_eq!(u("see you..."), "See you...");
+        assert_eq!(u("owo hi"), "owo hi");
+        // Code and links stay as they are.
+        assert_eq!(u("run `ls -- x.` now."), "Run `ls -- x.` now");
+        assert_eq!(u("see https://x.org/a."), "See https://x.org/a.");
+    }
+
+    #[test]
+    fn an_account_can_write_its_own_way() {
+        let own = Style { laugh: Some("hehe".into()), lowercase: true, full_stop: true, british: true, nose: true };
+        let o = |t: &str| tidy_(t, false, Some(&own));
+        assert_eq!(o("Hahaha that color is great :) lmao"), "hehe that colour is great :-) hehe");
+        assert_eq!(o("Sure. See you later"), "sure. see you later.");
+        assert_eq!(o("I think so?"), "I think so?");
+        // The same message from two styles reads differently.
+        let plain = tidy_("hahaha the colour is nice.", false, Some(&Style::PLAIN));
+        assert_eq!(plain, "Haha the color is nice");
+        assert_ne!(plain, o("hahaha the colour is nice."));
+        // Styles picked at random vary.
+        assert!((0..40).map(|_| Style::random()).collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    fn more_habits_are_evened_out() {
+        let u = |t: &str| tidy_(t, false, Some(&Style::PLAIN));
+        assert_eq!(u("yep i do not know, nope"), "Yeah i don't know, no");
+        assert_eq!(u("I do NOT agree"), "I do NOT agree");
+        assert_eq!(u("hi,how are you"), "Hi, how are you");
+        assert_eq!(u("ty, cya tmrw"), "Thanks, see you tomorrow");
+        assert_eq!(u("we cancelled the catalogue"), "We canceled the catalog");
+        assert_eq!(u("1,000 and a,b"), "1,000 and a, b");
+        assert_eq!(u("vitamin K is r good, k"), "Vitamin K is are good, ok");
+    }
+
+    #[test]
+    fn your_own_list_comes_first() {
+        let own = Words::parse("# mine\ngonna\nwhatcha = what are you\nyou lot -> you folks\nfab → great");
+        assert_eq!(own.keep, ["gonna"]);
+        let t = |s: &str| tidy(s, false, Some(&Style::PLAIN), &own);
+        assert_eq!(t("gonna go, whatcha doing"), "Gonna go, what are you doing");
+        assert_eq!(t("you lot are fab"), "You folks are great");
+        // On its own too, with everything else off.
+        assert_eq!(tidy("Whatcha up to", false, None, &own), "What are you up to");
+        assert_eq!(tidy("allotment", false, None, &own), "allotment");
     }
 }

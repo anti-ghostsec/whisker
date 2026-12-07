@@ -33,6 +33,7 @@ pub mod timeline;
 pub mod tls;
 pub mod twins;
 pub mod stickers;
+pub mod bookmarks;
 pub mod update;
 pub mod upload;
 pub mod vault;

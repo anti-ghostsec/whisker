@@ -36,6 +36,15 @@ export struct AccountForm {
     // The vaults open now ("Main vault", "Hidden vault 1"…), and which keeps this account.
     vaults: [string],
     vault: int,
+    // How its messages are evened out: 0 as Spelling says, 1 plain, 2 its own.
+    style-mode: int,
+    // Its own style: laughter (an index: haha, hehe, lol, lmao), lowercase
+    // sentences, a full stop at the end, British spelling, smileys with a nose.
+    style-laugh: int,
+    style-lower: bool,
+    style-stop: bool,
+    style-uk: bool,
+    style-nose: bool,
 }
 
 // One of an account's sessions (logins), for the account page.
@@ -678,13 +687,30 @@ component GeneralPage inherits VerticalLayout {
                 alignment: center;
                 Text { text: "Write like everyone else"; color: Theme.text; }
                 Text {
-                    text: "Makes your messages harder to tell apart by how they're written: words that hint where you're from or how you type are sent in one plain form (y'all → you all, colour → color, gonna → going to, !!! → !). Playful words like OwO stay as they are. Done quietly as the message goes out.";
+                    text: "Makes your messages harder to tell apart by how they're written: words that hint where you're from or how you type are sent in one plain form (y'all → you all, colour → color, gonna → going to, !!! → !, hahaha / jajaja / kkkk → haha, sooo → so, =) → :)), curly quotes and dashes become plain ones, sentences start with a capital and the last full stop is left off. Playful words like OwO stay as they are. Done quietly as the message goes out.";
                     font-size: 11px; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
                 checked: Prefs.unify-writing;
                 toggled => { root.set-writing("unify", self.checked); }
+            }
+        }
+        Field {
+            label: "Your own words";
+            hint: "One per line. \"whatcha = what are you\" changes it as a message goes out; a word on its own (\"gonna\") is never changed. Works with the switches above on or off. Kept in your vault.";
+            VerticalLayout {
+                spacing: 6px;
+                ww := TextEdit {
+                    text: Prefs.writing-words;
+                    height: 96px;
+                    font-size: 13px;
+                    placeholder-text: "whatcha = what are you";
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Btn { text: "Save words"; enabled: ww.text != Prefs.writing-words; clicked => { Prefs.writing-words = ww.text; Prefs.save-writing-words(ww.text); } }
+                }
             }
         }
         Field {
@@ -1206,6 +1232,57 @@ component AccountPage inherits VerticalLayout {
                     root.save-account({ id: root.account.id, user-id: root.account.user-id, display-name: root.account.display-name,
                         is-agent: root.account.is-agent, label: root.f-label, tags: root.f-tags, proxy: root.f-proxy });
                 }
+            }
+        }
+    }
+    if !root.account.is-agent: Card {
+        title: "Writing style";
+        subtitle: "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
+        Field {
+            label: "This account writes";
+            ComboBox {
+                model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];
+                current-index: root.account.style-mode;
+                selected => { root.profile-edit("writing", root.account.id, "mode\n" + self.current-index); }
+            }
+        }
+        if root.account.style-mode == 1: Text {
+            text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
+            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+        }
+        if root.account.style-mode == 2: VerticalLayout {
+            spacing: 8px;
+            Field {
+                label: "Laughs as";
+                ComboBox {
+                    model: ["haha", "hehe", "lol", "lmao"];
+                    current-index: root.account.style-laugh;
+                    selected => { root.profile-edit("writing", root.account.id, "laugh\n" + self.current-index); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Starts sentences in lowercase"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { checked: root.account.style-lower; toggled => { root.profile-edit("writing", root.account.id, "lower\n" + (self.checked ? "1" : "0")); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Ends messages with a full stop"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { checked: root.account.style-stop; toggled => { root.profile-edit("writing", root.account.id, "stop\n" + (self.checked ? "1" : "0")); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "British spelling (colour, realise)"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { checked: root.account.style-uk; toggled => { root.profile-edit("writing", root.account.id, "uk\n" + (self.checked ? "1" : "0")); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Smileys with a nose :-)"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { checked: root.account.style-nose; toggled => { root.profile-edit("writing", root.account.id, "nose\n" + (self.checked ? "1" : "0")); } }
+            }
+            HorizontalLayout {
+                alignment: start;
+                Btn { text: "Shuffle"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
             }
         }
     }

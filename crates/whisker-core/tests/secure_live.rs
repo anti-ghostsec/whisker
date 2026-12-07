@@ -631,3 +631,77 @@ async fn the_identity_vouches_for_devices() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Bookmarks reach the account's other device sealed: the server holds
+/// one blob that names no room or message, a removal on one device sticks
+/// on the other, and a device without the identity keeps its own.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bookmarks_sync_sealed() {
+    use whisker_core::bookmarks::{self, Bookmark, Synced};
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-bm-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let name = format!("bm{tag}");
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String, register: bool| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register, token: register.then_some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let pc_mgr = AccountManager::new(base.join("pc"));
+    let pc_vault = pc_mgr.create_vault("pc vault pass").await.unwrap();
+    let pc = pc_mgr.client(login(&pc_mgr, pc_vault, name.clone(), true).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&pc, Some("a long test password")).await.unwrap());
+    let key = whisker_core::verify::enable_recovery(&pc).await.unwrap().expect("a recovery key");
+
+    // A device that hasn't the identity yet: its bookmarks stay with it.
+    let phone_mgr = AccountManager::new(base.join("phone"));
+    let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
+    let phone_id = login(&phone_mgr, phone_vault, name.clone(), false).await;
+    let phone = phone_mgr.client(phone_id).await.unwrap();
+    assert_eq!(bookmarks::sync(&phone, &[]).await.unwrap(), Synced::LocalOnly);
+
+    let mark = |event: &str| Bookmark {
+        room: "!secretroom:example.org".into(),
+        event: event.into(),
+        room_name: "Secret plans".into(),
+        sender: "@ann:example.org".into(),
+        sender_name: "Ann".into(),
+        text: "meet at the old mill".into(),
+        media: 0,
+        sent: 1,
+        saved: 0,
+        changed: 0,
+        removed: false,
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut on_pc = Vec::new();
+    bookmarks::add(&mut on_pc, mark("$one"), now);
+    bookmarks::add(&mut on_pc, mark("$two"), now + 1);
+    let Synced::Both(on_pc) = bookmarks::sync(&pc, &on_pc).await.unwrap() else { panic!("the PC has the identity") };
+
+    // What the server holds names nothing.
+    let raw = pc.account().fetch_account_data(bookmarks::EVENT_TYPE.into()).await.unwrap().expect("put on the server");
+    let json = raw.json().get();
+    for leak in ["secretroom", "old mill", "Secret plans", "ann", "$one"] {
+        assert!(!json.contains(leak), "the server can read {leak:?}: {json}");
+    }
+
+    // The phone enters the recovery key: it reads them, and has its own one
+    // (made while it couldn't sync) taken up too.
+    phone_mgr.recover(phone_id, &key).await.unwrap();
+    let mut on_phone = Vec::new();
+    bookmarks::add(&mut on_phone, mark("$three"), now - 60_000);
+    let Synced::Both(mut on_phone) = bookmarks::sync(&phone, &on_phone).await.unwrap() else { panic!("the phone has the identity now") };
+    let events = |l: &[Bookmark]| bookmarks::shown(l).iter().map(|b| b.event.clone()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(events(&on_phone), ["$one", "$two", "$three"].map(String::from).into());
+
+    // Removed on the phone: gone on the PC too, though the PC still had it.
+    assert!(bookmarks::remove(&mut on_phone, "!secretroom:example.org", "$one", now + 5));
+    bookmarks::sync(&phone, &on_phone).await.unwrap();
+    let Synced::Both(on_pc) = bookmarks::sync(&pc, &on_pc).await.unwrap() else { panic!() };
+    assert_eq!(events(&on_pc), ["$two", "$three"].map(String::from).into());
+    let _ = std::fs::remove_dir_all(&base);
+}

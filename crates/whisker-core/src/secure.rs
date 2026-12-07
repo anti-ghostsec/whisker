@@ -1745,6 +1745,14 @@ pub async fn adopt_identity(client: &Client, recovery_key: &str) -> Result<()> {
     Ok(())
 }
 
+/// A key for this account's own things kept encrypted on the server (see
+/// [`pq::Keyring::identity_derived`]), when this device has the account's
+/// post-quantum identity.
+pub fn account_key(client: &Client, purpose: &str) -> Option<(zeroize::Zeroizing<[u8; 32]>, String)> {
+    let (user, _) = me(client)?;
+    ring(client).ok()?.keys.lock().unwrap().identity_derived(&user, purpose)
+}
+
 /// Another of this account's devices was just verified here (emoji
 /// compared by you): it's handed the account's post-quantum identity,
 /// wrapped to its published ML-KEM key (checked as any published key is),

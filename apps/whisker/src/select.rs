@@ -220,6 +220,12 @@ fn on_event(ui: &AppWindow, window: &slint::Window, event: &WindowEvent) -> Even
 
 /// Starts a drag selection if the button went down on message text.
 fn begin(ui: &AppWindow, window: &slint::Window, at: LogicalPoint) {
+    // Covered (the picture viewer, a dialog): the drag is theirs. The text
+    // behind still counts as visible, and selecting it took every move.
+    if ui.get_messages_covered() {
+        ST.with(|s| s.borrow_mut().pressed = None);
+        return;
+    }
     let pieces = pieces(window);
     let Some(hit) = pieces.iter().find(|p| p.item.is_visible() && window_rect(&p.item).contains(at)) else {
         // Not on text: an ordinary drag (scrollbar, window…). Forget the press.
@@ -542,6 +548,10 @@ fn selected_text() -> Option<String> {
 pub fn drag_for_tests(ui: &AppWindow, from: (f32, f32), to: (f32, f32)) -> Option<String> {
     let window = ui.window();
     let at = LogicalPoint::new(from.0, from.1);
+    // As a press does: what was selected goes first.
+    if ST.with(|s| s.borrow().active) {
+        clear(ui);
+    }
     ST.with(|s| s.borrow_mut().mouse = at);
     begin(ui, window, at);
     ST.with(|s| s.borrow_mut().mouse = LogicalPoint::new(to.0, to.1));

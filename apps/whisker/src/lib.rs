@@ -11650,6 +11650,50 @@ mod tests {
     }
 
     #[test]
+    fn a_tapped_messages_box_goes_again_unless_ticked() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(380.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_pane(2);
+        w.set_current_room("!r:x.org".into());
+        w.global::<Prefs>().set_touch(true);
+        w.global::<Prefs>().set_boxes_on_tap(true);
+        let item = |i: usize, checked: bool| MessageItem {
+            id: format!("$e{i}").into(),
+            name: "Me".into(),
+            body: format!("message {i}").into(),
+            blocks: ModelRc::new(VecModel::from(vec![Block { kind: 0, plain: format!("message {i}").into(), ..Default::default() }])),
+            first: i == 0,
+            mine: true,
+            checked,
+            ..Default::default()
+        };
+        let settle = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        ui::with(|m| m.messages.set_vec((0..5).map(|i| item(i, i == 1)).collect::<Vec<_>>()));
+        settle(10);
+        // Tapped: its box shows, then goes by itself.
+        w.global::<Prefs>().set_box_for("$e3".into());
+        settle(1000);
+        assert_eq!(w.global::<Prefs>().get_box_for(), "$e3");
+        settle(4500);
+        assert_eq!(w.global::<Prefs>().get_box_for(), "", "the box stayed");
+        // A ticked one's stays.
+        w.global::<Prefs>().set_box_for("$e1".into());
+        settle(6000);
+        assert_eq!(w.global::<Prefs>().get_box_for(), "$e1");
+    }
+
+    #[test]
     fn a_message_that_grows_in_place_pushes_the_next_one_down() {
         use i_slint_backend_testing::ElementHandle;
         i_slint_backend_testing::init_no_event_loop();

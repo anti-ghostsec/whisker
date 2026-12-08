@@ -1788,6 +1788,13 @@ component MessageRow inherits Rectangle {
     // until ticked or pointed at), so it's clear where to tap; bigger on
     // phones, with a finger-sized place to tap around it. It doesn't
     // change the row's size.
+    // "Checkboxes only on a tapped message": the box shown by a tap goes
+    // again after a few seconds unless it's ticked.
+    Timer {
+        interval: 4s;
+        running: Prefs.boxes-on-tap && Prefs.box-for == root.item.id && !root.item.checked;
+        triggered => { if Prefs.box-for == root.item.id { Prefs.box-for = ""; } }
+    }
     property <length> box-size: Prefs.touch ? 20px : 14px;
     property <length> box-hit: Prefs.touch ? 40px : 22px;
     Rectangle {

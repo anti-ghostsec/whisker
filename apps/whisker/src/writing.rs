@@ -492,7 +492,7 @@ pub fn template(i: usize) -> Option<(Style, &'static str)> {
     Some(match i {
         0 => (
             Style::furry(),
-            "tired > eepy | sleepy | so eepy\nsleepy > eepy\nsleep > eep | snooze\nhungry > hungies | snacky\nfood > noms | snackies\neat > nom | munch\nhug > hugs | *hugs*\nhugs > *hugs tight* | snuggles\ncuddle > snuggle | cuddles\ncute > cyute | adorable\nfriend > fren\nfriends > frens\nsmall > smol\nlittle > lil | smol\nlove > wuv | luv\nsorry > sowwy | sorry :c\nsad > sad :c | sadge\nhappy > happy :3 | waggy\nexcited > waggy | tail wagging\ndog > doggo | pupper\ncat > kitty | kitteh\nfluffy > floofy\nfur > floof\nhello > awroof | hewwo\ngood night > nini | night night\ngoodnight > nini\nplease > pwease | pls\nthank you > thankies | ty\nthanks > thankies | thanks\nyes > yesh | yus\nwhat > wha\nawesome > pawsome\nperfect > purrfect\nkiss > smooch | boop\nbored > so bored :c\nscared > scawed | spooked\noh no > oh nu\n[end 25%] > :3 | ~ | owo | xD",
+            "tired > eepy | sleepy | so eepy\nsleepy > eepy\nsleep > eep | snooze\nhungry > hungies | snacky\nfood > noms | snackies\neat > nom | munch\nhug > hugs | *hugs*\nhugs > *hugs tight* | snuggles\ncuddle > snuggle | cuddles\ncute > cyute | adorable\nfriend > fren\nfriends > frens\nsmall > smol\nlittle > lil | smol\nlove > wuv | luv\nsorry > sowwy | sorry :c\nsad > sad :c | sadge\nhappy > happy :3 | waggy\nexcited > waggy | tail wagging\ndog > doggo | pupper\ncat > kitty | kitteh\nfluffy > floofy\nfur > floof\nhello > awroof | hewwo\ngood night > nini | night night\ngoodnight > nini\nplease > pwease | pls\nthank you > thankies | ty\nthanks > thankies | thanks\nyes > yesh | yus\nwhat > wha\nawesome > pawsome\nperfect > purrfect\nkiss > smooch | boop\nbored > so bored :c\nscared > scawed | spooked\noh no > oh nu\nfeet > foots | paws\nhurt > hurted | owie\nhurts > hurted | owie\nwow > OwO | wowie\nwhat's this > OwO what's this\nnotices > *notices* OwO\n[end 25%] > :3 | ~ | OwO | xD",
         ),
         1 => (
             Style { all_lower: true, lowercase: true, laugh: Some("lmao".to_owned()), picks: rules(&[("you", "u"), ("though", "tho"), ("people", "ppl")]), ..Style::PLAIN },
@@ -1438,9 +1438,15 @@ mod tests {
             (style, Words::parse(&with_template_rules("", TEMPLATES[i], rules)))
         };
         let (f, fw) = words(0);
-        // (Its random endings now and then: ":3", "~", "owo", "xD".)
+        // (Its random endings now and then: ":3", "~", "OwO", "xD".)
         assert!(tidy("hi lol", false, Some(&f), &fw).starts_with("Awroof xD"));
         assert!(tidy("bye all", false, Some(&f), &fw).starts_with("Bye all"));
+        for _ in 0..20 {
+            let t = tidy("my feet hurt", false, Some(&f), &fw);
+            assert!(["My foots hurted", "My foots owie", "My paws hurted", "My paws owie"].iter().any(|w| t.starts_with(w)), "{t}");
+            let t = tidy("wow", false, Some(&f), &fw);
+            assert!(t.starts_with("OwO") || t.to_lowercase().starts_with("wowie"), "{t}");
+        }
         let (z, zw) = words(1);
         assert_eq!(tidy("Honestly that was really great", false, Some(&z), &zw), "ngl that was fr fire");
         let (a, aw) = words(2);

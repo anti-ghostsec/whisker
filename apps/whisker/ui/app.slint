@@ -39,6 +39,8 @@ export struct RoomItem {
     preview: string,
     time: string,
     unread: int,
+    // Unread messages that don't notify (a muted room): a grey count.
+    quiet: int,
     encrypted: bool,
     pinned: bool,
     // Spaces are folders: `space` rows hold the rooms below them (shown when
@@ -2076,6 +2078,7 @@ component RoomRow inherits Rectangle {
                     font-size: 12px;
                 }
                 if root.item.unread > 0: Pill { text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; }
+                if root.item.unread == 0 && root.item.quiet > 0 && Prefs.quiet-counts: Pill { text: root.item.quiet > 99 ? "99+" : root.item.quiet; quiet: true; }
             }
         }
     }
@@ -3127,6 +3130,7 @@ export component AppWindow inherits Window {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-boxes-on-tap(bool);
+    callback set-quiet-counts(bool);
     callback set-allow-screenshots(bool);
     callback set-utc-times(bool);
     callback set-typst(bool);
@@ -5051,6 +5055,7 @@ export component AppWindow inherits Window {
             set-show-hidden(b) => { root.set-show-hidden(b); }
             set-collapse-notices(b) => { root.set-collapse-notices(b); }
             set-boxes-on-tap(b) => { root.set-boxes-on-tap(b); }
+            set-quiet-counts(b) => { root.set-quiet-counts(b); }
             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
             set-utc-times(b) => { root.set-utc-times(b); }
             set-typst(b) => { root.set-typst(b); }

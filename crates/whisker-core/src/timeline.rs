@@ -53,6 +53,9 @@ pub struct RoomSummary {
     pub topic: Option<String>,
     pub encrypted: bool,
     pub unread: u64,
+    /// Unread messages, counted here: also in rooms that don't notify
+    /// (where `unread` stays 0).
+    pub unread_messages: u64,
     pub members: u64,
     pub latest: Option<HistoryItem>,
     /// Favourite ("pinned") rooms sort first. Stored as the standard
@@ -390,6 +393,7 @@ pub async fn rooms(client: &Client) -> Vec<RoomSummary> {
             topic: room.topic(),
             encrypted: room.encryption_state().is_encrypted(),
             unread: crate::secure::unread(&room),
+            unread_messages: crate::unread::count(room.own_user_id(), room.room_id()),
             members: room.joined_members_count(),
             latest: None,
             pinned: room.is_favourite(),

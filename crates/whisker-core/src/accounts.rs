@@ -1597,6 +1597,8 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                                 if joined || update.timeline.limited {
                                     let _ = tx.send(ClientEvent::Gap { account, room_id: room_id.clone(), joined });
                                 }
+                                // Unread messages, rooms that don't notify included.
+                                crate::unread::synced(&room, &update.timeline.events).await;
                                 let mut profiles = HashMap::new();
                                 for ev in &update.timeline.events {
                                     let Some(st) = timeline::state_event(ev.raw()) else { continue };
@@ -2463,6 +2465,9 @@ impl AccountManager {
             };
             let kind = if public { ReceiptType::Read } else { ReceiptType::ReadPrivate };
             room.send_single_receipt(kind, ReceiptThread::Unthreaded, ev).await?;
+        }
+        if let Some(me) = c.user_id() {
+            crate::unread::read(me, room_id);
         }
         if room.is_marked_unread() {
             room.set_unread_flag(false).await?;

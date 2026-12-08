@@ -998,6 +998,8 @@ struct RoomRowData {
     preview: String,
     time: String,
     unread: u64,
+    /// Unread messages that don't notify (the room is muted, say): a grey count.
+    quiet: u64,
     encrypted: bool,
 }
 
@@ -2096,6 +2098,7 @@ impl Ctl {
                     preview: String::new(),
                     time: String::new(),
                     unread: 0,
+                    quiet: 0,
                     encrypted: false,
                 });
             }
@@ -2121,6 +2124,7 @@ impl Ctl {
                         },
                         time: String::new(),
                         unread: line.unread,
+                        quiet: 0,
                         encrypted: false,
                     }
                 } else {
@@ -2151,6 +2155,7 @@ impl Ctl {
                     preview,
                     time: r.latest.as_ref().map(|l| fmt_when(l.ts)).unwrap_or_default(),
                     unread: if read { 0 } else { r.unread }.max(fresh.get(&(account, r.room_id.clone())).map_or(0, |f| f.len() as u64)),
+                    quiet: if read { 0 } else { r.unread_messages },
                     encrypted: r.encrypted,
                 }
                 }
@@ -2180,6 +2185,7 @@ impl Ctl {
                             preview: s(&r.preview),
                             time: s(&r.time),
                             unread: r.unread.min(999) as i32,
+                            quiet: r.quiet.min(999) as i32,
                             encrypted: r.encrypted,
                             pinned: r.pinned,
                             depth: r.depth as i32,
@@ -8463,6 +8469,16 @@ impl Ctl {
         }
     }
 
+    fn set_quiet_counts(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.quiet_counts = on;
+        let _ = st.save(self.mgr.data_dir());
+        drop(st);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_quiet_counts(on);
+        }
+    }
+
     fn set_boxes_on_tap(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.boxes_on_tap = on;
@@ -10321,6 +10337,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_show_hidden(prefs.show_hidden);
     ui.global::<Prefs>().set_collapse_notices(prefs.collapse_notices);
     ui.global::<Prefs>().set_boxes_on_tap(prefs.boxes_on_tap);
+    ui.global::<Prefs>().set_quiet_counts(prefs.quiet_counts);
     ui.global::<Prefs>().set_allow_screenshots(prefs.allow_screenshots);
     ui.global::<Prefs>().set_utc_times(prefs.utc_times);
     UTC_TIMES.store(prefs.utc_times, std::sync::atomic::Ordering::Relaxed);
@@ -10756,6 +10773,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_set_collapse_notices(move |b| c.set_collapse_notices(b));
         let c = ctl.clone();
         ui.on_set_boxes_on_tap(move |b| c.set_boxes_on_tap(b));
+        let c = ctl.clone();
+        ui.on_set_quiet_counts(move |b| c.set_quiet_counts(b));
     }
     {
         let c = ctl.clone();

@@ -360,6 +360,7 @@ component GeneralPage inherits VerticalLayout {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-boxes-on-tap(bool);
+    callback set-quiet-counts(bool);
     callback set-allow-screenshots(bool);
     callback set-utc-times(bool);
     callback set-typst(bool);
@@ -562,6 +563,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.boxes-on-tap;
                 toggled => { root.set-boxes-on-tap(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Count unread in quiet rooms"; color: Theme.text; }
+                Text {
+                    text: "Rooms that don't notify you (muted, or only for mentions) show how many messages you haven't read, in grey. Messages that notify are counted in colour either way.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.quiet-counts;
+                toggled => { root.set-quiet-counts(self.checked); }
             }
         }
         HorizontalLayout {
@@ -2089,6 +2106,7 @@ export component SettingsPage inherits Rectangle {
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
     callback set-boxes-on-tap(bool);
+    callback set-quiet-counts(bool);
     callback set-allow-screenshots(bool);
     callback set-utc-times(bool);
     callback set-typst(bool);
@@ -2222,6 +2240,7 @@ export component SettingsPage inherits Rectangle {
                             set-show-hidden(b) => { root.set-show-hidden(b); }
                             set-collapse-notices(b) => { root.set-collapse-notices(b); }
                             set-boxes-on-tap(b) => { root.set-boxes-on-tap(b); }
+                            set-quiet-counts(b) => { root.set-quiet-counts(b); }
                             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
                             set-utc-times(b) => { root.set-utc-times(b); }
                             set-typst(b) => { root.set-typst(b); }

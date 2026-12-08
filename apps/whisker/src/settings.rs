@@ -60,6 +60,9 @@ pub struct AppSettings {
     /// Messages' checkboxes shown only on the message tapped (and ticked ones).
     #[serde(default)]
     pub boxes_on_tap: bool,
+    /// Grey counts of unread messages in rooms that don't notify.
+    #[serde(default = "yes")]
+    pub quiet_counts: bool,
     /// Android: let screenshots, screen recording and the recent-apps
     /// picture show Whisker (off: the screen stays blank in all of them).
     #[serde(default)]

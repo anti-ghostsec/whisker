@@ -132,6 +132,7 @@ mod tests {
 
     fn room(id: &str, space: bool, kids: &[&str], unread: u64) -> RoomSummary {
         RoomSummary {
+            unread_messages: 0,
             room_id: OwnedRoomId::try_from(format!("!{id}:x")).unwrap(),
             name: id.into(),
             invite: false,

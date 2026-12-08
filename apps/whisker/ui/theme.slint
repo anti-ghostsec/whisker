@@ -129,6 +129,8 @@ export global Prefs {
     // Messages' checkboxes hidden until a message is tapped: then only that
     // one's shows (and any ticked ones stay). `box-for`: the message tapped.
     in-out property <bool> boxes-on-tap: false;
+    // Grey counts of unread messages in rooms that don't notify.
+    in-out property <bool> quiet-counts: true;
     in-out property <string> box-for;
     // Android: screenshots, screen recording and the recent-apps picture
     // show Whisker (off: they're blank).
@@ -464,11 +466,13 @@ export component Input inherits Rectangle {
 export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> strong;
+    // Grey: unread that doesn't notify.
+    in property <bool> quiet;
     height: 18px;
     width: max(18px, t.preferred-width + 10px);
     border-radius: 9px;
-    background: strong ? Theme.accent : Theme.accent-soft;
-    t := Text { text: root.text; font-size: 10px; font-weight: 700; color: root.strong ? Theme.on-accent : Theme.text; }
+    background: quiet ? Theme.active : strong ? Theme.accent : Theme.accent-soft;
+    t := Text { text: root.text; font-size: 10px; font-weight: 700; color: root.quiet ? Theme.muted : root.strong ? Theme.on-accent : Theme.text; }
 }
 
 // The keyfiles for one passphrase box: what's picked, add more, forget them.

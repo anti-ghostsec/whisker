@@ -790,3 +790,64 @@ async fn bookmarks_sync_sealed() {
     assert_eq!(events(&on_pc), ["$two", "$three"].map(String::from).into());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// A room that doesn't notify (muted) still counts its unread messages:
+/// the server's count stays 0 there, the app's own doesn't.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn unread_messages_count_in_muted_rooms() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-unread-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register: true, token: Some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let a_mgr = AccountManager::new(base.join("a"));
+    let a_vault = a_mgr.create_vault("a vault pass").await.unwrap();
+    let a = a_mgr.client(login(&a_mgr, a_vault, format!("ua{tag}")).await).await.unwrap();
+    let b_mgr = AccountManager::new(base.join("b"));
+    let b_vault = b_mgr.create_vault("b vault pass").await.unwrap();
+    let b_acc = login(&b_mgr, b_vault, format!("ub{tag}")).await;
+    let b = b_mgr.client(b_acc).await.unwrap();
+    let b_id = b.user_id().unwrap().to_owned();
+    let room = whisker_core::rooms::create_room(
+        &a,
+        whisker_core::rooms::NewRoom { name: "Group".into(), topic: String::new(), public: false, alias: String::new(), encrypted: false, invite: vec![b_id.clone()], secure: whisker_core::secure::Kind { pq: false, hidden_state: false }, direct: false, space: false },
+    )
+    .await
+    .unwrap();
+    let room_id = room.room_id().to_owned();
+    until("b's invitation", || async { b.get_room(&room_id).is_some() }).await;
+    b.join_room_by_id(&room_id).await.unwrap();
+    b.notification_settings().await.set_room_notification_mode(&room_id, matrix_sdk::notification_settings::RoomNotificationMode::Mute).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for i in 0..3 {
+        whisker_core::timeline::send_text(&room, &format!("hello {i}"), None, &[]).await.unwrap();
+    }
+    until("b to count 3 unread", || {
+        let (b, room_id, b_id) = (b.clone(), room_id.clone(), b_id.clone());
+        async move { b.get_room(&room_id).is_some() && whisker_core::unread::count(&b_id, &room_id) >= 3 }
+    })
+    .await;
+    let r = b.get_room(&room_id).unwrap();
+    eprintln!("server count {}, own count {}", r.unread_notification_counts().notification_count, whisker_core::unread::count(&b_id, &room_id));
+    assert_eq!(whisker_core::secure::unread(&r), 0, "a muted room notified");
+    // Read: the count goes.
+    until("b's read to count", || {
+        let (b_mgr, room_id) = (b_mgr.clone(), room_id.clone());
+        async move { b_mgr.mark_read(b_acc, &room_id).await.is_ok() }
+    })
+    .await;
+    until("the count to clear", || {
+        let (b, room_id, b_id) = (b.clone(), room_id.clone(), b_id.clone());
+        async move { b.get_room(&room_id).is_some() && whisker_core::unread::count(&b_id, &room_id) == 0 }
+    })
+    .await;
+    a_mgr.lock_all().await;
+    b_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}

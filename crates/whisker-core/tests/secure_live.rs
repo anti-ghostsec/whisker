@@ -608,6 +608,10 @@ async fn a_key_the_profile_cant_give_comes_with_the_request() {
             whisker_core::secure::opened(&r, &ev).await.is_ok_and(|raw| raw.json().get().contains(text))
         }
     };
+    // The sender's room info says who's left out, and why.
+    let left = whisker_core::secure::left_out(&room).await.unwrap();
+    eprintln!("left out: {left:?}");
+    assert!(left.iter().any(|(u, _, why)| *u == gh_id.as_str() && why.contains("hasn't reached you")), "{left:?}");
     let first = whisker_core::timeline::send_text(&room, "can you see this", None, &[]).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!opens(first.clone(), "can you see this").await, "gh's key reached tod some other way: the test doesn't test anything");
@@ -622,6 +626,8 @@ async fn a_key_the_profile_cant_give_comes_with_the_request() {
     }
     assert!(opens(second.clone(), "and this one").await, "the next message still left gh out");
     eprintln!("the next message reached gh straight away");
+    let left = whisker_core::secure::left_out(&room).await.unwrap();
+    assert!(left.is_empty(), "still left out: {left:?}");
     tod_mgr.lock_all().await;
     gh_mgr.lock_all().await;
     let _ = std::fs::remove_dir_all(&base);

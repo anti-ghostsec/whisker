@@ -4224,6 +4224,20 @@ impl Ctl {
         self.fetch_avatars(key.0, d.avatar.clone());
         let px = self.avatars.clone();
         let (id, pinned) = (key.1.to_string(), d.pinned.clone());
+        // Who this device leaves out of the padlock's secrets here, and why
+        // (it may ask servers, so it comes after the rest).
+        self.ui(|u| u.set_pq_left_out(s("")));
+        if d.pq || whisker_core::secure::lock_on(&room) {
+            let me = self.clone();
+            let r = room.clone();
+            self.spawn(async move {
+                let text = match whisker_core::secure::left_out(&r).await {
+                    Ok(list) => list.iter().map(|(user, device, why)| format!("• {user}, {device}: {why}")).collect::<Vec<_>>().join("\n"),
+                    Err(e) => format!("Couldn't check who can read them: {e:#}"),
+                };
+                me.ui(move |u| u.set_pq_left_out(s(text)));
+            });
+        }
         self.ui(move |u| {
             let (initial, hue) = initial_hue(&d.name);
             let avatar = ui::with(|m| m.avatar(&d.avatar, &px)).unwrap_or_default();

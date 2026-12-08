@@ -1506,6 +1506,47 @@ pub async fn opened(room: &Room, ev: &matrix_sdk::deserialized_responses::Timeli
 
 /// How many of the room's members' devices can't read it (no Whisker key
 /// seen, or not vouched for by their owner).
+/// The members' devices this device leaves out of the room's secrets, and
+/// why: (user, device, reason). The same checks as [`readers`], said.
+pub async fn left_out(room: &Room) -> Result<Vec<(String, String, String)>> {
+    let client = room.client();
+    let ring = ring(&client)?;
+    learn_published(room, &ring).await;
+    let enc = client.encryption();
+    let (me_user, me_device) = me(&client).context("not logged in")?;
+    let known = ring.keys.lock().unwrap().keys(room.room_id().as_str());
+    let mut out = Vec::new();
+    for member in member_ids(room).await? {
+        let user: &UserId = member.as_ref();
+        let devices = enc.get_user_devices(user).await?;
+        let trusted = trusted_owner(&client, &ring, user).await;
+        let identity = enc.get_user_identity(user).await.ok().flatten();
+        for dev in devices.devices() {
+            let d = dev.device_id().as_str();
+            if user.as_str() == me_user && d == me_device {
+                continue;
+            }
+            let name = pq::device_name(user.as_str(), d);
+            let reason = if dev.is_blacklisted() {
+                "you blocked this device"
+            } else if identity.is_none() {
+                "they have no cross-signing identity (their app never set up verification)"
+            } else if !trusted {
+                "their identity changed since you first saw them, and you haven't verified them: verify them to include them"
+            } else if !dev.is_cross_signed_by_owner() {
+                "they haven't verified this device"
+            } else if !known.contains_key(&name) {
+                "its post-quantum key hasn't reached you (their profile couldn't be read from your server, and it hasn't asked you for a key yet), or it isn't on Whisker"
+            } else {
+                continue;
+            };
+            let label = dev.display_name().map_or_else(|| d.to_owned(), |n| format!("{n} ({d})"));
+            out.push((user.to_string(), label, reason.to_owned()));
+        }
+    }
+    Ok(out)
+}
+
 pub async fn unreadable_devices(room: &Room) -> Result<usize> {
     let ring = ring(&room.client())?;
     let readers = readers(room, &ring).await?;

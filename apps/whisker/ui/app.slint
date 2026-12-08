@@ -2981,6 +2981,8 @@ export component AppWindow inherits Window {
     /// no keys: a quiet line at the top of the room.
     in property <bool> current-device-unverified;
     callback hide-device-note();
+    // Room info: the devices your padlocked messages here leave out, and why.
+    in property <string> pq-left-out;
     in property <bool> pq-off;
     callback set-pq-off(bool);
     // An encrypted room made without the lock: the padlock is there too,
@@ -4765,6 +4767,11 @@ export component AppWindow inherits Window {
                                             toggled => { if self.checked { root.activity(); root.move-to-pq(); } }
                                         }
                                     }
+                                }
+                                if root.pq-left-out != "": VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "CAN'T READ YOUR PADLOCKED MESSAGES HERE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: root.pq-left-out; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
                                 }
                                 if root.room-details.can-invite: VerticalLayout {
                                     spacing: 6px;

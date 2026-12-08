@@ -463,6 +463,82 @@ export component Input inherits Rectangle {
     }
 }
 
+// A text box of several lines. The standard one took every finger drag as
+// selecting text, so a long text couldn't be scrolled on a phone. Here, on
+// phones, a box in a scrolling page (`grow`) grows to show all its text and
+// the page scrolls (a drag always goes to the page, never a box inside it);
+// one elsewhere scrolls by dragging it. A mouse drag selects text.
+export component TextBox inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    // Its height (with `grow`, on phones the least).
+    in property <length> box-height: 100px;
+    in property <bool> grow: true;
+    in property <string> placeholder-text;
+    in property <length> font-size: 14px;
+    in property <bool> read-only;
+    in property <bool> enabled: true;
+    in property <TextWrap> wrap: word-wrap;
+    callback edited(string);
+    public function take-focus() { ti.focus(); }
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    height: Prefs.touch && root.grow ? max(root.box-height, ti.preferred-height + 20px) : root.box-height;
+    border-radius: 10px;
+    clip: true;
+    background: Theme.raised;
+    border-width: ti.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    flick := Flickable {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        height: parent.height - 16px;
+        mouse-drag-pan-enabled: Prefs.touch;
+        content-width: self.width;
+        content-height: max(self.height, ti.preferred-height + 4px);
+        ContextMenuArea {
+            width: flick.width;
+            height: flick.content-height;
+            Menu {
+                if root.enabled && !root.read-only: MenuItem { title: "Cut"; activated => { ti.cut(); root.edited(ti.text); } }
+                MenuItem { title: "Copy"; activated => { ti.copy(); } }
+                if root.enabled && !root.read-only: MenuItem { title: "Paste"; activated => { ti.paste(); root.edited(ti.text); } }
+                MenuSeparator {}
+                MenuItem { title: "Select all"; activated => { ti.focus(); ti.select-all(); } }
+            }
+            ti := TextInput {
+                width: 100%;
+                height: 100%;
+                single-line: false;
+                wrap: root.wrap;
+                color: Theme.text;
+                font-size: root.font-size;
+                enabled: root.enabled;
+                read-only: root.read-only;
+                selection-background-color: Theme.accent-soft;
+                edited => { root.edited(self.text); }
+                // What's being typed stays in view.
+                cursor-position-changed(p) => {
+                    if p.y + flick.content-y < 0px {
+                        flick.content-y = -p.y;
+                    } else if p.y + root.font-size * 1.5 + flick.content-y > flick.height {
+                        flick.content-y = min(0px, flick.height - p.y - root.font-size * 1.5);
+                    }
+                }
+            }
+        }
+    }
+    if ti.text == "": Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        text: root.placeholder-text;
+        color: Theme.muted;
+        font-size: root.font-size;
+        wrap: word-wrap;
+    }
+}
+
 export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> strong;

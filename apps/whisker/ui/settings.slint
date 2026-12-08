@@ -1,5 +1,5 @@
-import { ComboBox, SpinBox, Switch, TextEdit, ScrollView, ListView } from "std-widgets.slint";
-import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, Keyfiles, KeyfileRow, Filters, FileApps } from "theme.slint";
+import { ComboBox, SpinBox, Switch, ScrollView, ListView } from "std-widgets.slint";
+import { Theme, Prefs, Avatar, AiBadge, Btn, IconBtn, Input, TextBox, Keyfiles, KeyfileRow, Filters, FileApps } from "theme.slint";
 
 // One entry in the settings sidebar. `id` is "general", "account:<id>" or "ai:<id>".
 export struct NavItem {
@@ -817,9 +817,9 @@ component GeneralPage inherits VerticalLayout {
             hint: "One per line. \"whatcha > what are you\" (or =) changes it as a message goes out; \"so > anyways | any who\" picks one at random each time; a word on its own (\"gonna\") is never changed. Works with the switches above on or off. Kept in your vault.";
             VerticalLayout {
                 spacing: 6px;
-                ww := TextEdit {
+                ww := TextBox {
                     text: Prefs.writing-words;
-                    height: 96px;
+                    box-height: 96px;
                     font-size: 13px;
                     placeholder-text: "whatcha = what are you";
                 }
@@ -1445,9 +1445,9 @@ component AccountPage inherits VerticalLayout {
         Field {
             label: "Rules";
             hint: "For example:  so > anyways | any who   ·   going to > gonna   ·   awesome > sick | wild   ·   :) > :3   ·   ! > !!";
-            TextEdit {
+            TextBox {
                 text <=> root.rules-text;
-                height: 150px;
+                box-height: 150px;
                 vertical-stretch: 0;
                 font-size: 12px;
                 placeholder-text: "One rule per line";
@@ -1914,7 +1914,7 @@ component AgentPage inherits VerticalLayout {
         Field {
             label: "Extra request settings (JSON, optional)";
             hint: "Merged into every request, for whatever this API supports, e.g. {\"temperature\": 0.7}";
-            TextEdit { text <=> root.a-extra; height: 60px; font-size: 12px; }
+            TextBox { text <=> root.a-extra; box-height: 60px; font-size: 12px; }
         }
     }
 
@@ -1957,26 +1957,26 @@ component AgentPage inherits VerticalLayout {
         if root.a-has-card: Toggle { text: "Greet with the first message when joining a room"; checked <=> root.a-greet; }
         if root.a-has-card: Field { label: "Name"; Input { text <=> root.c-name; } }
         if root.a-has-card: Field { label: "Nickname (optional, used for {{char}})"; Input { text <=> root.c-nickname; } }
-        if root.a-has-card: Field { label: "Description"; TextEdit { text <=> root.c-description; height: 120px; wrap: word-wrap; } }
-        if root.a-has-card: Field { label: "Personality"; TextEdit { text <=> root.c-personality; height: 60px; wrap: word-wrap; } }
-        if root.a-has-card: Field { label: "Scenario"; TextEdit { text <=> root.c-scenario; height: 60px; wrap: word-wrap; } }
-        if root.a-has-card: Field { label: "First message"; TextEdit { text <=> root.c-first; height: 80px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Description"; TextBox { text <=> root.c-description; box-height: 120px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Personality"; TextBox { text <=> root.c-personality; box-height: 60px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Scenario"; TextBox { text <=> root.c-scenario; box-height: 60px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "First message"; TextBox { text <=> root.c-first; box-height: 80px; wrap: word-wrap; } }
         if root.a-has-card: Field {
             label: "Other greetings";
             hint: "Kept with the card. Separate them with a line holding just ---";
-            TextEdit { text <=> root.c-greetings; height: 60px; wrap: word-wrap; }
+            TextBox { text <=> root.c-greetings; box-height: 60px; wrap: word-wrap; }
         }
-        if root.a-has-card: Field { label: "Example messages"; TextEdit { text <=> root.c-examples; height: 80px; wrap: word-wrap; } }
-        if root.a-has-card: Field { label: "Card system prompt (optional)"; hint: "Replaces your instructions below; put {{original}} where they should go."; TextEdit { text <=> root.c-system; height: 60px; wrap: word-wrap; } }
-        if root.a-has-card: Field { label: "Instructions after the chat (optional)"; TextEdit { text <=> root.c-post; height: 50px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Example messages"; TextBox { text <=> root.c-examples; box-height: 80px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Card system prompt (optional)"; hint: "Replaces your instructions below; put {{original}} where they should go."; TextBox { text <=> root.c-system; box-height: 60px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Instructions after the chat (optional)"; TextBox { text <=> root.c-post; box-height: 50px; wrap: word-wrap; } }
         if root.a-has-card: Field { label: "Tags"; Input { text <=> root.c-tags; placeholder: "comma separated"; } }
         if root.a-has-card: Field { label: "Creator"; Input { text <=> root.c-creator; } }
-        if root.a-has-card: Field { label: "Creator's notes (not sent to the AI)"; TextEdit { text <=> root.c-notes; height: 50px; wrap: word-wrap; } }
+        if root.a-has-card: Field { label: "Creator's notes (not sent to the AI)"; TextBox { text <=> root.c-notes; box-height: 50px; wrap: word-wrap; } }
     }
 
     Card {
         title: "Behaviour";
-        Field { label: "Personality and instructions"; TextEdit { text <=> root.a-prompt; height: 100px; wrap: word-wrap; } }
+        Field { label: "Personality and instructions"; TextBox { text <=> root.a-prompt; box-height: 100px; wrap: word-wrap; } }
         Field {
             label: "When it answers";
             ComboBox { model: ["When mentioned, and in DMs", "Reads every message", "Only in DMs"]; current-index <=> root.a-trigger; }

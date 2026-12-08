@@ -1,5 +1,5 @@
 import { ListView, ScrollView, Palette, TextEdit, Switch, ComboBox } from "std-widgets.slint";
-import { BookmarkMark, Theme, Prefs, TextTools, Avatar, AiBadge, Btn, IconBtn, Input, Pill, Keyfiles, KeyfileRow, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice } from "theme.slint";
+import { BookmarkMark, Theme, Prefs, TextTools, Avatar, AiBadge, Btn, IconBtn, Input, TextBox, Pill, Keyfiles, KeyfileRow, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice } from "theme.slint";
 export { Keyfiles, Filters, MediaRuleRow, BlockedRow, FileApps, AppChoice }
 import { SettingsPage, AccountForm, AgentForm, NavItem, ModelInfo, DeviceRow, StyleWord } from "settings.slint";
 // Colour emoji for all text (a trimmed Noto Color Emoji: no letters, digits
@@ -4722,7 +4722,7 @@ export component AppWindow inherits Window {
                                 if root.info-editing: VerticalLayout {
                                     spacing: 6px;
                                     ename := Input { text: root.room-details.name; placeholder: "Room name"; }
-                                    etopic := TextEdit { text: root.room-details.topic; height: 110px; wrap: word-wrap; }
+                                    etopic := TextBox { grow: false; text: root.room-details.topic; box-height: 110px; wrap: word-wrap; }
                                     HorizontalLayout {
                                         spacing: 8px;
                                         alignment: end;
@@ -5140,7 +5140,7 @@ export component AppWindow inherits Window {
             Text { text: "Create a poll"; font-size: 18px; font-weight: 800; color: Theme.text; }
             Input { text <=> root.poll-question; placeholder: "Question"; }
             Text { text: "Answers, one per line (2 to 20)"; color: Theme.muted; font-size: 12px; }
-            TextEdit { text <=> root.poll-answers; height: 140px; wrap: word-wrap; }
+            TextBox { grow: false; text <=> root.poll-answers; box-height: 140px; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 12px;
                 VerticalLayout {

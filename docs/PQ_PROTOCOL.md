@@ -214,9 +214,16 @@ content: {
   "v": 1,
   "room_id": "!room:example.org",
   "epoch": "<epoch id>",
-  "requesting_device": "<your device id>"
+  "requesting_device": "<your device id>",
+  "published": { <this device's published entry, as in section 1> },
+  "identity": "<the account's identity public key, if this device has it>"
 }
 ```
+
+`published` and `identity` are optional, but send them: the sender may
+never have seen this device's key (their server couldn't fetch your
+profile field, and a device whose key is published doesn't say it in
+rooms), and then left this device out of every secret.
 
 Ask at most once every 10 minutes for the same secret.
 
@@ -233,6 +240,13 @@ ordinary `org.whisker.pq.keys` to-device message:
    was made for that exact key, or while its owner was in the room and the
    device existed (see "Late keys" below). That is the same rule as for
    handing a late joiner their earlier secrets.
+
+If the device's key isn't known, fetch its owner's published keys again;
+if it's still not there, take the request's `published` entry, checked
+exactly as a published one (it names this user and device, is for
+ML-KEM-1024, is signed by the device's Matrix key, and is vouched for by
+`identity` under the pin of section 1). A key learned this way counts as
+said in the room, so later secrets include that device.
 
 Answer the same request at most once every 5 minutes. A request never
 gets anyone a secret that a late hand-out wouldn't give them.

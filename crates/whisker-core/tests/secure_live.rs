@@ -552,6 +552,81 @@ async fn a_lost_secret_is_asked_for() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The reader's published key can't be fetched (their server doesn't hand
+/// out the profile field), and it isn't said in the room either, since
+/// publishing worked: the sender leaves that device out. Its request for
+/// the missing secret carries its signed key, so it's answered, and the
+/// sender's next messages reach it without asking.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_key_the_profile_cant_give_comes_with_the_request() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-offer-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register: true, token: Some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let tod_mgr = AccountManager::new(base.join("tod"));
+    let tod_vault = tod_mgr.create_vault("tod vault pass").await.unwrap();
+    let tod = tod_mgr.client(login(&tod_mgr, tod_vault, format!("tod{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&tod, Some("a long test password")).await.unwrap());
+    let gh_mgr = AccountManager::new(base.join("gh"));
+    let gh_vault = gh_mgr.create_vault("gh vault pass").await.unwrap();
+    let gh = gh_mgr.client(login(&gh_mgr, gh_vault, format!("gh{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&gh, Some("a long test password")).await.unwrap());
+    let gh_id = gh.user_id().unwrap().to_owned();
+
+    let room = whisker_core::rooms::create_room(
+        &tod,
+        whisker_core::rooms::NewRoom { name: "Offer".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: vec![gh_id.clone()], secure: whisker_core::secure::Kind { pq: true, hidden_state: false }, direct: true, space: false },
+    )
+    .await
+    .unwrap();
+    let room_id = room.room_id().to_owned();
+    until("gh's invitation", || async { gh.get_room(&room_id).is_some() }).await;
+    gh.join_room_by_id(&room_id).await.unwrap();
+    until("tod to see gh joined", || {
+        let (room, gh_id) = (room.clone(), gh_id.clone());
+        async move { room.get_member_no_sync(&gh_id).await.ok().flatten().is_some_and(|m| *m.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join) }
+    })
+    .await;
+    // Published (so never said in the room), then gone from the profile,
+    // as when the sender's server can't fetch it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let field = matrix_sdk::ruma::api::client::profile::ProfileFieldValue::new("org.whisker.pq.devices", serde_json::json!({})).unwrap();
+    gh.account().set_profile_field(field).await.unwrap();
+    whisker_core::secure::forget_published(&gh_id);
+    let opens = |id: matrix_sdk::ruma::OwnedEventId, text: &'static str| {
+        let (gh, room_id) = (gh.clone(), room_id.clone());
+        async move {
+            let Some(r) = gh.get_room(&room_id) else { return false };
+            let Ok(ev) = r.event(&id, None).await else { return false };
+            whisker_core::secure::opened(&r, &ev).await.is_ok_and(|raw| raw.json().get().contains(text))
+        }
+    };
+    let first = whisker_core::timeline::send_text(&room, "can you see this", None, &[]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!opens(first.clone(), "can you see this").await, "gh's key reached tod some other way: the test doesn't test anything");
+    until("gh to get the first message by asking", || opens(first.clone(), "can you see this")).await;
+    eprintln!("gh asked, with its key, and got the first one");
+    let second = whisker_core::timeline::send_text(&room, "and this one", None, &[]).await.unwrap();
+    for _ in 0..20 {
+        if opens(second.clone(), "and this one").await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(opens(second.clone(), "and this one").await, "the next message still left gh out");
+    eprintln!("the next message reached gh straight away");
+    tod_mgr.lock_all().await;
+    gh_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The account's post-quantum identity: made with the recovery key, taken
 /// by a device that enters it, and signing each one's published key. Once
 /// someone has seen it, a new device without it (as a forged one would be)

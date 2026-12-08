@@ -886,7 +886,20 @@ async fn ask(room: &Room, sender: &str, device: Option<&str>, epoch: &str) -> Re
     if targets.is_empty() {
         return Ok(());
     }
-    let content = json!({ "v": pq::VERSION, "room_id": room.room_id(), "epoch": epoch, "requesting_device": my_device });
+    let mut content = json!({ "v": pq::VERSION, "room_id": room.room_id(), "epoch": epoch, "requesting_device": my_device });
+    // This device's key, signed as when published: the sender may never
+    // have got it (their server couldn't fetch it from the profile, and it
+    // isn't said in rooms once published), and then left this device out
+    // of every secret. With it they can answer, and include it from then on.
+    if let Ok(ring) = ring(&client) {
+        let key = ring.keys.lock().unwrap().public_key();
+        if let Ok(entry) = own_entry(&client, &key).await {
+            content["published"] = entry;
+            if let Some(id) = ring.keys.lock().unwrap().identity_public() {
+                content["identity"] = json!(id);
+            }
+        }
+    }
     let raw = Raw::new(&content)?.cast_unchecked();
     enc.encrypt_and_send_raw_to_device(targets.iter().collect(), pq::REQUEST_TYPE, raw, matrix_sdk_base::crypto::CollectStrategy::AllDevices).await?;
     tracing::info!("asked {sender} for a post-quantum room secret this device never got");
@@ -928,12 +941,12 @@ async fn answer(client: &Client, v: &Value, info: Option<&EncryptionInfo>) {
         tracing::info!("a request for a post-quantum room secret not from the device it names; ignored");
         return;
     }
-    if let Err(e) = send_again(&room, &ring, user, device, epoch).await {
+    if let Err(e) = send_again(&room, &ring, user, device, epoch, content).await {
         tracing::info!("couldn't send a post-quantum room secret again: {e:#}");
     }
 }
 
-async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &str) -> Result<()> {
+async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &str, request: &Value) -> Result<()> {
     let client = room.client();
     let room_id = room.room_id().as_str();
     let me = room.own_user_id().to_string();
@@ -948,6 +961,12 @@ async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &
     if ring.keys.lock().unwrap().keys(room_id).get(&pq::device_name(user, device)).is_none() {
         forget_published(&uid);
         learn_published(room, ring).await;
+    }
+    // Still unknown: the key the request carries, checked as a published one.
+    if ring.keys.lock().unwrap().keys(room_id).get(&pq::device_name(user, device)).is_none()
+        && let Some(entry) = request.get("published")
+    {
+        learn_offered(room, ring, &uid, device, entry, request["identity"].as_str()).await;
     }
     let name = pq::device_name(user, device);
     let Some(key) = ring.keys.lock().unwrap().keys(room_id).get(&name).cloned() else { return Ok(()) };
@@ -1694,21 +1713,7 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
         && let Some(devices) = devices
     {
         for (device, entry) in map.iter().take(64) {
-            if entry["user_id"].as_str() != Some(user.as_str()) || entry["device_id"].as_str() != Some(device) || entry["algorithm"].as_str() != Some(PUBLISHED_ALGORITHM) {
-                continue;
-            }
-            let (Some(key), Some(ts)) = (entry["key"].as_str(), entry["ts"].as_u64()) else { continue };
-            let Some(dev) = devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(device.as_str())) else { continue };
-            let Some(signing) = dev.ed25519_key() else { continue };
-            let Some(sig) = entry["signatures"][user.as_str()][format!("ed25519:{device}")].as_str() else { continue };
-            let Ok(sig) = matrix_sdk::encryption::vodozemac::Ed25519Signature::from_base64(sig) else { continue };
-            let Ok(message) = signing_json(entry) else { continue };
-            if signing.verify(message.as_bytes(), &sig).is_err() {
-                tracing::warn!("{user}'s published post-quantum key for {device} isn't signed by that device; not used");
-                continue;
-            }
-            let pq_sig = entry["unsigned"]["pq_signature"].as_str().map(str::to_owned);
-            out.push((device.clone(), key.to_owned(), ts, pq_sig));
+            out.extend(checked_entry(user, device, entry, &devices));
         }
     }
     let identity = value.get(IDENTITY_ENTRY).and_then(|i| i["key"].as_str()).map(str::to_owned);
@@ -1716,6 +1721,43 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
     let misses = if out.is_empty() { misses.saturating_add(1) } else { 0 };
     PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone(), misses));
     out
+}
+
+/// A published entry for `user`'s `device`, if it names them, is for
+/// ML-KEM-1024 and is signed by that device's Matrix key: (device, key,
+/// ts, the identity's signature if any).
+fn checked_entry(user: &UserId, device: &str, entry: &Value, devices: &matrix_sdk::encryption::identities::UserDevices) -> Option<(String, String, u64, Option<String>)> {
+    if entry["user_id"].as_str() != Some(user.as_str()) || entry["device_id"].as_str() != Some(device) || entry["algorithm"].as_str() != Some(PUBLISHED_ALGORITHM) {
+        return None;
+    }
+    let (key, ts) = (entry["key"].as_str()?, entry["ts"].as_u64()?);
+    let dev = devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(device))?;
+    let signing = dev.ed25519_key()?;
+    let sig = entry["signatures"][user.as_str()][format!("ed25519:{device}")].as_str()?;
+    let sig = matrix_sdk::encryption::vodozemac::Ed25519Signature::from_base64(sig).ok()?;
+    let message = signing_json(entry).ok()?;
+    if signing.verify(message.as_bytes(), &sig).is_err() {
+        tracing::warn!("{user}'s post-quantum key for {device} isn't signed by that device; not used");
+        return None;
+    }
+    let pq_sig = entry["unsigned"]["pq_signature"].as_str().map(str::to_owned);
+    Some((device.to_owned(), key.to_owned(), ts, pq_sig))
+}
+
+/// A device's key that came with its own request for a secret (Olm says
+/// that device sent it): learned in `room` as a published one would be,
+/// with the same checks.
+async fn learn_offered(room: &Room, ring: &Ring, user: &UserId, device: &str, entry: &Value, identity: Option<&str>) {
+    let client = room.client();
+    let Ok(devices) = client.encryption().get_user_devices(user).await else { return };
+    let Some(checked) = checked_entry(user, device, entry, &devices) else { return };
+    for (d, key, ts) in with_identity(&client, user, identity.map(str::to_owned), vec![checked]).await {
+        match ring.keys.lock().unwrap().learn_key(room.room_id().as_str(), user.as_str(), &d, &key, ts) {
+            Ok(_) => tracing::info!("learned {user}'s post-quantum key for {d} from its request"),
+            Err(e) => tracing::info!("a post-quantum key sent with a request not used: {e:#}"),
+        }
+    }
+    ring.persist();
 }
 
 /// Name of the account's post-quantum identity in secret storage.

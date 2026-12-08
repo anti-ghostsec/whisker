@@ -330,14 +330,17 @@ pub struct Style {
     pub no_question: bool,
 }
 
-/// Your own list (Settings → Spelling): words changed as they're sent,
-/// and words never changed. Written one per line: "gonna = going to"
-/// (or "→" for "="), or a word on its own to keep it as you type it.
-/// Lines starting with "#" are notes.
+/// Your own list (Settings → Spelling, or an account's rules): words
+/// changed as they're sent, and words never changed. Written one per line:
+/// "gonna = going to" (or ">", "→", "->" for "="), or a word on its own to
+/// keep it as you type it. A rule can have several answers, one picked at
+/// random each time: "so > anyways | any who", or more lines for the same
+/// word, each adding to its list. Lines starting with "#" are notes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Words {
-    /// (what, into): what is lowercase; a phrase when it has spaces.
-    pub swaps: Vec<(String, String)>,
+    /// (what, into): what is lowercase (a phrase when it has spaces); into
+    /// holds its answers.
+    pub swaps: Vec<(String, Vec<String>)>,
     /// Kept as typed (lowercase).
     pub keep: Vec<String>,
 }
@@ -346,9 +349,20 @@ impl Words {
     pub fn parse(text: &str) -> Words {
         let mut w = Words::default();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let split = line.split_once('=').or_else(|| line.split_once('→')).or_else(|| line.split_once("->"));
+            let split = line
+                .split_once("->")
+                .or_else(|| line.split_once('→'))
+                .or_else(|| line.split_once('='))
+                .or_else(|| line.split_once('>'));
             match split {
-                Some((a, b)) if !a.trim().is_empty() => w.swaps.push((a.trim().to_lowercase(), b.trim().to_owned())),
+                Some((a, b)) if !a.trim().is_empty() => {
+                    let what = a.trim().to_lowercase();
+                    let answers = b.split('|').map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned);
+                    match w.swaps.iter_mut().find(|(x, _)| *x == what) {
+                        Some((_, list)) => list.extend(answers),
+                        None => w.swaps.push((what, answers.collect())),
+                    }
+                }
                 Some(_) => {}
                 None => w.keep.push(line.to_lowercase()),
             }
@@ -365,6 +379,20 @@ impl Words {
 
     fn is_empty(&self) -> bool {
         self.swaps.is_empty() && self.keep.is_empty()
+    }
+}
+
+/// One of a rule's answers, at random ("" for a rule with none: the word
+/// is left out).
+fn answer(list: &[String]) -> &str {
+    match list.len() {
+        0 => "",
+        1 => &list[0],
+        n => {
+            let mut b = [0u8; 4];
+            let _ = getrandom::fill(&mut b);
+            &list[u32::from_le_bytes(b) as usize % n]
+        }
     }
 }
 
@@ -743,10 +771,10 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bo
         return p;
     }
     if let Some((_, to)) = own.swaps.iter().find(|(a, _)| *a == lower) {
-        return format!("{before}{}{after}", same_case(&word, to));
+        return format!("{before}{}{after}", same_case(&word, answer(to)));
     }
     // What a rule of yours made ("going to = gonna") stays so.
-    if own.swaps.iter().any(|(_, to)| to.to_lowercase() == lower) {
+    if own.swaps.iter().any(|(_, to)| to.iter().any(|t| t.to_lowercase() == lower)) {
         return p;
     }
     if unify && let Some(l) = laugh(&word.to_lowercase()) {
@@ -831,7 +859,7 @@ fn phrases(text: &str, own: &Words) -> String {
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
             if marks_only(from) || (edge(text[..i].chars().last()) && edge(text[end..].chars().next())) {
                 out.push_str(&text[at..i]);
-                out.push_str(&same_case(&text[i..end], to));
+                out.push_str(&same_case(&text[i..end], answer(to)));
             } else {
                 out.push_str(&text[at..end]);
             }
@@ -1180,6 +1208,18 @@ mod tests {
         assert_eq!(tidy_("check that file, the color program", false, Some(&uk)), "Check that file, the colour program");
         assert_eq!(tidy_("I tire of the meter", false, Some(&uk)), "I tire of the meter");
         assert_eq!(tidy_("a cheque", false, Some(&Style::PLAIN)), "A check");
+    }
+
+    #[test]
+    fn a_rule_can_have_several_answers() {
+        let own = Words::parse("so > anyways | any who\nso > anyhow\nkinda -> sort of\nhey → yo");
+        assert_eq!(own.swaps[0], ("so".to_owned(), vec!["anyways".to_owned(), "any who".to_owned(), "anyhow".to_owned()]));
+        assert_eq!(own.swaps[1].1, ["sort of"]);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            seen.insert(tidy("so, hey", false, None, &own));
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["any who, yo", "anyhow, yo", "anyways, yo"]);
     }
 
     #[test]

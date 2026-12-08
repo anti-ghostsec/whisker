@@ -779,7 +779,7 @@ component GeneralPage inherits VerticalLayout {
         }
         Field {
             label: "Your own words";
-            hint: "One per line. \"whatcha = what are you\" changes it as a message goes out; a word on its own (\"gonna\") is never changed. Works with the switches above on or off. Kept in your vault.";
+            hint: "One per line. \"whatcha > what are you\" (or =) changes it as a message goes out; \"so > anyways | any who\" picks one at random each time; a word on its own (\"gonna\") is never changed. Works with the switches above on or off. Kept in your vault.";
             VerticalLayout {
                 spacing: 6px;
                 ww := TextEdit {
@@ -1387,10 +1387,10 @@ component AccountPage inherits VerticalLayout {
     }
     if root.tab == "writing": Card {
         title: "Your own rules";
-        subtitle: "Build this account's own way of talking: what you type, =, then what it sends. One rule per line. Works on words, phrases and marks. A word on its own line is never changed. Lines starting with # are notes. These come before the list in Settings → Spelling.";
+        subtitle: "Build this account's own way of talking: what you type, > (or =), then what it sends. One rule per line, for words, phrases and marks. Give a rule several answers with | between them, or more lines for the same word: one is picked at random each time. A word on its own line is never changed. Lines starting with # are notes. These come before the list in Settings → Spelling.";
         Field {
             label: "Rules";
-            hint: "For example:  going to = gonna   ·   awesome = sick   ·   :) = :3   ·   ! = !!";
+            hint: "For example:  so > anyways | any who   ·   going to > gonna   ·   awesome > sick | wild   ·   :) > :3   ·   ! > !!";
             TextEdit {
                 text <=> root.rules-text;
                 height: 150px;

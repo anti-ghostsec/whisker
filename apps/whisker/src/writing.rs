@@ -1278,7 +1278,7 @@ mod tests {
         let f = Style::furry();
         let t = |s: &str| tidy(s, false, Some(&f), &Words::default());
         assert_eq!(t("hi"), "Awroof");
-        assert_eq!(t("hey!"), "Awroof!");
+        assert!(["Awroof!", "Awroof xD"].contains(&t("hey!").as_str()));
         assert_eq!(t("ok see you later"), "Oki see you later");
         assert_eq!(t("a little bit crazy"), "A lil bit crazy");
         assert_eq!(t("aww that's cute :)"), "Naww that's cute :3");

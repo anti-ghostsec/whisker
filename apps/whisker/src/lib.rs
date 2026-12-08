@@ -10294,12 +10294,17 @@ fn tidy_error(message: &str) -> String {
 const SUGGESTED_SERVERS: &[&str] = &["anoncat.gleeze.com"];
 
 /// A full address typed as the username (`@name:server`) picks its own
-/// server; otherwise the username's `@` is dropped and `hs` is used.
+/// server, unless the server was given as an exact address (`http://…` or
+/// with a port: a local or test server the address's name doesn't lead to);
+/// otherwise the username's `@` is dropped and `hs` is used.
 fn split_login(hs: &str, user: &str) -> (String, String) {
     let user = user.trim();
+    let hs = hs.trim();
+    let exact = hs.contains("://") || hs.rsplit_once(':').is_some_and(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
     match user.strip_prefix('@').unwrap_or(user).split_once(':') {
+        Some((name, _)) if exact => (hs.to_owned(), name.to_owned()),
         Some((name, server)) if !server.is_empty() => (server.to_owned(), name.to_owned()),
-        _ => (hs.trim().to_owned(), user.trim_start_matches('@').to_owned()),
+        _ => (hs.to_owned(), user.trim_start_matches('@').to_owned()),
     }
 }
 
@@ -12244,6 +12249,9 @@ mod tests {
         assert_eq!(split_login("anoncat.gleeze.com", " @nully "), ("anoncat.gleeze.com".into(), "nully".into()));
         assert_eq!(split_login("anoncat.gleeze.com", "@bob:matrix.org"), ("matrix.org".into(), "bob".into()));
         assert_eq!(split_login("", "bob:example.com"), ("example.com".into(), "bob".into()));
+        // A server given as an exact address is the one used.
+        assert_eq!(split_login("http://127.0.0.1:6167", "@tester:localhost"), ("http://127.0.0.1:6167".into(), "tester".into()));
+        assert_eq!(split_login("example.org:8448", "@bob:example.org"), ("example.org:8448".into(), "bob".into()));
     }
 
     #[test]

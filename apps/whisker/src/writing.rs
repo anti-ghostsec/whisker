@@ -347,6 +347,10 @@ pub struct Words {
     pub swaps: Vec<(String, Vec<String>)>,
     /// Kept as typed (lowercase).
     pub keep: Vec<String>,
+    /// "[start] > …" and "[end] > …": one of the answers put before or
+    /// after a message, with this chance in percent ("[end 30%]").
+    pub starts: Vec<(u8, Vec<String>)>,
+    pub ends: Vec<(u8, Vec<String>)>,
 }
 
 impl Words {
@@ -362,6 +366,21 @@ impl Words {
                 Some((a, b)) if !a.trim().is_empty() => {
                     let what = a.trim().to_lowercase();
                     let answers = b.split('|').map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned);
+                    // "[end]", "[start 25%]": added to messages, not swapped.
+                    if let Some(inner) = what.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                        let mut parts = inner.split_whitespace();
+                        let list = match parts.next() {
+                            Some("end") => &mut w.ends,
+                            Some("start") => &mut w.starts,
+                            _ => continue,
+                        };
+                        let pct = parts.next().and_then(|p| p.trim_end_matches('%').parse::<u8>().ok()).unwrap_or(100).min(100);
+                        match list.iter_mut().find(|(p, _)| *p == pct) {
+                            Some((_, l)) => l.extend(answers),
+                            None => list.push((pct, answers.collect())),
+                        }
+                        continue;
+                    }
                     match w.swaps.iter_mut().find(|(x, _)| *x == what) {
                         Some((_, list)) => list.extend(answers),
                         None => w.swaps.push((what, answers.collect())),
@@ -378,11 +397,13 @@ impl Words {
     pub fn then(mut self, rest: Words) -> Words {
         self.swaps.extend(rest.swaps);
         self.keep.extend(rest.keep);
+        self.starts.extend(rest.starts);
+        self.ends.extend(rest.ends);
         self
     }
 
     fn is_empty(&self) -> bool {
-        self.swaps.is_empty() && self.keep.is_empty()
+        self.swaps.is_empty() && self.keep.is_empty() && self.starts.is_empty() && self.ends.is_empty()
     }
 }
 
@@ -469,7 +490,10 @@ pub const TEMPLATES: [&str; 5] = ["Furry", "Gen Z", "Gen Alpha", "Millennial", "
 pub fn template(i: usize) -> Option<(Style, &'static str)> {
     let rules = |list: &[(&str, &str)]| list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect::<std::collections::BTreeMap<_, _>>();
     Some(match i {
-        0 => (Style::furry(), ""),
+        0 => (
+            Style::furry(),
+            "tired > eepy | sleepy | so eepy\nsleepy > eepy\nsleep > eep | snooze\nhungry > hungies | snacky\nfood > noms | snackies\neat > nom | munch\nhug > hugs | *hugs*\nhugs > *hugs tight* | snuggles\ncuddle > snuggle | cuddles\ncute > cyute | adorable\nfriend > fren\nfriends > frens\nsmall > smol\nlittle > lil | smol\nlove > wuv | luv\nsorry > sowwy | sorry :c\nsad > sad :c | sadge\nhappy > happy :3 | waggy\nexcited > waggy | tail wagging\ndog > doggo | pupper\ncat > kitty | kitteh\nfluffy > floofy\nfur > floof\nhello > awroof | hewwo\ngood night > nini | night night\ngoodnight > nini\nplease > pwease | pls\nthank you > thankies | ty\nthanks > thankies | thanks\nyes > yesh | yus\nwhat > wha\nawesome > pawsome\nperfect > purrfect\nkiss > smooch | boop\nbored > so bored :c\nscared > scawed | spooked\noh no > oh nu\n[end 25%] > :3 | ~ | owo | xD",
+        ),
         1 => (
             Style { all_lower: true, lowercase: true, laugh: Some("lmao".to_owned()), picks: rules(&[("you", "u"), ("though", "tho"), ("people", "ppl")]), ..Style::PLAIN },
             "really > fr\nfor real > fr\nhonestly > ngl\nto be honest > tbh\nlol > 💀 | 😭 | lmao\nhaha > 😭 | lmaooo\nok > bet\nokay > bet\ncool > fire | valid\ngreat > fire\namazing > fire | elite\nfunny > sending me\nvery > so",
@@ -643,7 +667,55 @@ pub fn tidy(text: &str, fix: bool, style: Option<&Style>, own: &Words) -> String
         out.push_str(&rest[at..end]);
         rest = &rest[end..];
     }
-    out
+    ends(out, own)
+}
+
+/// True `pct` times in a hundred, at random.
+fn chance(pct: u8) -> bool {
+    let mut b = [0u8; 2];
+    pct >= 100 || (getrandom::fill(&mut b).is_ok() && u16::from_le_bytes(b) % 100 < u16::from(pct))
+}
+
+/// The rules' "[start]" and "[end]": the first list of each (an
+/// account's own before the vault's) may add one of its answers.
+fn ends(text: String, own: &Words) -> String {
+    if text.trim().is_empty() {
+        return text;
+    }
+    let mut text = text;
+    if let Some((pct, list)) = own.starts.first()
+        && chance(*pct)
+        && let a = answer(list)
+        && !a.is_empty()
+        && !text.trim_start().to_lowercase().starts_with(&a.to_lowercase())
+    {
+        let body = text.trim_start();
+        // "Hey there" → "Awroof hey there": the capital moves to the start.
+        let capital = body.chars().next().is_some_and(char::is_uppercase);
+        let (first, rest) = body.split_once(' ').unwrap_or((body, ""));
+        let first = if capital { lowercased(first) } else { first.to_owned() };
+        let a = if capital { capitalized_any(a) } else { a.to_owned() };
+        text = if rest.is_empty() { format!("{a} {first}") } else { format!("{a} {first} {rest}") };
+    }
+    if let Some((pct, list)) = own.ends.first()
+        && chance(*pct)
+        && let a = answer(list)
+        && !a.is_empty()
+    {
+        let body = text.trim_end();
+        if !body.ends_with('`') && !body.ends_with(a) {
+            // "~" and marks go straight on; words and faces after a space.
+            let glue = if a.starts_with(['~', '!', '?', '.', ',']) { "" } else { " " };
+            text = format!("{body}{glue}{a}");
+        }
+    }
+    text
+}
+
+/// `s` with its first letter a capital, whatever word it is.
+fn capitalized_any(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// Text outside code, a whitespace-separated piece at a time (spaces as
@@ -1366,8 +1438,9 @@ mod tests {
             (style, Words::parse(&with_template_rules("", TEMPLATES[i], rules)))
         };
         let (f, fw) = words(0);
-        assert!(["Awroof xD"].contains(&tidy("hi lol", false, Some(&f), &fw).as_str()));
-        assert_eq!(tidy("bye all", false, Some(&f), &fw), "Bye all");
+        // (Its random endings now and then: ":3", "~", "owo", "xD".)
+        assert!(tidy("hi lol", false, Some(&f), &fw).starts_with("Awroof xD"));
+        assert!(tidy("bye all", false, Some(&f), &fw).starts_with("Bye all"));
         let (z, zw) = words(1);
         assert_eq!(tidy("Honestly that was really great", false, Some(&z), &zw), "ngl that was fr fire");
         let (a, aw) = words(2);
@@ -1382,6 +1455,28 @@ mod tests {
         let twice = with_template_rules(&once, "Boomer", template(4).unwrap().1);
         assert!(twice.starts_with("so > anyways\n\n# template: Boomer") && !twice.contains("fr") && twice.ends_with("# end of template"));
         assert_eq!(with_template_rules(&twice, "Furry", ""), mine);
+    }
+
+    #[test]
+    fn starts_and_ends() {
+        let w = Words::parse("[end] > xD\n[start] > awroof");
+        assert_eq!(tidy("Hey there", false, None, &w), "Awroof hey there xD");
+        assert_eq!(tidy("ok", false, None, &w), "awroof ok xD");
+        // Not twice, and "~" goes straight on.
+        assert_eq!(tidy("lol xD", false, None, &Words::parse("[end] > xD")), "lol xD");
+        assert_eq!(tidy("night", false, None, &Words::parse("[end] > ~")), "night~");
+        // A chance: sometimes, not always.
+        let w = Words::parse("[end 50%] > :3");
+        let seen: std::collections::BTreeSet<String> = (0..200).map(|_| tidy("hi", false, None, &w)).collect();
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["hi", "hi :3"]);
+        // Never added to commands, and the word "end" is still a word.
+        assert_eq!(tidy("/me waves", false, None, &Words::parse("[end] > xD")), "/me waves");
+        assert_eq!(tidy("the end", false, None, &Words::parse("end > fin\n[end] > !")), "the fin!");
+        // The furry template is heavier now.
+        let (f, rules) = template(0).unwrap();
+        let fw = Words::parse(&with_template_rules("", "Furry", rules));
+        let out = tidy("I'm so tired, good night friend", false, Some(&f), &fw);
+        assert!(out.contains("eep") && (out.contains("nini") || out.contains("night night")) && out.contains("fren"), "{out}");
     }
 
     #[test]

@@ -9190,6 +9190,7 @@ impl Ctl {
                         style_no_apostrophes: acct_writing.own.as_ref().is_some_and(|o| o.no_apostrophes),
                         style_loud: acct_writing.own.as_ref().is_some_and(|o| o.loud),
                         style_no_question: acct_writing.own.as_ref().is_some_and(|o| o.no_question),
+                        style_furry: acct_writing.own.as_ref().is_some_and(|o| o.furry),
                         style_words: ModelRc::new(VecModel::from(style_words(acct_writing.own.as_ref()))),
                         style_rules: s(&acct_writing.words),
                     }

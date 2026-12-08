@@ -261,8 +261,9 @@ impl Ctl {
     /// "mode" (0 as Settings → Spelling, 1 plain, 2 its own), "laugh", "ok",
     /// "thanks", "yes" or a key of `WORD_FAMILIES` (an index in its list), a
     /// switch ("lower", "stop", "uk", "nose", "emoji", "ellipsis", "calm",
-    /// "all-lower", "no-apostrophes", "loud", "no-question": "1"/"0"),
-    /// "rules" (its own word list) or "shuffle" (new habits at random).
+    /// "all-lower", "no-apostrophes", "loud", "no-question", "furry": "1"/"0"),
+    /// "rules" (its own word list), "shuffle" (new habits at random) or
+    /// "furry-style" (the furry style, and the account writes in it).
     pub(crate) async fn set_account_writing(&self, id: String, what: String, value: String) {
         use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, WORD_FAMILIES, YESES};
         let Ok(id) = id.parse::<AccountId>() else { return };
@@ -294,6 +295,8 @@ impl Ctl {
                 "loud" => own.loud = on,
                 "no-question" => own.no_question = on,
                 "shuffle" => *own = Style::random(),
+                "furry-style" => *own = Style::furry(),
+                "furry" => own.furry = on,
                 key => {
                     let Some((k, _, choices)) = WORD_FAMILIES.iter().find(|(k, _, _)| *k == key) else { return };
                     match value.parse::<usize>().ok().filter(|i| *i > 0).and_then(|i| choices.get(i)) {
@@ -301,6 +304,10 @@ impl Ctl {
                         None => own.picks.remove(*k),
                     };
                 }
+            }
+            // The furry style is a style of its own.
+            if what == "furry-style" {
+                w.mode = 2;
             }
             w.clone()
         };

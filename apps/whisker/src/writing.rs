@@ -328,6 +328,10 @@ pub struct Style {
     /// No "?" at the very end of a message.
     #[serde(default)]
     pub no_question: bool,
+    /// Furry faces: ":)" → ":3", ";)" → ";3", ":D" → "xD", laughter
+    /// ending a message as "xD", and now and then "!" ending one as " xD".
+    #[serde(default)]
+    pub furry: bool,
 }
 
 /// Your own list (Settings → Spelling, or an account's rules): words
@@ -432,7 +436,7 @@ impl AccountWriting {
 /// What an account's laughter can be.
 pub const LAUGHS: [&str; 8] = ["haha", "hehe", "lol", "lmao", "hahaha", "heh", "lmfao", "ahah"];
 /// What "ok", "thanks" and "yeah" can be.
-pub const OKS: [&str; 3] = ["ok", "okay", "k"];
+pub const OKS: [&str; 4] = ["ok", "okay", "k", "oki"];
 pub const THANKS: [&str; 4] = ["thanks", "thx", "ty", "thank you"];
 pub const YESES: [&str; 4] = ["yeah", "yep", "yes", "yup"];
 
@@ -440,7 +444,7 @@ pub const YESES: [&str; 4] = ["yeah", "yep", "yes", "yup"];
 /// first choice is the plain form; any of them typed becomes the pick.
 pub const WORD_FAMILIES: &[(&str, &str, &[&str])] = &[
     ("no", "Says no as", &["no", "nah", "nope"]),
-    ("hi", "Says hi as", &["hi", "hey", "hello", "heya", "hiya", "yo"]),
+    ("hi", "Says hi as", &["hi", "hey", "hello", "heya", "hiya", "yo", "awroof"]),
     ("bye", "Says bye as", &["bye", "cya", "see you", "bye bye", "laters"]),
     ("please", "Says please as", &["please", "pls", "plz"]),
     ("sorry", "Says sorry as", &["sorry", "sry", "soz", "my bad"]),
@@ -454,7 +458,12 @@ pub const WORD_FAMILIES: &[(&str, &str, &[&str])] = &[
     ("what", "Says what as", &["what", "wut", "wat"]),
     ("love", "Says love as", &["love", "luv"]),
     ("omg", "Says omg as", &["omg", "omfg", "oh my god", "oh my gosh"]),
+    ("little", "Says little as", &["little", "lil"]),
+    ("aww", "Says aww as", &["aww", "naww", "awww"]),
 ];
+
+/// Words only the furry style uses: Shuffle never picks them.
+const FURRY_ONLY: [&str; 2] = ["awroof", "oki"];
 
 /// Families whose plain word has other meanings ("no time", "hi-fi"): only
 /// changed when it stands on its own (the whole message, or followed by a
@@ -509,7 +518,15 @@ impl Style {
         no_apostrophes: false,
         loud: false,
         no_question: false,
+        furry: false,
     };
+
+    /// The furry style: "hi" → "Awroof", "oki", "lil", "naww", laughs as
+    /// "lmao" (and "xD" at the end), ":3" for smiles.
+    pub fn furry() -> Style {
+        let picks = [("hi", "awroof"), ("little", "lil"), ("aww", "naww")].into_iter().map(|(k, w)| (k.to_owned(), w.to_owned())).collect();
+        Style { laugh: Some("lmao".to_owned()), ok: Some("oki".to_owned()), picks, furry: true, ..Style::PLAIN }
+    }
 
     /// Habits picked at random, for an account of its own.
     pub fn random() -> Style {
@@ -522,7 +539,7 @@ impl Style {
             full_stop: b[2] % 3 == 0,
             british: b[3] % 2 == 0,
             nose: b[4] % 4 == 0,
-            ok: pick(&OKS, b[5]),
+            ok: pick(&OKS[..3], b[5]),
             thanks: pick(&THANKS, b[6]),
             yes: pick(&YESES, b[7]),
             emoji: b[8] % 4 == 0,
@@ -534,12 +551,13 @@ impl Style {
                 .enumerate()
                 .filter(|(i, _)| b[15 + 2 * i] % 2 == 0)
                 .map(|(i, (k, _, c))| ((*k).to_owned(), c[b[16 + 2 * i] as usize % c.len()].to_owned()))
-                .filter(|(_, w)| family(w).is_some_and(|(_, _, c)| c[0] != w))
+                .filter(|(_, w)| family(w).is_some_and(|(_, _, c)| c[0] != w) && !FURRY_ONLY.contains(&w.as_str()))
                 .collect(),
             all_lower: b[11] % 8 == 0,
             no_apostrophes: b[12] % 8 == 0,
             loud: b[13] % 8 == 0,
             no_question: b[14] % 8 == 0,
+            furry: false,
         }
     }
 }
@@ -616,6 +634,7 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
     let mut words: Vec<String> = pieces
         .iter()
         .map(|p| match unify.then(|| emoticon(p).or_else(|| CANON_SMILEYS.iter().find(|s| **s == p.as_str()).copied())).flatten() {
+            Some(e) if style.furry && matches!(e, ":)" | ";)" | ":D" | ":P") => furry_face(e).to_owned(),
             Some(e) if style.emoji => smiley_emoji(e).to_owned(),
             Some(e) if style.nose => format!("{}-{}", &e[..1], &e[1..]),
             Some(e) => e.to_owned(),
@@ -711,6 +730,17 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
             let base = w.trim_end_matches('?');
             if base.len() != w.len() && base.chars().last().is_some_and(char::is_alphanumeric) {
                 *w = base.to_owned();
+            }
+        }
+        // Furry: laughter ending the message as "xD", and now and then
+        // "!" ending it as " xD".
+        if style.furry && last && pieces.last().is_some_and(|p| !untouchable(p)) && let Some(w) = words.last_mut() {
+            let (before, word, after) = core(w);
+            if laugh(&word.to_lowercase()).is_some() && after.chars().all(|c| matches!(c, '!' | '.')) {
+                *w = format!("{before}xD");
+            } else if w.ends_with('!') && !w.ends_with("!!") && w.chars().rev().nth(1).is_some_and(char::is_alphabetic) && one_in(3) {
+                w.pop();
+                w.push_str(" xD");
             }
         }
         // And the message doesn't end in a full stop (or, for a style
@@ -924,6 +954,21 @@ fn unstretch(word: &str) -> Option<String> {
     [squeeze(2), squeeze(1)].into_iter().find(|w| crate::spell::known(w))
 }
 
+/// A smiley the furry way.
+fn furry_face(e: &str) -> &'static str {
+    match e {
+        ":)" => ":3",
+        ";)" => ";3",
+        _ => "xD",
+    }
+}
+
+/// True one time in `n`, at random.
+fn one_in(n: u8) -> bool {
+    let mut b = [0u8; 1];
+    getrandom::fill(&mut b).is_ok() && b[0] % n == 0
+}
+
 /// The forms emoticons are evened out to.
 const CANON_SMILEYS: [&str; 8] = [":)", ":(", ":D", ";)", ":P", ":/", ":|", ":O"];
 
@@ -975,10 +1020,16 @@ fn ends_sentence(w: &str) -> bool {
 
 /// A sentence's first word with a capital, when it's a plain lowercase
 /// word (made-up ones like "owo" and "nya" stay as they are).
+/// A word from the lists a style picks from ("heya", "cya", "awroof"):
+/// a word, though the spelling list doesn't have it.
+fn listed(word: &str) -> bool {
+    family(word).is_some() || [&OKS[..], &THANKS[..], &YESES[..]].iter().any(|l| l.contains(&word))
+}
+
 fn capitalized(p: &str) -> String {
     let (before, word, after) = core(p);
     let lower = word.chars().all(|c| !c.is_alphabetic() || c.is_lowercase());
-    if word.is_empty() || !lower || !(crate::spell::known(&word) || laugh(&word).is_some()) {
+    if word.is_empty() || !lower || !(crate::spell::known(&word) || laugh(&word).is_some() || listed(&word)) {
         return p.to_owned();
     }
     let mut c = word.chars();
@@ -993,7 +1044,7 @@ fn lowercased(p: &str) -> String {
     let mut c = word.chars();
     let capital_first = c.next().is_some_and(char::is_uppercase) && c.all(|c| !c.is_alphabetic() || c.is_lowercase());
     let lower = word.to_lowercase();
-    if !capital_first || word == "I" || word.starts_with("I'") || !(crate::spell::known(&lower) || laugh(&lower).is_some()) {
+    if !capital_first || word == "I" || word.starts_with("I'") || !(crate::spell::known(&lower) || laugh(&lower).is_some() || listed(&lower)) {
         return p.to_owned();
     }
     format!("{before}{}{after}", word.to_lowercase())
@@ -1187,8 +1238,8 @@ mod tests {
         }
         let style = Style { picks, ..Style::PLAIN };
         let t = |s: &str| tidy_(s, false, Some(&style));
-        assert_eq!(t("hey, cya tomorrow"), "heya, cya tmrw");
-        assert_eq!(t("bye, I'll see you then"), "cya, I'll see u then");
+        assert_eq!(t("hey, cya tomorrow"), "Heya, cya tmrw");
+        assert_eq!(t("bye, I'll see you then"), "Cya, I'll see u then");
         assert_eq!(t("nope"), "Nah");
         assert_eq!(t("no, thanks"), "Nah, thanks");
         // "no" that isn't an answer stays.
@@ -1220,6 +1271,32 @@ mod tests {
             seen.insert(tidy("so, hey", false, None, &own));
         }
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["any who, yo", "anyhow, yo", "anyways, yo"]);
+    }
+
+    #[test]
+    fn the_furry_style() {
+        let f = Style::furry();
+        let t = |s: &str| tidy(s, false, Some(&f), &Words::default());
+        assert_eq!(t("hi"), "Awroof");
+        assert_eq!(t("hey!"), "Awroof!");
+        assert_eq!(t("ok see you later"), "Oki see you later");
+        assert_eq!(t("a little bit crazy"), "A lil bit crazy");
+        assert_eq!(t("aww that's cute :)"), "Naww that's cute :3");
+        assert_eq!(t("are you falling for me ;)"), "Are you falling for me ;3");
+        assert_eq!(t("that was funny haha"), "That was funny xD");
+        assert_eq!(t("haha what a day"), "Lmao what a day");
+        assert_eq!(t("noooo :("), "No :(");
+        // "!" at the end is now and then " xD", never anything else.
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            seen.insert(t("good night!"));
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["Good night xD", "Good night!"]);
+        // Shuffle never picks the furry words.
+        for _ in 0..300 {
+            let r = Style::random();
+            assert!(!r.furry && r.ok.as_deref() != Some("oki") && r.picks.get("hi").map(String::as_str) != Some("awroof"));
+        }
     }
 
     #[test]

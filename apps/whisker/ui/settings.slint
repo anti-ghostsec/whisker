@@ -63,6 +63,7 @@ export struct AccountForm {
     style-no-apostrophes: bool,
     style-loud: bool,
     style-no-question: bool,
+    style-furry: bool,
     // Its own rules ("anything = how it says it"), one per line.
     style-rules: string,
 }
@@ -1355,9 +1356,15 @@ component AccountPage inherits VerticalLayout {
             text: "Pick \"In a style of its own\" for its own words and habits. Your own rules below work in every mode.";
             font-size: 11px; color: Theme.muted; wrap: word-wrap;
         }
-        if root.account.style-mode == 2: HorizontalLayout {
+        HorizontalLayout {
             alignment: start;
-            Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
+            spacing: 8px;
+            if root.account.style-mode == 2: Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
+            Btn { text: "Furry style"; clicked => { root.profile-edit("writing", root.account.id, "furry-style\n"); } }
+        }
+        Text {
+            text: "Furry style: hi → Awroof, ok → oki, little → lil, aww → naww, :) → :3, and xD for laughs. Change any of it below.";
+            font-size: 11px; color: Theme.muted; wrap: word-wrap;
         }
     }
     if root.tab == "writing" && root.account.style-mode == 2: Card {
@@ -1382,6 +1389,7 @@ component AccountPage inherits VerticalLayout {
         StyleSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
         StyleSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
         StyleSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
+        StyleSwitch { text: "Furry faces (:3, ;3, xD)"; checked: root.account.style-furry; toggled(b) => { root.profile-edit("writing", root.account.id, "furry\n" + (b ? "1" : "0")); } }
         StyleSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
         StyleSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
     }

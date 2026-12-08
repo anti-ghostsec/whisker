@@ -832,10 +832,15 @@ class BoxFrame extends FrameLayout {
 public class SlintAndroidJavaHelper {
     private final Activity mActivity;
     private final SlintInputView mInputView;
-    // Whisker: when the window last got the focus back (coming back from
-    // another app), and whether the keyboard's slide is being skipped.
+    // Whisker: when the app last came back (resumed), and whether the
+    // keyboard's slide is being skipped.
     private long mFocusedAt;
     private boolean mSkipSlide;
+    // Whisker: the app was away (paused) and the keyboard hasn't
+    // come back yet: its slide back is skipped.
+    private boolean mAway;
+    // Whisker: between paused and resumed, when the keyboard isn't followed.
+    private boolean mPaused;
 
     public SlintAndroidJavaHelper(Activity activity) {
         mActivity = activity;
@@ -849,20 +854,57 @@ public class SlintAndroidJavaHelper {
         mActivity.addContentView(mInputView, params);
         View rootView = rootView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            rootView.setOnApplyWindowInsetsListener((v, insets) -> dispatchInsets(insets));
+            rootView.setOnApplyWindowInsetsListener((v, insets) -> mPaused ? insets : dispatchInsets(insets));
             // Attach the IME animation callback to the input view rather than the
             // decor root: some OEM ROMs fail to render the IME surface when an
             // animation callback is installed on the window's root view.
             // Whisker: coming back from another app, Android puts the keyboard
             // back at once but still plays its slide from part-way; followed,
-            // the message box slid up from the middle of the keyboard. A
-            // keyboard slide starting just after the window got the focus back
-            // isn't followed: the box goes straight to where it ends.
-            rootView.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
-                if (focused) {
-                    mFocusedAt = SystemClock.uptimeMillis();
-                }
-            });
+            // the message box slid up from the middle of the keyboard. While
+            // the app is away (paused) the keyboard isn't followed at all (it
+            // hides as the app goes, and the box went down with it, to slide
+            // back up on return), and its first slide after coming back isn't
+            // either: the box goes straight to where that slide ends.
+            // Paused and resumed, not the window's focus: while typing, the
+            // focus is in the message box's own window, so the app's window
+            // neither lost nor got it back.
+            mActivity.getApplication().registerActivityLifecycleCallbacks(
+                    new android.app.Application.ActivityLifecycleCallbacks() {
+                        @Override
+                        public void onActivityPaused(Activity a) {
+                            if (a == mActivity) {
+                                mPaused = true;
+                                mAway = true;
+                            }
+                        }
+
+                        @Override
+                        public void onActivityResumed(Activity a) {
+                            if (a != mActivity) {
+                                return;
+                            }
+                            mPaused = false;
+                            mFocusedAt = SystemClock.uptimeMillis();
+                            // No slide came back with the window: the keyboard's
+                            // place as it is now.
+                            rootView.postDelayed(() -> {
+                                if (mAway && !mPaused && !mSkipSlide
+                                        && SystemClock.uptimeMillis() - mFocusedAt >= 3000) {
+                                    mAway = false;
+                                    WindowInsets now = rootView.getRootWindowInsets();
+                                    if (now != null) {
+                                        dispatchInsets(now);
+                                    }
+                                }
+                            }, 3000);
+                        }
+
+                        @Override public void onActivityCreated(Activity a, android.os.Bundle b) {}
+                        @Override public void onActivityStarted(Activity a) {}
+                        @Override public void onActivityStopped(Activity a) {}
+                        @Override public void onActivitySaveInstanceState(Activity a, android.os.Bundle b) {}
+                        @Override public void onActivityDestroyed(Activity a) {}
+                    });
             mInputView.setWindowInsetsAnimationCallback(
                     new WindowInsetsAnimation.Callback(
                             WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
@@ -870,11 +912,24 @@ public class SlintAndroidJavaHelper {
                         public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
                                 WindowInsetsAnimation.Bounds bounds) {
                             if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
-                                mSkipSlide = SystemClock.uptimeMillis() - mFocusedAt < 1000;
+                                mSkipSlide = mAway;
+                                // Slides while away (the keyboard hiding as the app
+                                // goes) are skipped without a word; the first one
+                                // back goes straight to its end.
+                                if (mPaused) {
+                                    return bounds;
+                                }
+                                mAway = false;
                                 if (mSkipSlide) {
+                                    // Straight to the end: the keyboard fully up if
+                                    // it's coming up (some phones still give its
+                                    // part-way place as the window's insets here).
                                     WindowInsets now = rootView.getRootWindowInsets();
                                     if (now != null) {
-                                        dispatchInsets(now);
+                                        boolean up = now.isVisible(WindowInsets.Type.ime());
+                                        int bottom = up ? Math.max(bounds.getUpperBound().bottom,
+                                                now.getInsets(WindowInsets.Type.ime()).bottom) : 0;
+                                        sendKeyboard(bottom);
                                     }
                                 }
                             }
@@ -891,6 +946,9 @@ public class SlintAndroidJavaHelper {
                         public void onEnd(WindowInsetsAnimation animation) {
                             if (mSkipSlide && (animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
                                 mSkipSlide = false;
+                                if (mPaused) {
+                                    return;
+                                }
                                 WindowInsets now = rootView.getRootWindowInsets();
                                 if (now != null) {
                                     dispatchInsets(now);
@@ -939,6 +997,12 @@ public class SlintAndroidJavaHelper {
         sendInsets(metrics.getBounds(), safeArea(metrics.getWindowInsets()),
                 new Rect(keyboard.left, keyboard.top, keyboard.right, keyboard.bottom));
         return insets;
+    }
+
+    // Whisker: the window's insets with the keyboard `bottom` high.
+    private void sendKeyboard(int bottom) {
+        WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
+        sendInsets(metrics.getBounds(), safeArea(metrics.getWindowInsets()), new Rect(0, 0, 0, bottom));
     }
 
     private void dispatchLayoutInsets() {

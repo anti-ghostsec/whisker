@@ -164,11 +164,15 @@ hears back what's typed, how tall the text is and whether it's focused.
   so a finger anywhere in the box reaches the text.
 - The height reported back is the text box's own measured height (the hint
   included when empty), less its padding.
-- Coming back from another app, the keyboard's slide (which Android plays
-  from part-way while the keyboard is already up) isn't followed: an IME
-  animation starting within a second of the window getting the focus back
-  sends the insets it ends with at once, so the message box doesn't slide up
-  from the middle of the keyboard.
+- From the activity being paused to its first IME animation after it's
+  resumed, the keyboard isn't followed: the keyboard hiding as the app goes
+  leaves the message box where it is, and the slide back (which Android plays
+  from part-way while the keyboard is already up) sends the insets it ends
+  with at once. Followed, the box went down as the app left and slid back up
+  from the middle of the keyboard on return. Paused and resumed rather than
+  the window's focus: while typing, the focus is in the box's own window. With
+  no IME animation within three seconds of resuming, the insets as they are
+  are sent.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text
   box that isn't rotated.
 

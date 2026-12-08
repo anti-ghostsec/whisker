@@ -6059,6 +6059,7 @@ impl Ctl {
             }
             "save" => self.save_media(&key, m, false).await,
             "save-checked" => self.save_checked(&key).await,
+            "share-checked" => self.share_checked(&key).await,
             "share" => self.save_media(&key, m, true).await,
             a @ ("save-sticker" | "save-emoji") => {
                 let Some(media) = m.media.clone() else { return };
@@ -6757,6 +6758,7 @@ impl Ctl {
         }
         self.status(match finish_save(&path, &mime).await {
             Ok(shown) => format!("Saved to {shown}"),
+            Err(e) if e == "Not saved" => "Not saved.".to_owned(),
             Err(e) => format!("Couldn't save: {e}"),
         });
     }
@@ -6774,6 +6776,19 @@ impl Ctl {
         }
         #[cfg(not(target_os = "android"))]
         let Some(folder) = tokio::task::spawn_blocking(|| rfd::FileDialog::new().set_title("Save checked files to").pick_folder()).await.ok().flatten() else { return };
+        // Android's own screen asks for a folder: never one of Whisker's.
+        #[cfg(target_os = "android")]
+        let Some(folder) = tokio::task::spawn_blocking(droid::ask_folder).await.ok().flatten() else { return self.status("Not saved.") };
+        #[cfg(target_os = "android")]
+        let _release = {
+            struct Release(String);
+            impl Drop for Release {
+                fn drop(&mut self) {
+                    droid::release_place(&self.0);
+                }
+            }
+            Release(folder.clone())
+        };
         let Some(client) = self.mgr.client(key.0).await else { return };
         let total = items.len();
         let (mut saved, mut failed) = (0, None);
@@ -6796,6 +6811,7 @@ impl Ctl {
                 }
                 path
             };
+            // Written to Whisker's own folder first, then into the one picked.
             #[cfg(target_os = "android")]
             let Some(path) = save_file_as("Save file", name).await else { continue };
             let r = self.cancellable(whisker_core::media_fetch::save_to(&client, key.1.clone(), &media.source, &path)).await;
@@ -6810,7 +6826,18 @@ impl Ctl {
                 continue;
             }
             let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
-            match finish_save(&path, &mime).await {
+            #[cfg(not(target_os = "android"))]
+            let done = finish_save(&path, &mime).await;
+            #[cfg(target_os = "android")]
+            let done = {
+                let (folder, path2) = (folder.clone(), path.clone());
+                let r = tokio::task::spawn_blocking(move || droid::publish_into(&folder, &path2, &mime)).await.unwrap_or_else(|e| Err(e.to_string()));
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+                r
+            };
+            match done {
                 Ok(_) => saved += 1,
                 Err(e) => failed = Some(e),
             }
@@ -6818,10 +6845,47 @@ impl Ctl {
         #[cfg(not(target_os = "android"))]
         let place = folder.display().to_string();
         #[cfg(target_os = "android")]
-        let place = "Download".to_owned();
+        let place = {
+            let f = folder.clone();
+            tokio::task::spawn_blocking(move || droid::place_name(&f)).await.ok().flatten().unwrap_or_else(|| "the folder you picked".to_owned())
+        };
         match failed {
             Some(e) => self.status(format!("Saved {saved} of {total} to {place}; some couldn't be ({e})")),
             None => self.status(format!("Saved {saved} files to {place}")),
+        }
+    }
+
+    /// Shares the files in the checked messages with an app, all at once
+    /// (from memory: nothing is written to the phone on the way). Only
+    /// phones share; elsewhere this saves them.
+    async fn share_checked(&self, key: &RoomKey) {
+        #[cfg(not(target_os = "android"))]
+        return self.save_checked(key).await;
+        #[cfg(target_os = "android")]
+        {
+            let ids: Vec<OwnedEventId> = self.st.lock().unwrap().checked.iter().cloned().collect();
+            let mut items: Vec<HistoryItem> = ids.iter().filter_map(|id| self.find(key, id.as_str())).filter(|m| m.media.is_some()).collect();
+            items.sort_by_key(|m| m.ts);
+            if items.is_empty() {
+                return self.status("None of the checked messages has a file to share.");
+            }
+            let Some(client) = self.mgr.client(key.0).await else { return };
+            let total = items.len();
+            let mut files = Vec::new();
+            for (i, m) in items.into_iter().enumerate() {
+                let Some(media) = m.media else { continue };
+                self.status(format!("Getting {} of {total}…", i + 1));
+                let name = timeline::plain_name(&media.name).replace(['/', '\\'], "_");
+                let name = if name.trim().is_empty() { "file".to_owned() } else { name };
+                let mime = media.mime.clone().filter(|m| m.contains('/')).unwrap_or_else(|| "application/octet-stream".to_owned());
+                match self.cancellable(timeline::download_in(&client, &key.1, &media.source, None)).await {
+                    Ok(bytes) => files.push((name, mime, bytes)),
+                    Err(e) if e.to_string() == "cancelled" => return self.status("Cancelled."),
+                    Err(e) => return self.status(format!("Couldn't get {name}: {e:#}")),
+                }
+            }
+            let allowed = self.settings.lock().unwrap().share_apps.clone();
+            file_apps::offer_many(self.ui.clone(), allowed, files);
         }
     }
 
@@ -6859,6 +6923,7 @@ impl Ctl {
             let _ = share;
             self.status(match finish_save(&path, &mime).await {
                 Ok(shown) => format!("Saved to {shown}"),
+                Err(e) if e == "Not saved" => "Not saved.".to_owned(),
                 Err(e) => format!("Couldn't save: {e}"),
             });
         }
@@ -8638,7 +8703,10 @@ impl Ctl {
             let dir = droid::staging_dir().ok_or("Whisker's own folder can't be written to")?;
             let path = dir.join(format!("whisker-{version}.apk"));
             whisker_core::update::download(&update, proxy.as_deref(), &path, progress).await.map_err(|e| format!("{e:#}"))?;
-            let saved = saved_android(&path, "application/vnd.android.package-archive").await?;
+            let saved = {
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || droid::publish_to_downloads(&path, "application/vnd.android.package-archive")).await.map_err(|e| e.to_string())??
+            };
             Ok(if droid::install(&saved) { format!("Android is asking to install Whisker {version}.") } else { format!("Whisker {version} is saved to {}: open it there to install it.", saved.shown) })
         }
         .await;
@@ -10057,9 +10125,9 @@ async fn pick_path(title: &'static str) -> Option<PathBuf> {
 
 /// Asks where to save a file. Write it there, then call [`finish_save`].
 ///
-/// No save dialog on Android (it needs Java): the file is written to
-/// Whisker's own folder first, and [`finish_save`] moves it to the phone's
-/// Download/Whisker folder, where the Files app and other apps see it.
+/// On Android the file is written to Whisker's own folder first, and
+/// [`finish_save`] asks where it goes (Android's own "save to" screen) and
+/// moves it there.
 async fn save_file_as(title: &'static str, name: String) -> Option<PathBuf> {
     #[cfg(not(target_os = "android"))]
     {
@@ -10077,7 +10145,7 @@ async fn save_file_as(title: &'static str, name: String) -> Option<PathBuf> {
 }
 
 /// Finishes saving what was written to [`save_file_as`]'s path: where it
-/// is now, for people. On Android it moves to the Download folder.
+/// is now, for people. On Android it asks where, and moves it there.
 #[cfg(not(target_os = "android"))]
 async fn finish_save(path: &std::path::Path, _mime: &str) -> Result<String, String> {
     Ok(path.display().to_string())

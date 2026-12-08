@@ -6,7 +6,7 @@
 //! the wrong person), and only the apps ticked in Settings when any are.
 //! The file goes to the app as a link read from Whisker's memory (see
 //! [`crate::droid::hand_out`]): it's never written to the phone's storage
-//! on the way. Saving it to Download, unencrypted, is a separate choice.
+//! on the way. Saving it (where you pick, unencrypted) is a separate choice.
 
 use crate::settings::AppSettings;
 use crate::{AppChoice, AppWindow, FileApps};
@@ -36,6 +36,8 @@ struct Offer {
     bytes: Vec<u8>,
     view: bool,
     targets: Vec<crate::droid::Target>,
+    /// More files shared with it, all at once (checked messages').
+    more: Vec<(String, String, Vec<u8>)>,
 }
 
 static OFFER: Mutex<Option<Offer>> = Mutex::new(None);
@@ -109,8 +111,16 @@ pub fn install(ui: &AppWindow, settings: Arc<Mutex<AppSettings>>, data_dir: Path
             let Some(t) = offer.targets.get(i as usize).cloned() else { return };
             let w = w.clone();
             std::thread::spawn(move || {
-                let Offer { name, mime, bytes, view, .. } = offer;
-                let sent = crate::droid::hand_out(&name, &mime, bytes).is_some_and(|uri| crate::droid::send_to(&t.id, view, &uri, &mime, &name));
+                let Offer { name, mime, bytes, view, more, .. } = offer;
+                let sent = if more.is_empty() {
+                    crate::droid::hand_out(&name, &mime, bytes).is_some_and(|uri| crate::droid::send_to(&t.id, view, &uri, &mime, &name))
+                } else {
+                    // One link each; the share says the type they have in common.
+                    let files: Vec<(String, String, Vec<u8>)> = std::iter::once((name.clone(), mime, bytes)).chain(more).collect();
+                    let common = common_mime(files.iter().map(|(_, m, _)| m.as_str()));
+                    let uris: Option<Vec<String>> = files.into_iter().map(|(n, m, b)| crate::droid::hand_out(&n, &m, b)).collect();
+                    uris.is_some_and(|u| crate::droid::send_many_to(&t.id, &u, &common))
+                };
                 status(&w, if sent { String::new() } else { format!("Couldn't hand {name} to {}.", t.name) });
             });
         });
@@ -135,6 +145,7 @@ pub fn install(ui: &AppWindow, settings: Arc<Mutex<AppSettings>>, data_dir: Path
                 })();
                 status(&w, match r {
                     Ok(shown) => format!("Saved to {shown} (not encrypted: other apps can read it)."),
+                    Err(e) if e == "Not saved" => "Not saved.".to_owned(),
                     Err(e) => format!("Couldn't save: {e}"),
                 });
             });
@@ -156,6 +167,41 @@ pub fn install(ui: &AppWindow, settings: Arc<Mutex<AppSettings>>, data_dir: Path
 /// is asked there). `allowed` are the packages ticked in Settings (empty:
 /// any).
 pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: String, bytes: Vec<u8>, how: How) {
+    offer_all(ui, allowed, vec![(name, mime, bytes)], how);
+}
+
+/// Offers the apps several files can be shared to, all at once.
+pub fn offer_many(ui: Weak<AppWindow>, allowed: Vec<String>, files: Vec<(String, String, Vec<u8>)>) {
+    offer_all(ui, allowed, files, How::Share);
+}
+
+/// The type files have in common, for sharing them together: theirs if
+/// all the same, "image/*" if all pictures, else any.
+fn common_mime<'a>(mut mimes: impl Iterator<Item = &'a str>) -> String {
+    let Some(first) = mimes.next() else { return "*/*".into() };
+    let major = first.split('/').next().unwrap_or("*").to_owned();
+    let (mut same, mut same_major) = (true, true);
+    for m in mimes {
+        same &= m == first;
+        same_major &= m.split('/').next() == Some(major.as_str());
+    }
+    if same {
+        first.to_owned()
+    } else if same_major {
+        format!("{major}/*")
+    } else {
+        "*/*".into()
+    }
+}
+
+fn offer_all(ui: Weak<AppWindow>, allowed: Vec<String>, mut files: Vec<(String, String, Vec<u8>)>, how: How) {
+    if files.is_empty() {
+        return;
+    }
+    let count = files.len();
+    let mime = if count > 1 { common_mime(files.iter().map(|(_, m, _)| m.as_str())) } else { files[0].1.clone() };
+    let (name, first_mime, bytes) = files.remove(0);
+    let more = files;
     let view = how == How::View;
     std::thread::spawn(move || {
         let mut targets = crate::droid::file_targets(view, &mime);
@@ -171,15 +217,16 @@ pub fn offer(ui: Weak<AppWindow>, allowed: Vec<String>, name: String, mime: Stri
         let list: Vec<(String, String, Option<Vec<u8>>)> = targets.iter().zip(icons).map(|(t, i)| (t.id.clone(), t.name.clone(), i)).collect();
         let title = match how {
             How::View => format!("Open {name} with"),
+            How::Share if count > 1 => format!("Send {count} files to"),
             How::Share => format!("Send {name} to"),
             How::Save => format!("Save {name} to the phone?"),
         };
         let note = match how {
-            How::View => "Whisker can't show this file itself. The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. Save to Download keeps an unencrypted copy other apps can read.",
+            How::View => "Whisker can't show this file itself. The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. \"Save to…\" keeps an unencrypted copy where you pick, which other apps can read.",
             How::Share => "The app you pick reads it straight from Whisker's memory: nothing is saved to the phone. It can keep its own copy.",
             How::Save => "A saved copy is not encrypted: other apps, and anyone who gets into the phone, can read it, and it stays after Whisker locks. To keep it off the phone's storage, send it to an app below instead (it reads it from Whisker's memory, and can keep its own copy).",
         };
-        *OFFER.lock().unwrap() = Some(Offer { name, mime, bytes, view, targets });
+        *OFFER.lock().unwrap() = Some(Offer { name, mime: first_mime, bytes, view, targets, more });
         let _ = ui.upgrade_in_event_loop(move |u| {
             let offered: Vec<AppChoice> = list
                 .into_iter()

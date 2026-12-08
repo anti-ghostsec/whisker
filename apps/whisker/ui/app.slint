@@ -2506,6 +2506,7 @@ component MessageSheet inherits Rectangle {
                         if !root.item.mine && root.can-moderate && !root.item.notice: SheetRow { text: "Moderate " + root.item.menu-name + " ›"; danger: true; clicked => { root.mod-open = true; } }
                         if (root.item.mine || root.can-delete-others || (root.item.media > 0 && root.item.media < 5)) && !root.item.notice: SheetRow { text: root.item.checked ? "Uncheck" : "Check (to save or delete several)"; clicked => { root.run("check"); } }
                         if (root.item.mine || root.can-delete-others) && !root.item.notice: SheetRow { text: "Delete"; danger: true; clicked => { root.run("delete"); } }
+                        if root.checked-count > 0: SheetRow { text: "Share " + root.checked-count + " checked"; clicked => { root.run("share-checked"); } }
                         if root.checked-count > 0: SheetRow { text: "Save " + root.checked-count + " checked"; clicked => { root.run("save-checked"); } }
                         if root.checked-count > 0: SheetRow { text: "Delete " + root.checked-count + " checked"; danger: true; clicked => { root.run("delete-checked"); } }
                         if root.checked-count > 0: SheetRow { text: "Uncheck all"; clicked => { root.run("uncheck-all"); } }
@@ -5812,7 +5813,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                if FileApps.view || FileApps.saving: Btn { text: FileApps.saving ? "Save anyway" : "Save to Download"; clicked => { FileApps.save(); } }
+                if FileApps.view || FileApps.saving: Btn { text: FileApps.saving ? "Save anyway…" : "Save to…"; clicked => { FileApps.save(); } }
                 Btn { text: "Cancel"; clicked => { FileApps.cancel(); } }
             }
         }

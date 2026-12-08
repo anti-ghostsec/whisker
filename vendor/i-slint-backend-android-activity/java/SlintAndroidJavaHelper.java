@@ -1735,6 +1735,156 @@ public class SlintAndroidJavaHelper {
         }
     }
 
+    /**
+     * Asks where to save: Android's own "save to" screen for one file (a name given), or for
+     * a folder to save several in (no name). Opens over Whisker and is gone again at once; the
+     * place picked (a content:// address, or null when cancelled) waits in {@link #awaitSaveAs}.
+     */
+    public static class SaveAs extends Activity {
+        static final java.util.concurrent.LinkedBlockingQueue<Object[]> sPlace = new java.util.concurrent.LinkedBlockingQueue<>();
+        private boolean mDelivered;
+
+        @Override
+        protected void onCreate(android.os.Bundle saved) {
+            super.onCreate(saved);
+            if (saved != null && saved.getBoolean("asked")) return;
+            String name = getIntent().getStringExtra("name");
+            android.content.Intent i;
+            if (name == null) {
+                i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE);
+            } else {
+                i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                String mime = getIntent().getStringExtra("mime");
+                i.setType(mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                i.putExtra(android.content.Intent.EXTRA_TITLE, name);
+            }
+            try {
+                startActivityForResult(i, 2);
+            } catch (Exception e) {
+                Log.w("Whisker", "no app to save files with", e);
+                deliver(null);
+            }
+        }
+
+        @Override
+        protected void onSaveInstanceState(android.os.Bundle out) {
+            super.onSaveInstanceState(out);
+            out.putBoolean("asked", true);
+        }
+
+        @Override
+        protected void onActivityResult(int request, int result, android.content.Intent data) {
+            android.net.Uri u = result == RESULT_OK && data != null ? data.getData() : null;
+            if (u != null && getIntent().getStringExtra("name") == null) {
+                // Kept while Whisker writes the files there (they come after downloading);
+                // let go again by releasePlace.
+                try {
+                    getContentResolver().takePersistableUriPermission(u,
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (Exception e) {
+                    Log.w("Whisker", "couldn't keep the right to write to the folder", e);
+                }
+            }
+            deliver(u == null ? null : u.toString());
+        }
+
+        private void deliver(String place) {
+            if (!mDelivered) {
+                mDelivered = true;
+                sPlace.offer(new Object[] { place });
+            }
+            finish();
+            overridePendingTransition(0, 0);
+        }
+
+        @Override
+        protected void onDestroy() {
+            super.onDestroy();
+            if (!mDelivered && !isChangingConfigurations()) {
+                mDelivered = true;
+                sPlace.offer(new Object[] { null });
+            }
+        }
+    }
+
+    /** Opens Android's "save to" screen (see {@link SaveAs}); name null asks for a folder. */
+    public static void saveAs(Activity a, String name, String mime) {
+        SaveAs.sPlace.clear();
+        android.content.Intent i = new android.content.Intent(a, SaveAs.class);
+        if (name != null) i.putExtra("name", name);
+        i.putExtra("mime", mime);
+        a.runOnUiThread(() -> {
+            try {
+                a.startActivity(i);
+            } catch (Exception e) {
+                Log.w("Whisker", "couldn't open the save screen", e);
+                SaveAs.sPlace.offer(new Object[] { null });
+            }
+        });
+    }
+
+    /** Waits for {@link SaveAs}'s answer: the place's address, or null. */
+    public static String awaitSaveAs() throws InterruptedException {
+        return (String) SaveAs.sPlace.take()[0];
+    }
+
+    /** A descriptor to write the file at `uri` with (emptied first), or -1. */
+    public static int openToWrite(Activity a, String uri) {
+        try {
+            android.os.ParcelFileDescriptor pfd = a.getContentResolver().openFileDescriptor(android.net.Uri.parse(uri), "wt");
+            return pfd == null ? -1 : pfd.detachFd();
+        } catch (Exception e) {
+            Log.w("Whisker", "couldn't open the saved file", e);
+            return -1;
+        }
+    }
+
+    /** A new file named `name` in the folder `tree` (from {@link SaveAs}): its address, or null. */
+    public static String createIn(Activity a, String tree, String name, String mime) {
+        try {
+            android.net.Uri t = android.net.Uri.parse(tree);
+            android.net.Uri dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(t, android.provider.DocumentsContract.getTreeDocumentId(t));
+            android.net.Uri made = android.provider.DocumentsContract.createDocument(a.getContentResolver(), dir, mime, name);
+            return made == null ? null : made.toString();
+        } catch (Exception e) {
+            Log.w("Whisker", "couldn't make a file in the folder", e);
+            return null;
+        }
+    }
+
+    /** The name people know a picked place (file or folder) by. */
+    public static String placeName(Activity a, String uri) {
+        android.net.Uri u = android.net.Uri.parse(uri);
+        try {
+            if (android.provider.DocumentsContract.isTreeUri(u)) {
+                u = android.provider.DocumentsContract.buildDocumentUriUsingTree(u, android.provider.DocumentsContract.getTreeDocumentId(u));
+            }
+        } catch (Exception e) {
+            // As it is.
+        }
+        return displayName(a, u);
+    }
+
+    /** Removes a file made for a save that failed. */
+    public static void deleteDocument(Activity a, String uri) {
+        try {
+            android.provider.DocumentsContract.deleteDocument(a.getContentResolver(), android.net.Uri.parse(uri));
+        } catch (Exception e) {
+            // Already gone, or can't be: left.
+        }
+    }
+
+    /** Lets go of the right to write to a folder picked with {@link SaveAs}. */
+    public static void releasePlace(Activity a, String uri) {
+        try {
+            a.getContentResolver().releasePersistableUriPermission(android.net.Uri.parse(uri),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception e) {
+            // Not held.
+        }
+    }
+
     static String displayName(Context c, android.net.Uri u) {
         try (android.database.Cursor cur = c.getContentResolver().query(u,
                 new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
@@ -1975,6 +2125,32 @@ public class SlintAndroidJavaHelper {
             return out;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** Hands several links from {@link Files} to one app at once, as a share. */
+    public static boolean sendManyTo(Activity a, String target, String[] uris, String mime) {
+        try {
+            int slash = target.indexOf('/');
+            java.util.ArrayList<android.net.Uri> list = new java.util.ArrayList<>();
+            ClipData clip = null;
+            for (String s : uris) {
+                android.net.Uri u = android.net.Uri.parse(s);
+                list.add(u);
+                if (clip == null) clip = new ClipData("files", new String[] { mime }, new ClipData.Item(u));
+                else clip.addItem(new ClipData.Item(u));
+            }
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE);
+            i.setType(mime);
+            i.putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, list);
+            if (clip != null) i.setClipData(clip);
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            i.setClassName(target.substring(0, slash), target.substring(slash + 1));
+            a.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            Log.w("Whisker", "couldn't hand the files over", e);
+            return false;
         }
     }
 

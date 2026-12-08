@@ -59,6 +59,13 @@ android:
           exported: false
           exclude_from_recents: true
           config_changes: orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation
+        # Asking where to save a file (or a folder for several): Android's own
+        # "save to" screen over Whisker, gone again at once.
+        - name: dev.slint.android.SlintAndroidJavaHelper$SaveAs
+          theme: "@android:style/Theme.Translucent.NoTitleBar"
+          exported: false
+          exclude_from_recents: true
+          config_changes: orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation
       # Files Whisker hands to other apps, read from its memory: nothing is
       # written to the phone's storage on the way.
       providers:

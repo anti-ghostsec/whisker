@@ -283,13 +283,125 @@ pub struct Saved {
     path: Option<PathBuf>,
 }
 
+/// Saves a file Whisker wrote to its own folder (`staged`) where the user
+/// says: Android's own "save to" screen asks, with its name filled in.
+/// Nothing goes to a folder of Whisker's own. Err("Not saved") when they
+/// cancel. `staged` is removed either way.
+pub fn publish(staged: &Path, mime: &str) -> Result<Saved, String> {
+    let name = staged.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let r = (|| -> Result<Saved, String> {
+        let uri = ask_place(Some(&name), &store_mime(&name, mime)).ok_or("Not saved")?;
+        write_to(staged, &uri)?;
+        let shown = place_name(&uri).unwrap_or(name);
+        Ok(Saved { shown, uri: Some(uri), path: None })
+    })();
+    let _ = std::fs::remove_file(staged);
+    r
+}
+
+/// Asks for a folder to save several files in: its address, or None when
+/// cancelled. [`release_place`] once done.
+pub fn ask_folder() -> Option<String> {
+    ask_place(None, "")
+}
+
+/// Saves `staged` as a new file in the folder `tree` (from [`ask_folder`]):
+/// the name it got. `staged` is removed either way.
+pub fn publish_into(tree: &str, staged: &Path, mime: &str) -> Result<String, String> {
+    let name = staged.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let r = (|| -> Result<String, String> {
+        let uri = with_env(|env, activity| {
+            let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+            let (t, n, m) = (env.new_string(tree)?, env.new_string(&name)?, env.new_string(store_mime(&name, mime))?);
+            let made = env
+                .call_static_method(&class, "createIn", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(activity), JValue::Object(&t), JValue::Object(&n), JValue::Object(&m)])?
+                .l()?;
+            string(env, made)
+        })
+        .flatten()
+        .ok_or("couldn't make the file in that folder")?;
+        write_to(staged, &uri)?;
+        Ok(place_name(&uri).unwrap_or(name))
+    })();
+    let _ = std::fs::remove_file(staged);
+    r
+}
+
+/// The name people know a picked folder (or file) by.
+pub fn place_name(uri: &str) -> Option<String> {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let u = env.new_string(uri)?;
+        let name = env.call_static_method(&class, "placeName", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(activity), JValue::Object(&u)])?.l()?;
+        string(env, name)
+    })
+    .flatten()
+}
+
+/// Lets go of the right to write to a folder from [`ask_folder`].
+pub fn release_place(uri: &str) {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let u = env.new_string(uri)?;
+        env.call_static_method(&class, "releasePlace", "(Landroid/app/Activity;Ljava/lang/String;)V", &[JValue::Object(activity), JValue::Object(&u)])?;
+        Ok(())
+    });
+}
+
+/// Android's "save to" screen: for one file named `name`, or (None) a
+/// folder. Blocks until answered.
+fn ask_place(name: Option<&str>, mime: &str) -> Option<String> {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let n = match name {
+            Some(n) => env.new_string(n)?.into(),
+            None => JObject::null(),
+        };
+        let m = env.new_string(mime)?;
+        env.call_static_method(&class, "saveAs", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(activity), JValue::Object(&n), JValue::Object(&m)])?;
+        let place = env.call_static_method(&class, "awaitSaveAs", "()Ljava/lang/String;", &[])?.l()?;
+        string(env, place)
+    })
+    .flatten()
+}
+
+/// Copies `staged` into the document at `uri`; the document is removed if
+/// that fails.
+fn write_to(staged: &Path, uri: &str) -> Result<(), String> {
+    let fd = with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let u = env.new_string(uri)?;
+        Ok(env.call_static_method(&class, "openToWrite", "(Landroid/app/Activity;Ljava/lang/String;)I", &[JValue::Object(activity), JValue::Object(&u)])?.i()?)
+    })
+    .filter(|fd| *fd >= 0);
+    let copied = match fd {
+        Some(fd) => {
+            use std::os::fd::FromRawFd;
+            // SAFETY: the descriptor was just detached from Java for us to own.
+            let mut out = unsafe { std::fs::File::from_raw_fd(fd) };
+            std::fs::File::open(staged).and_then(|mut src| std::io::copy(&mut src, &mut out)).and_then(|_| out.sync_all()).map_err(|e| format!("couldn't write it: {e}"))
+        }
+        None => Err("couldn't open the place picked to write it".to_owned()),
+    };
+    if copied.is_err() {
+        with_env(|env, activity| {
+            let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+            let u = env.new_string(uri)?;
+            env.call_static_method(&class, "deleteDocument", "(Landroid/app/Activity;Ljava/lang/String;)V", &[JValue::Object(activity), JValue::Object(&u)])?;
+            Ok(())
+        });
+    }
+    copied
+}
+
 /// Moves a file Whisker wrote to its own folder (`staged`) into the phone's
 /// Download/Whisker folder, keeping its name (or "name (2)" when taken).
+/// Only for Whisker's own updates: everything else asks where ([`publish`]).
 ///
 /// Android 10 and later take it through their media store, which needs no
 /// permission and finds the right folder wherever the storage is (Secure
 /// Folder, work profiles); older Android gets it written there directly.
-pub fn publish(staged: &Path, mime: &str) -> Result<Saved, String> {
+pub fn publish_to_downloads(staged: &Path, mime: &str) -> Result<Saved, String> {
     let name = staged.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let r = (|| -> Result<Saved, String> {
         if sdk() >= 29
@@ -729,6 +841,27 @@ pub fn app_icon(id: &str, px: i32) -> Option<Vec<u8>> {
 
 /// Hands a link from [`hand_out`] to one app (a [`Target`]'s id): to open
 /// it (`view`), or as a share.
+/// Hands several links (from [`hand_out`]) to the app `id` at once, as a share.
+pub fn send_many_to(id: &str, uris: &[String], mime: &str) -> bool {
+    with_env(|env, activity| {
+        let class = helper(env, activity, "SlintAndroidJavaHelper")?;
+        let (t, m) = (env.new_string(id)?, env.new_string(mime)?);
+        let list = env.new_object_array(uris.len() as i32, "java/lang/String", JObject::null())?;
+        for (i, u) in uris.iter().enumerate() {
+            let u = env.new_string(u)?;
+            env.set_object_array_element(&list, i as i32, u)?;
+        }
+        env.call_static_method(
+            &class,
+            "sendManyTo",
+            "(Landroid/app/Activity;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Z",
+            &[JValue::Object(activity), JValue::Object(&t), JValue::Object(&list), JValue::Object(&m)],
+        )?
+        .z()
+    })
+    .unwrap_or(false)
+}
+
 pub fn send_to(id: &str, view: bool, uri: &str, mime: &str, name: &str) -> bool {
     with_env(|env, activity| {
         let class = helper(env, activity, "SlintAndroidJavaHelper")?;

@@ -4993,7 +4993,9 @@ impl Ctl {
             let vault = account.and_then(|a| st.account_vaults.get(&a)).and_then(|v| st.own_words.get(v)).map(|t| writing::Words::parse(t)).unwrap_or_default();
             (w.style(unify), writing::Words::parse(&w.words).then(vault))
         };
-        writing::tidy(text, fix, style.as_ref(), &own)
+        // The names of people picked to mention stay as they are, so they're still linked.
+        let keep: Vec<String> = self.st.lock().unwrap().mentions.iter().map(|(n, _)| n.clone()).collect();
+        writing::tidy_keeping(text, fix, style.as_ref(), &own, &keep)
     }
 
     async fn send(&self, text: String) {

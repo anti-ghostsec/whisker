@@ -642,6 +642,30 @@ impl Style {
     }
 }
 
+/// [`tidy`], with each of `keep` (the names of people mentioned) left just
+/// as it is: a lowercase style made "Tod" "tod", which then wasn't found
+/// to link to Tod.
+pub fn tidy_keeping(text: &str, fix: bool, style: Option<&Style>, own: &Words, keep: &[String]) -> String {
+    let mut keep: Vec<&String> = keep.iter().filter(|k| !k.is_empty() && text.contains(k.as_str())).collect();
+    if keep.is_empty() {
+        return tidy(text, fix, style, own);
+    }
+    // Longest first, so "Tod Smith" goes before "Tod".
+    keep.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    keep.dedup();
+    // Each stands in as a mark no rule touches (a digit makes it untouchable).
+    let mark = |i: usize| format!("\u{E000}{i}\u{E001}");
+    let mut held = text.to_owned();
+    for (i, k) in keep.iter().enumerate() {
+        held = held.replace(k.as_str(), &mark(i));
+    }
+    let mut out = tidy(&held, fix, style, own);
+    for (i, k) in keep.iter().enumerate() {
+        out = out.replace(&mark(i), k);
+    }
+    out
+}
+
 /// `text` as it's sent, with light fixes (`fix`) and/or its wording evened
 /// out to `style`.
 pub fn tidy(text: &str, fix: bool, style: Option<&Style>, own: &Words) -> String {
@@ -1245,10 +1269,20 @@ fn calm_punctuation(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Style, TEMPLATES, Words, template, tidy, with_template_rules};
+    use super::{Style, TEMPLATES, Words, template, tidy, tidy_keeping, with_template_rules};
 
     fn tidy_(text: &str, fix: bool, style: Option<&Style>) -> String {
         tidy(text, fix, style, &Words::default())
+    }
+
+    #[test]
+    fn mentioned_names_keep_their_capitals() {
+        let quiet = Style { all_lower: true, lowercase: true, ..Style::PLAIN };
+        let keep = ["Tod Smith".to_owned(), "Mira".to_owned()];
+        let out = tidy_keeping("Hey Tod Smith and Mira, Look", false, Some(&quiet), &Words::default(), &keep);
+        assert_eq!(out, "hey Tod Smith and Mira, look");
+        // Without the names it's all lowercase, as before.
+        assert_eq!(tidy_keeping("Hey Tod", false, Some(&quiet), &Words::default(), &[]), "hey tod");
     }
 
     #[test]

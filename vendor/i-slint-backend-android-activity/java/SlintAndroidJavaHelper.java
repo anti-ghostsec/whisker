@@ -17,6 +17,7 @@ import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.Selection;
@@ -831,6 +832,10 @@ class BoxFrame extends FrameLayout {
 public class SlintAndroidJavaHelper {
     private final Activity mActivity;
     private final SlintInputView mInputView;
+    // Whisker: when the window last got the focus back (coming back from
+    // another app), and whether the keyboard's slide is being skipped.
+    private long mFocusedAt;
+    private boolean mSkipSlide;
 
     public SlintAndroidJavaHelper(Activity activity) {
         mActivity = activity;
@@ -848,13 +853,49 @@ public class SlintAndroidJavaHelper {
             // Attach the IME animation callback to the input view rather than the
             // decor root: some OEM ROMs fail to render the IME surface when an
             // animation callback is installed on the window's root view.
+            // Whisker: coming back from another app, Android puts the keyboard
+            // back at once but still plays its slide from part-way; followed,
+            // the message box slid up from the middle of the keyboard. A
+            // keyboard slide starting just after the window got the focus back
+            // isn't followed: the box goes straight to where it ends.
+            rootView.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
+                if (focused) {
+                    mFocusedAt = SystemClock.uptimeMillis();
+                }
+            });
             mInputView.setWindowInsetsAnimationCallback(
                     new WindowInsetsAnimation.Callback(
                             WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
                         @Override
+                        public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
+                                WindowInsetsAnimation.Bounds bounds) {
+                            if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                                mSkipSlide = SystemClock.uptimeMillis() - mFocusedAt < 1000;
+                                if (mSkipSlide) {
+                                    WindowInsets now = rootView.getRootWindowInsets();
+                                    if (now != null) {
+                                        dispatchInsets(now);
+                                    }
+                                }
+                            }
+                            return bounds;
+                        }
+
+                        @Override
                         public WindowInsets onProgress(WindowInsets insets,
                                 List<WindowInsetsAnimation> runningAnimations) {
-                            return dispatchInsets(insets);
+                            return mSkipSlide ? insets : dispatchInsets(insets);
+                        }
+
+                        @Override
+                        public void onEnd(WindowInsetsAnimation animation) {
+                            if (mSkipSlide && (animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                                mSkipSlide = false;
+                                WindowInsets now = rootView.getRootWindowInsets();
+                                if (now != null) {
+                                    dispatchInsets(now);
+                                }
+                            }
                         }
                     });
         } else {

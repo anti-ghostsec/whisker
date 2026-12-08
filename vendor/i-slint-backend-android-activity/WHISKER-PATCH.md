@@ -164,6 +164,11 @@ hears back what's typed, how tall the text is and whether it's focused.
   so a finger anywhere in the box reaches the text.
 - The height reported back is the text box's own measured height (the hint
   included when empty), less its padding.
+- Coming back from another app, the keyboard's slide (which Android plays
+  from part-way while the keyboard is already up) isn't followed: an IME
+  animation starting within a second of the window getting the focus back
+  sends the insets it ends with at once, so the message box doesn't slide up
+  from the middle of the keyboard.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text
   box that isn't rotated.
 

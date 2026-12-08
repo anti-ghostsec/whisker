@@ -119,6 +119,8 @@ struct RoomFiles {
     key: RoomKey,
     /// The words typed in the list's filter (folded; empty: everything).
     words: Vec<String>,
+    /// Counts filters typed: a look further back for an older one stops.
+    filter_gen: u64,
     items: Vec<HistoryItem>,
     /// Small square previews of its pictures and videos, for the grid
     /// (`None`: there's none to be had).
@@ -190,6 +192,9 @@ const FILES_PAGES_PER_LOOK: usize = 6;
 /// (pages of history): links are sparse, and a short look only topped up
 /// the page already shown, so Older seemed never to turn the page.
 const FILES_PAGES_PER_TURN: usize = 40;
+/// Pages of history the files filter looks through at most per filter
+/// typed (20,000 events).
+const FILES_FILTER_PAGES: usize = 400;
 /// A character card and its PNG picture (if it came in one).
 type CardAndPicture = (whisker_agent::card::Card, Option<Vec<u8>>);
 
@@ -208,6 +213,8 @@ struct State {
     preview: Option<(whisker_core::rooms::Preview, PreviewFrom)>,
     tag_filter: Option<String>,
     room_search: String,
+    /// Find in chat's own look back through the open room's history.
+    find_walk: Option<find::FindWalk>,
     /// New logins go here: the vault unlocked or created most recently.
     active_vault: Option<VaultId>,
     messages: HashMap<RoomKey, Vec<HistoryItem>>,
@@ -1002,6 +1009,20 @@ impl Ctl {
                 f(&u);
             }
         });
+    }
+
+    /// Reads something from the window. The window can only be read on
+    /// Slint's thread: from the runtime's (where async work runs),
+    /// `self.ui.upgrade()` is always None, so a search read its words as
+    /// empty and found nothing. None once the window is gone.
+    async fn read<T: Send + 'static>(&self, f: impl FnOnce(&AppWindow) -> T + Send + 'static) -> Option<T> {
+        let ui = self.ui.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        slint::invoke_from_event_loop(move || {
+            let _ = tx.send(ui.upgrade().map(|u| f(&u)));
+        })
+        .ok()?;
+        rx.await.ok().flatten()
     }
 
     fn spawn(&self, f: impl Future<Output = ()> + Send + 'static) {
@@ -3645,7 +3666,7 @@ impl Ctl {
         let Some(client) = self.mgr.client(account).await else { return };
         let joined = |id: &OwnedRoomId| client.get_room(id).is_some_and(|r| r.state() == matrix_sdk::RoomState::Joined);
         let from = {
-            let exploring = self.ui.upgrade().is_some_and(|u| u.get_exploring());
+            let exploring = self.read(|u| u.get_exploring()).await.unwrap_or(false);
             if exploring { PreviewFrom::Explore } else { PreviewFrom::Room(self.st.lock().unwrap().room.clone()) }
         };
         let show_room = |id: OwnedRoomId| {
@@ -4466,13 +4487,43 @@ impl Ctl {
         let Some((key, room)) = self.current_room().await else { return };
         // The filter above the list: back to each tab's first page.
         if let Some(q) = what.strip_prefix("filter:") {
-            {
+            let filter = {
                 let mut st = self.st.lock().unwrap();
                 let Some(f) = st.files.as_mut().filter(|f| f.key == key) else { return };
                 f.words = find::words(q);
                 f.page = [0; FILE_TABS];
+                f.filter_gen += 1;
+                if f.words.is_empty() {
+                    None
+                } else {
+                    Some(f.filter_gen)
+                }
+            };
+            self.show_files(false);
+            // The filter covers the whole room, not only the files found
+            // so far: it looks further back until the start (or
+            // FILES_FILTER_PAGES pages), stopping when the filter changes.
+            let Some(filter) = filter else { return };
+            let mut asked = 0;
+            loop {
+                let go_on = {
+                    let st = self.st.lock().unwrap();
+                    st.files.as_ref().filter(|f| f.key == key).is_some_and(|f| f.filter_gen == filter && (!f.asked || f.token.is_some()))
+                };
+                if !go_on || asked >= FILES_FILTER_PAGES || self.current().as_ref() != Some(&key) {
+                    break;
+                }
+                self.look_for_files(&key, &room, None, FILES_PAGES_PER_LOOK).await;
+                asked += FILES_PAGES_PER_LOOK;
+                if self.st.lock().unwrap().files_failed.is_some() {
+                    break;
+                }
+                let same = self.st.lock().unwrap().files.as_ref().is_some_and(|f| f.filter_gen == filter);
+                if same {
+                    self.show_files_after_look();
+                }
             }
-            return self.show_files(false);
+            return;
         }
         if let Some((dir, tab)) = what.split_once('-').and_then(|(d, t)| Some((d.to_owned(), t.parse::<usize>().ok().filter(|t| *t < FILE_TABS)?))) {
             let need_more = {
@@ -4531,7 +4582,7 @@ impl Ctl {
             let fresh = what == "load" || st.files.as_ref().is_none_or(|f| f.key != key);
             if fresh {
                 let items: Vec<HistoryItem> = st.messages.get(&key).map(|l| l.iter().filter(|m| is_listed_file(m)).cloned().collect()).unwrap_or_default();
-                st.files = Some(RoomFiles { key: key.clone(), words: Vec::new(), items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new(), walked: Vec::new() });
+                st.files = Some(RoomFiles { key: key.clone(), words: Vec::new(), filter_gen: 0, items, thumbs: HashMap::new(), token: None, asked: false, page: [0; FILE_TABS], on_page: HashSet::new(), walked: Vec::new() });
             }
         }
         // Enough for a first page of Media, the tab that opens first.
@@ -5269,7 +5320,7 @@ impl Ctl {
     /// Opens the room's whole description in a window of its own, with
     /// its formatting (big rooms keep pages of rules there).
     async fn open_topic(&self) {
-        let shown = self.ui.upgrade().map(|u| (u.get_current_room_name().to_string(), u.get_current_room_topic_full().to_string()));
+        let shown = self.read(|u| (u.get_current_room_name().to_string(), u.get_current_room_topic_full().to_string())).await;
         let (name, mut text) = shown.unwrap_or_default();
         if let Some((_, room)) = self.current_room().await {
             let full = whisker_core::rooms::topic(&room).await;
@@ -5909,7 +5960,7 @@ impl Ctl {
                 let ids: Vec<OwnedEventId> = self.st.lock().unwrap().checked.iter().cloned().collect();
                 // Others' messages (ticked to save their pictures) only
                 // where this account may delete them.
-                let others_ok = self.ui.upgrade().is_some_and(|u| u.get_can_delete_others());
+                let others_ok = self.read(|u| u.get_can_delete_others()).await.unwrap_or(false);
                 let me = room.own_user_id().to_owned();
                 let (ids, kept): (Vec<OwnedEventId>, Vec<OwnedEventId>) = ids.into_iter().partition(|id| others_ok || self.find(&key, id.as_str()).is_some_and(|m| m.sender == me));
                 if ids.is_empty() {

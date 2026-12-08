@@ -123,7 +123,7 @@ impl Ctl {
     /// The Bookmark entry on a message: bookmarks it, or takes it away.
     pub(crate) async fn toggle_bookmark(&self, key: &RoomKey, m: &HistoryItem) {
         let (account, room) = (key.0, key.1.as_str());
-        let room_name = self.ui.upgrade().map(|u| u.get_current_room_name().to_string()).unwrap_or_default();
+        let room_name = self.read(|u| u.get_current_room_name().to_string()).await.unwrap_or_default();
         let added = {
             let mut st = self.st.lock().unwrap();
             let list = st.bookmarks.entry(account).or_default();
@@ -184,7 +184,7 @@ impl Ctl {
     /// search (in their text, who sent them or the room's name).
     pub(crate) async fn show_bookmarks(&self) {
         let Some(account) = self.st.lock().unwrap().account else { return };
-        let q = self.ui.upgrade().map(|u| u.get_bookmarks_query().to_lowercase()).unwrap_or_default();
+        let q = self.read(|u| u.get_bookmarks_query().to_lowercase()).await.unwrap_or_default();
         let names: HashMap<String, String> = self.mgr.rooms(account).await.into_iter().filter(|r| !r.invite).map(|r| (r.room_id.to_string(), r.name)).collect();
         let list = self.bookmarks_of(account);
         let items: Vec<BookmarkItem> = bookmarks::shown(&list)

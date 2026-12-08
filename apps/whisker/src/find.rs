@@ -1,14 +1,43 @@
 //! Finding messages in the open room: a slim bar under the room's name
 //! (the magnifier there, or Ctrl+F), never in the way otherwise. It looks
-//! through what's loaded here (also the room's file list), so encrypted
-//! rooms are searched too, and nothing is asked of the server but more
-//! history when you ask to look further back. Every word typed must be
-//! there, in any order; capitals and accents don't matter.
+//! through what's loaded here (also the room's file list), then back
+//! through the room's history by itself (kept apart from the chat), so
+//! encrypted rooms are searched too and the server is asked for nothing
+//! but history. Every word typed must be there, in any order; capitals and
+//! accents don't matter.
 
 use super::*;
 
-/// History pages fetched per "Look further back".
-const FIND_PAGES: usize = 10;
+/// Pages of history (of [`PAGE`] events) find looks through by itself;
+/// each "Look further back" goes as far again.
+const FIND_PAGES: usize = 200;
+/// Most messages find keeps from its look back.
+const FIND_KEEP: usize = 50_000;
+
+/// Find's own look back through the open room's history: kept apart from
+/// the chat (which stays where it is) and kept while the room is open, so
+/// the next words typed are looked for at once.
+pub(crate) struct FindWalk {
+    key: RoomKey,
+    token: Option<String>,
+    asked: bool,
+    items: Vec<HistoryItem>,
+    ids: HashSet<OwnedEventId>,
+    /// How many pages it has looked through, and may.
+    pages: usize,
+    limit: usize,
+    running: bool,
+}
+
+impl FindWalk {
+    fn new(key: RoomKey) -> Self {
+        Self { key, token: None, asked: false, items: Vec::new(), ids: HashSet::new(), pages: 0, limit: FIND_PAGES, running: false }
+    }
+
+    fn at_start(&self) -> bool {
+        self.asked && self.token.is_none()
+    }
+}
 /// Most results listed.
 const MAX_HITS: usize = 200;
 
@@ -90,21 +119,93 @@ pub(crate) fn snippet(words: &[String], m: &HistoryItem) -> String {
 
 impl Ctl {
     /// The words typed in the bar changed.
-    pub(crate) async fn find_search(&self, _q: String) {
-        self.show_find();
+    pub(crate) async fn find_search(&self, q: String) {
+        self.show_find(&q);
+        if !words(&q).is_empty() {
+            self.walk_find().await;
+        }
+    }
+
+    /// Looks back through the room's history for find, up to its limit,
+    /// showing what turns up as it goes. Stops when the bar is emptied
+    /// or closed, or another room opens.
+    async fn walk_find(&self) {
+        let Some((key, room)) = self.current_room().await else { return };
+        {
+            let mut st = self.st.lock().unwrap();
+            let w = st.find_walk.get_or_insert_with(|| FindWalk::new(key.clone()));
+            if w.key != key {
+                *w = FindWalk::new(key.clone());
+            }
+            if w.running || w.at_start() || w.pages >= w.limit {
+                return;
+            }
+            w.running = true;
+        }
+        self.ui(|u| u.set_find_busy(true));
+        let mut since_shown = 0;
+        loop {
+            let token = {
+                let st = self.st.lock().unwrap();
+                match st.find_walk.as_ref().filter(|w| w.key == key) {
+                    Some(w) if !w.at_start() && w.pages < w.limit => w.token.clone(),
+                    _ => break,
+                }
+            };
+            let page = match timeline::history_within(&room, token.clone(), PAGE, 1).await {
+                Ok(page) => page,
+                Err(e) => {
+                    tracing::info!("find couldn't look further back in {}: {e:#}", key.1);
+                    break;
+                }
+            };
+            let done = {
+                let mut st = self.st.lock().unwrap();
+                let Some(w) = st.find_walk.as_mut().filter(|w| w.key == key) else { break };
+                for m in page.items {
+                    if w.items.len() < FIND_KEEP && w.ids.insert(m.event_id.clone()) {
+                        w.items.push(m);
+                    }
+                }
+                w.token = page.older.filter(|t| Some(t) != token.as_ref());
+                w.asked = true;
+                w.pages += 1;
+                w.at_start() || w.pages >= w.limit
+            };
+            since_shown += 1;
+            if since_shown >= 4 || done {
+                since_shown = 0;
+                let q = self.read(|u| if u.get_find_open() { u.get_find_query().to_string() } else { String::new() }).await.unwrap_or_default();
+                if words(&q).is_empty() || self.current().as_ref() != Some(&key) {
+                    break;
+                }
+                self.show_find(&q);
+            }
+            if done {
+                break;
+            }
+        }
+        if let Some(w) = self.st.lock().unwrap().find_walk.as_mut().filter(|w| w.key == key) {
+            w.running = false;
+        }
+        self.ui(|u| u.set_find_busy(false));
+        let q = self.read(|u| u.get_find_query().to_string()).await.unwrap_or_default();
+        self.show_find(&q);
     }
 
     /// Lists what matches in the open room, newest first.
-    pub(crate) fn show_find(&self) {
+    pub(crate) fn show_find(&self, q: &str) {
         let Some(key) = self.current() else { return };
-        let q = self.ui.upgrade().map(|u| u.get_find_query().to_string()).unwrap_or_default();
-        let words = words(&q);
+        let words = words(q);
         let (hits, total, more, oldest) = {
             let st = self.st.lock().unwrap();
             let mut seen = HashSet::new();
             let loaded = st.messages.get(&key).into_iter().flatten();
             let files = st.files.as_ref().filter(|f| f.key == key).into_iter().flat_map(|f| f.items.iter());
+            let walk = st.find_walk.as_ref().filter(|w| w.key == key);
+            let walked = walk.into_iter().flat_map(|w| w.items.iter());
             let mut hits: Vec<&HistoryItem> = loaded
+                .chain(walked)
                 .chain(files)
                 .filter(|m| !m.notice && !m.dev_only && !m.is_hidden_event() && !timeline::is_undecryptable(&m.body))
                 .filter(|m| seen.insert(m.event_id.clone()))
@@ -112,8 +213,11 @@ impl Ctl {
                 .collect();
             hits.sort_by_key(|m| std::cmp::Reverse(m.ts));
             let total = hits.len();
-            let oldest = st.messages.get(&key).and_then(|l| l.iter().map(|m| m.ts).min());
-            let more = matches!(st.older.get(&key), Some(Some(_)));
+            let oldest = st.messages.get(&key).into_iter().flatten().chain(walk.into_iter().flat_map(|w| w.items.iter())).map(|m| m.ts).min();
+            let more = match walk {
+                Some(w) => !w.at_start(),
+                None => matches!(st.older.get(&key), Some(Some(_))),
+            };
             let rows: Vec<(String, String, String, String)> = hits
                 .into_iter()
                 .take(MAX_HITS)
@@ -145,17 +249,18 @@ impl Ctl {
         });
     }
 
-    /// "Look further back": a few more pages of the room's history.
+    /// "Look further back": as far again through the room's history.
     pub(crate) async fn find_older(&self) {
-        let Some((key, room)) = self.current_room().await else { return };
-        self.ui(|u| u.set_find_busy(true));
-        for _ in 0..FIND_PAGES {
-            if self.current().as_ref() != Some(&key) || !matches!(self.older_page(&key, &room).await, Ok(true)) {
-                break;
+        let Some(key) = self.current() else { return };
+        {
+            let mut st = self.st.lock().unwrap();
+            let w = st.find_walk.get_or_insert_with(|| FindWalk::new(key.clone()));
+            if w.key != key {
+                *w = FindWalk::new(key.clone());
             }
+            w.limit = w.pages + FIND_PAGES;
         }
-        self.ui(|u| u.set_find_busy(false));
-        self.show_find();
+        self.walk_find().await;
     }
 
     /// A result clicked: the chat goes to it.

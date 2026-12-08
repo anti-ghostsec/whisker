@@ -8398,6 +8398,16 @@ impl Ctl {
         }
     }
 
+    fn set_boxes_on_tap(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.boxes_on_tap = on;
+        let _ = st.save(self.mgr.data_dir());
+        drop(st);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_boxes_on_tap(on);
+        }
+    }
+
     fn set_utc_times(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.utc_times = on;
@@ -10242,6 +10252,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_show_events(prefs.show_events);
     ui.global::<Prefs>().set_show_hidden(prefs.show_hidden);
     ui.global::<Prefs>().set_collapse_notices(prefs.collapse_notices);
+    ui.global::<Prefs>().set_boxes_on_tap(prefs.boxes_on_tap);
     ui.global::<Prefs>().set_allow_screenshots(prefs.allow_screenshots);
     ui.global::<Prefs>().set_utc_times(prefs.utc_times);
     UTC_TIMES.store(prefs.utc_times, std::sync::atomic::Ordering::Relaxed);
@@ -10675,6 +10686,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_set_collapse_notices(move |b| c.set_collapse_notices(b));
+        let c = ctl.clone();
+        ui.on_set_boxes_on_tap(move |b| c.set_boxes_on_tap(b));
     }
     {
         let c = ctl.clone();

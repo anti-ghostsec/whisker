@@ -126,6 +126,10 @@ export global Prefs {
     in-out property <bool> show-hidden: false;
     // Bot and server notices (m.notice) folded to one line, opened by a click.
     in-out property <bool> collapse-notices: false;
+    // Messages' checkboxes hidden until a message is tapped: then only that
+    // one's shows (and any ticked ones stay). `box-for`: the message tapped.
+    in-out property <bool> boxes-on-tap: false;
+    in-out property <string> box-for;
     // Android: screenshots, screen recording and the recent-apps picture
     // show Whisker (off: they're blank).
     in-out property <bool> allow-screenshots: false;

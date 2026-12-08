@@ -1112,6 +1112,7 @@ component MessageRow inherits Rectangle {
         if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
             root.held = false;
             root.pressing = true;
+            Prefs.box-for = root.item.id;
         } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
             root.pressing = false;
         }
@@ -1790,7 +1791,8 @@ component MessageRow inherits Rectangle {
     property <length> box-size: Prefs.touch ? 20px : 14px;
     property <length> box-hit: Prefs.touch ? 40px : 22px;
     Rectangle {
-        visible: !root.item.notice && (root.item.mine || root.can-delete-others || (root.item.media > 0 && root.item.media < 5));
+        visible: !root.item.notice && (root.item.mine || root.can-delete-others || (root.item.media > 0 && root.item.media < 5))
+            && (!Prefs.boxes-on-tap || root.item.checked || Prefs.box-for == root.item.id);
         // Clear of the scroll bar along the right edge.
         x: root.width - root.box-hit - 16px;
         y: (root.item.first ? (Prefs.touch ? 8px : 12px) : 0px) + (Prefs.touch ? 0px : 4px) - (root.box-hit - root.box-size) / 2;
@@ -3116,6 +3118,7 @@ export component AppWindow inherits Window {
     callback set-show-events(bool);
     callback set-show-hidden(bool);
     callback set-collapse-notices(bool);
+    callback set-boxes-on-tap(bool);
     callback set-allow-screenshots(bool);
     callback set-utc-times(bool);
     callback set-typst(bool);
@@ -5039,6 +5042,7 @@ export component AppWindow inherits Window {
             set-show-events(b) => { root.set-show-events(b); }
             set-show-hidden(b) => { root.set-show-hidden(b); }
             set-collapse-notices(b) => { root.set-collapse-notices(b); }
+            set-boxes-on-tap(b) => { root.set-boxes-on-tap(b); }
             set-allow-screenshots(b) => { root.set-allow-screenshots(b); }
             set-utc-times(b) => { root.set-utc-times(b); }
             set-typst(b) => { root.set-typst(b); }

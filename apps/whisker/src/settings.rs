@@ -57,6 +57,9 @@ pub struct AppSettings {
     /// Fold bot and server notices (m.notice) to their first line.
     #[serde(default)]
     pub collapse_notices: bool,
+    /// Messages' checkboxes shown only on the message tapped (and ticked ones).
+    #[serde(default)]
+    pub boxes_on_tap: bool,
     /// Android: let screenshots, screen recording and the recent-apps
     /// picture show Whisker (off: the screen stays blank in all of them).
     #[serde(default)]

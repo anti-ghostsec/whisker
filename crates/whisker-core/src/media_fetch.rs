@@ -1049,6 +1049,37 @@ mod tests {
         assert!(is_too_large(&e), "{e}");
     }
 
+    /// A preview the server can't make (as with some servers and another
+    /// server's pictures), or one that isn't a picture, is made from the
+    /// picture itself.
+    #[tokio::test]
+    async fn a_failed_preview_uses_the_picture() {
+        let mock = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let png = {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(2, 2).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        Mock::given(path_regex("^/_matrix/client/v1/media/thumbnail/matrix.org/gone"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({"errcode": "M_NOT_FOUND", "error": "Not found"})))
+            .mount(mock.server())
+            .await;
+        Mock::given(path_regex("^/_matrix/client/v1/media/thumbnail/matrix.org/junk"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(b"{}".to_vec(), "application/json"))
+            .mount(mock.server())
+            .await;
+        Mock::given(path_regex("^/_matrix/client/v1/media/download/matrix.org/"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(png.clone(), "image/png"))
+            .mount(mock.server())
+            .await;
+        let client = mock.client_builder().build().await;
+        client.set_media_fetcher(std::sync::Arc::new(WithFallback::default())).await;
+        for id in ["gone", "junk"] {
+            let got = crate::timeline::download(&client, &MediaSource::Plain(OwnedMxcUri::from(format!("mxc://matrix.org/{id}"))), Some(320)).await.unwrap();
+            assert_eq!(got, png, "{id}");
+        }
+    }
+
     /// A rate-limited request waits as long as the server asks, then gets
     /// the file, instead of failing the preview.
     #[tokio::test]

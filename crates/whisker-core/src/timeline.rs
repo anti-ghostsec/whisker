@@ -1289,8 +1289,26 @@ pub async fn download(client: &Client, source: &MediaSource, thumb: Option<u32>)
         (MediaSource::Plain(_), Some(px)) => MediaFormat::Thumbnail(MediaThumbnailSettings::new(UInt::from(px), UInt::from(px))),
         _ => MediaFormat::File,
     };
+    let thumbnail = matches!(format, MediaFormat::Thumbnail(_));
     let req = MediaRequestParameters { source: source.clone(), format };
-    let bytes = client.media().get_media_content(&req, true).await?;
+    let bytes = match client.media().get_media_content(&req, true).await {
+        Ok(b) => b,
+        // The server couldn't make a small copy (some can't for another
+        // server's files, matrix.org's among them, though they pass the file
+        // itself on): the picture itself, made small here.
+        Err(e) if thumbnail => {
+            tracing::info!("no small copy from the server ({e:#}); fetching the picture itself");
+            return Box::pin(download(client, source, None)).await;
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // A "small copy" that isn't a picture (an error page, an empty body):
+    // forgotten, and the picture itself fetched instead.
+    if thumbnail && !looks_like_picture(&bytes) && unwrap_multipart(&bytes).is_none_or(|b| !looks_like_picture(&b)) {
+        tracing::info!("the server's small copy isn't a picture ({} bytes); fetching the picture itself", bytes.len());
+        let _ = client.media().remove_media_content(&req).await;
+        return Box::pin(download(client, source, None)).await;
+    }
     // Some servers pass on what another server sent them over federation as
     // it came: a multipart/mixed body (a JSON part, then the file). The file
     // is taken out of it, and the copy cached as it came is replaced.
@@ -1304,6 +1322,11 @@ pub async fn download(client: &Client, source: &MediaSource, thumb: Option<u32>)
         return Ok(inner);
     }
     Ok(bytes)
+}
+
+/// Whether `bytes` start like a picture file this app can show.
+fn looks_like_picture(bytes: &[u8]) -> bool {
+    image::guess_format(bytes).is_ok() || crate::avif::is_avif(bytes) || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml")
 }
 
 /// The file in a multipart/mixed body, as servers send media to each other

@@ -14,7 +14,14 @@ use std::ptr::NonNull;
 
 /// Whether `bytes` look like an AVIF file (its `ftyp` box names AVIF).
 pub fn is_avif(bytes: &[u8]) -> bool {
-    bytes.get(4..8) == Some(b"ftyp") && bytes.get(8..12).is_some_and(|b| b == b"avif" || b == b"avis")
+    // The main brand, or one of the brands it says it also fits: some
+    // cameras and converters write `mif1` or `heic`-style main brands and
+    // list `avif` after them.
+    if bytes.get(4..8) != Some(b"ftyp") {
+        return false;
+    }
+    let size = bytes.get(0..4).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).clamp(16, 256).min(bytes.len());
+    std::iter::once(8).chain((16..size).step_by(4)).filter_map(|i| bytes.get(i..i + 4)).any(|b| b == b"avif" || b == b"avis")
 }
 
 /// The picture, as RGBA. `max_pixels`: bigger pictures are refused before
@@ -256,6 +263,8 @@ mod tests {
     fn tells_avif_apart() {
         assert!(super::is_avif(b"\0\0\0\x1cftypavif\0\0\0\0"));
         assert!(!super::is_avif(b"RIFF\0\0\0\0WEBPVP8 "));
+        assert!(super::is_avif(b"\0\0\0\x18ftypmif1\0\0\0\0mif1avif"));
+        assert!(!super::is_avif(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic"));
     }
 
     #[test]

@@ -521,7 +521,7 @@ fn decode_within(bytes: &[u8], max_w: u32, max_h: u32, square: bool, big: bool) 
     reader.limits(limits);
     let format = reader.format();
     // AVIF, which the image crate can't read on its own.
-    if format.is_none() && whisker_core::avif::is_avif(bytes) {
+    if format == Some(image::ImageFormat::Avif) || whisker_core::avif::is_avif(bytes) {
         let max_pixels = if big { BIG_PICTURE_ALLOC } else { 256 * 1024 * 1024 } / 4;
         let img = whisker_core::avif::decode(bytes, max_pixels).map_err(|e| format!("its AVIF data couldn't be read ({e:#})"))?;
         return Ok(finish(image::DynamicImage::ImageRgba8(img), max_w, max_h, square));
@@ -10952,6 +10952,22 @@ async fn clear_rights(room: &matrix_sdk::Room) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AVIF files go to Whisker's own decoder even though the image crate
+    /// knows the format by name (it says "not supported" when asked to
+    /// decode one): `AVIF_SAMPLES` names a folder of them.
+    #[test]
+    #[ignore]
+    fn avif_pictures_show() {
+        let dir = std::path::PathBuf::from(std::env::var("AVIF_SAMPLES").unwrap());
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "avif") {
+                let px = decode_within(&std::fs::read(&path).unwrap(), 400, 400, false, false);
+                assert!(px.is_ok(), "{}: {:?}", path.display(), px.err());
+            }
+        }
+    }
 
     /// The window of drawn rows: the newest `shown` by default, ending at
     /// `end` once scrolled back, and back to following the newest when

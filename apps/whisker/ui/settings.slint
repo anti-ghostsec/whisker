@@ -1275,10 +1275,17 @@ component AccountPage inherits VerticalLayout {
     property <string> rules-text: account.style-rules;
     property <string> try-text: "hey, I'm gonna be late tomorrow lol! is that ok?";
     spacing: 14px;
+    // The saved rules last shown: when they change (a template picked),
+    // the box shows them too, unless you'd edited it.
+    property <string> rules-seen;
     changed account => {
         if root.rules-for != root.account.id {
             root.rules-for = root.account.id;
             root.rules-text = root.account.style-rules;
+            root.rules-seen = root.account.style-rules;
+        } else if root.account.style-rules != root.rules-seen {
+            if root.rules-text == root.rules-seen { root.rules-text = root.account.style-rules; }
+            root.rules-seen = root.account.style-rules;
         }
         if root.account.is-agent && root.tab == "writing" { root.tab = "profile"; }
     }
@@ -1360,10 +1367,15 @@ component AccountPage inherits VerticalLayout {
             alignment: start;
             spacing: 8px;
             if root.account.style-mode == 2: Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
-            Btn { text: "Furry style"; clicked => { root.profile-edit("writing", root.account.id, "furry-style\n"); } }
+        }
+        StylePick {
+            label: "Start from a template";
+            model: ["Pick one", "Furry (Awroof, oki, :3, xD)", "Gen Z (fr, ngl, bet, 💀)", "Gen Alpha (wsg, sigma, sus, 💀)", "Millennial (😂, yasss, omg)", "Boomer (Okay. Talk soon. :-)"];
+            index: 0;
+            picked(i) => { if i > 0 { root.profile-edit("writing", root.account.id, "template\n" + (i - 1)); } }
         }
         Text {
-            text: "Furry style: hi → Awroof, ok → oki, little → lil, aww → naww, :) → :3, and xD for laughs. Change any of it below.";
+            text: "A template sets this account's words and habits, and puts its slang in Your own rules (between its # lines). Change any of it after.";
             font-size: 11px; color: Theme.muted; wrap: word-wrap;
         }
     }

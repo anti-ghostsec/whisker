@@ -462,6 +462,62 @@ pub const WORD_FAMILIES: &[(&str, &str, &[&str])] = &[
     ("aww", "Says aww as", &["aww", "naww", "awww"]),
 ];
 
+/// Styles to start from, picked in an account's Writing style tab.
+pub const TEMPLATES: [&str; 5] = ["Furry", "Gen Z", "Gen Alpha", "Millennial", "Boomer"];
+
+/// Template `i`'s style and its slang, as rules ("what > how | or so").
+pub fn template(i: usize) -> Option<(Style, &'static str)> {
+    let rules = |list: &[(&str, &str)]| list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect::<std::collections::BTreeMap<_, _>>();
+    Some(match i {
+        0 => (Style::furry(), ""),
+        1 => (
+            Style { all_lower: true, lowercase: true, laugh: Some("lmao".to_owned()), picks: rules(&[("you", "u"), ("though", "tho"), ("people", "ppl")]), ..Style::PLAIN },
+            "really > fr\nfor real > fr\nhonestly > ngl\nto be honest > tbh\nlol > 💀 | 😭 | lmao\nhaha > 😭 | lmaooo\nok > bet\nokay > bet\ncool > fire | valid\ngreat > fire\namazing > fire | elite\nfunny > sending me\nvery > so",
+        ),
+        2 => (
+            Style { all_lower: true, lowercase: true, no_apostrophes: true, ..Style::PLAIN },
+            "lol > 💀\nhaha > 💀\nhi > wsg\nhey > wsg\nhello > wsg\ncool > sigma | goated\ngreat > goated | bussin\ngood > bussin\namazing > goated\nreally > fr fr\nfor real > fr fr\nok > bet\nokay > bet\ncrazy > skibidi | delulu\nweird > sus\nsuspicious > sus\nembarrassing > cringe\ncharm > rizz",
+        ),
+        3 => (
+            Style { laugh: Some("lol".to_owned()), emoji: true, picks: rules(&[("omg", "omg")]), ..Style::PLAIN },
+            "lol > 😂 | lol\nhaha > 😂 | haha\nfunny > hilarious\nyes > yasss | yes\ncongratulations > congrats 🎉\namazing > literally amazing",
+        ),
+        4 => (
+            Style { full_stop: true, nose: true, ok: Some("okay".to_owned()), thanks: Some("thank you".to_owned()), laugh: Some("haha".to_owned()), ..Style::PLAIN },
+            "lol > LOL\nbye > bye for now\nsee you > talk soon\nthanks > thank you very much",
+        ),
+        _ => return None,
+    })
+}
+
+/// The account's rules with template `name`'s block put in place of any
+/// earlier template's (the lines between "# template:" and "# end of
+/// template"); its own lines stay as they are.
+pub fn with_template_rules(words: &str, name: &str, rules: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in words.lines() {
+        if line.starts_with("# template:") {
+            inside = true;
+        } else if inside && line.starts_with("# end of template") {
+            inside = false;
+        } else if !inside {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let mut text = out.join("\n");
+    if !rules.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("# template: {name} (picking another template changes these lines; yours outside them stay)\n{rules}\n# end of template"));
+    }
+    text
+}
+
 /// Words only the furry style uses: Shuffle never picks them.
 const FURRY_ONLY: [&str; 2] = ["awroof", "oki"];
 
@@ -633,13 +689,14 @@ fn plain(text: &str, fix: bool, unify: bool, style: &Style, own: &Words, first: 
     let trail = gap;
     let mut words: Vec<String> = pieces
         .iter()
-        .map(|p| match unify.then(|| emoticon(p).or_else(|| CANON_SMILEYS.iter().find(|s| **s == p.as_str()).copied())).flatten() {
+        .enumerate()
+        .map(|(i, p)| match unify.then(|| emoticon(p).or_else(|| CANON_SMILEYS.iter().find(|s| **s == p.as_str()).copied())).flatten() {
             Some(e) if style.furry && matches!(e, ":)" | ";)" | ":D" | ":P") => furry_face(e).to_owned(),
             Some(e) if style.emoji => smiley_emoji(e).to_owned(),
             Some(e) if style.nose => format!("{}-{}", &e[..1], &e[1..]),
             Some(e) => e.to_owned(),
             None if untouchable(p) => p.clone(),
-            None => piece(p, fix, unify, style, own, pieces.len() == 1),
+            None => piece(p, fix, unify, style, own, pieces.len() == 1, first && i == 0),
         })
         .collect();
     if unify {
@@ -789,7 +846,8 @@ fn core(p: &str) -> (String, String, String) {
     (p[..start].to_owned(), p[start..end].to_owned(), p[end..].to_owned())
 }
 
-fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bool) -> String {
+/// `single`: the whole message; `opening`: its first word.
+fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bool, opening: bool) -> String {
     let p = if fix { apostrophes(p) } else { p.to_owned() };
     let (before, word, after) = core(&p);
     if word.is_empty() || word.contains(['"']) {
@@ -839,7 +897,9 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bo
     // The account's own "okay", "thx", "yep"…
     let canon = found.map_or(lower.as_str(), |(_, to)| to);
     // "no" in "no time" isn't the answer "no": only one on its own.
-    let alone = single || !after.is_empty() || lower != canon || family(canon).is_none_or(|(k, _, _)| !ALONE_ONLY.contains(k));
+    // A greeting opening the message ("hi lol", "bye all") is one; "no"
+    // opening it often isn't ("no problem").
+    let alone = single || !after.is_empty() || lower != canon || (opening && canon != "no") || family(canon).is_none_or(|(k, _, _)| !ALONE_ONLY.contains(k));
     if unify && alone && let Some(v) = voiced(style, canon) {
         return format!("{before}{}{after}", same_case(&word, v));
     }
@@ -1113,7 +1173,7 @@ fn calm_punctuation(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Style, Words, tidy};
+    use super::{Style, TEMPLATES, Words, template, tidy, with_template_rules};
 
     fn tidy_(text: &str, fix: bool, style: Option<&Style>) -> String {
         tidy(text, fix, style, &Words::default())
@@ -1244,7 +1304,7 @@ mod tests {
         assert_eq!(t("no, thanks"), "Nah, thanks");
         // "no" that isn't an answer stays.
         assert_eq!(t("there's no time"), "There's no time");
-        assert_eq!(t("hi there"), "Hi there");
+        assert_eq!(t("hi there"), "Heya there");
         let quiet = Style { all_lower: true, no_apostrophes: true, no_question: true, ..Style::PLAIN };
         assert_eq!(tidy_("I don't know, IS IT? https://x.org/It's", false, Some(&quiet)), "i dont know, is it? https://x.org/It's");
         assert_eq!(tidy_("Is it ok?", false, Some(&quiet)), "is it ok");
@@ -1297,6 +1357,31 @@ mod tests {
             let r = Style::random();
             assert!(!r.furry && r.ok.as_deref() != Some("oki") && r.picks.get("hi").map(String::as_str) != Some("awroof"));
         }
+    }
+
+    #[test]
+    fn templates() {
+        let words = |i: usize| {
+            let (style, rules) = template(i).unwrap();
+            (style, Words::parse(&with_template_rules("", TEMPLATES[i], rules)))
+        };
+        let (f, fw) = words(0);
+        assert!(["Awroof xD"].contains(&tidy("hi lol", false, Some(&f), &fw).as_str()));
+        assert_eq!(tidy("bye all", false, Some(&f), &fw), "Bye all");
+        let (z, zw) = words(1);
+        assert_eq!(tidy("Honestly that was really great", false, Some(&z), &zw), "ngl that was fr fire");
+        let (a, aw) = words(2);
+        assert_eq!(tidy("Hey, that's weird", false, Some(&a), &aw), "wsg, thats sus");
+        let (m, mw) = words(3);
+        assert!(["That's hilarious 😂", "That's hilarious lol"].contains(&tidy("that's funny lol", false, Some(&m), &mw).as_str()));
+        let (b, bw) = words(4);
+        assert_eq!(tidy("ok see you", false, Some(&b), &bw), "Okay talk soon.");
+        // Picking another template swaps its block only.
+        let mine = "so > anyways";
+        let once = with_template_rules(mine, "Gen Z", template(1).unwrap().1);
+        let twice = with_template_rules(&once, "Boomer", template(4).unwrap().1);
+        assert!(twice.starts_with("so > anyways\n\n# template: Boomer") && !twice.contains("fr") && twice.ends_with("# end of template"));
+        assert_eq!(with_template_rules(&twice, "Furry", ""), mine);
     }
 
     #[test]

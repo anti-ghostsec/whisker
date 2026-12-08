@@ -263,7 +263,8 @@ impl Ctl {
     /// switch ("lower", "stop", "uk", "nose", "emoji", "ellipsis", "calm",
     /// "all-lower", "no-apostrophes", "loud", "no-question", "furry": "1"/"0"),
     /// "rules" (its own word list), "shuffle" (new habits at random) or
-    /// "furry-style" (the furry style, and the account writes in it).
+    /// "template" (an index in `TEMPLATES`: its style, and its slang among
+    /// the rules; the account writes in it).
     pub(crate) async fn set_account_writing(&self, id: String, what: String, value: String) {
         use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, WORD_FAMILIES, YESES};
         let Ok(id) = id.parse::<AccountId>() else { return };
@@ -295,7 +296,11 @@ impl Ctl {
                 "loud" => own.loud = on,
                 "no-question" => own.no_question = on,
                 "shuffle" => *own = Style::random(),
-                "furry-style" => *own = Style::furry(),
+                "template" => {
+                    if let Some((style, _)) = value.parse::<usize>().ok().and_then(crate::writing::template) {
+                        *own = style;
+                    }
+                }
                 "furry" => own.furry = on,
                 key => {
                     let Some((k, _, choices)) = WORD_FAMILIES.iter().find(|(k, _, _)| *k == key) else { return };
@@ -305,9 +310,14 @@ impl Ctl {
                     };
                 }
             }
-            // The furry style is a style of its own.
-            if what == "furry-style" {
+            // A template is a style of its own, with its slang among the
+            // account's rules.
+            if what == "template"
+                && let Some(i) = value.parse::<usize>().ok()
+                && let Some((_, rules)) = crate::writing::template(i)
+            {
                 w.mode = 2;
+                w.words = crate::writing::with_template_rules(&w.words, crate::writing::TEMPLATES[i], rules);
             }
             w.clone()
         };

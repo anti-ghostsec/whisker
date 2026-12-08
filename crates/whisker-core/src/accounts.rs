@@ -1487,10 +1487,13 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // only look again when the server says a list changed; one such
             // notice missed and a device stays left out of every key sent
             // from here (or another app's device list stays one short) until
-            // that person's devices change again. Once at start, then every
-            // half hour: one batched keys query.
+            // that person's devices change again. Five minutes after start,
+            // then every hour: one batched keys query. Not at start: the SDK
+            // sends it inside the sync loop, so the first sync (the room
+            // list, a room's messages) waited for everyone's devices.
             let fresh_client = sync_client.clone();
             let _fresh = AbortOnDrop(tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
                 loop {
                     if let Some(m) = fresh_client.olm_machine_for_testing().await.as_ref()
                         && let Err(e) = m.mark_all_tracked_users_as_dirty().await
@@ -1502,7 +1505,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     // announced in rooms to set that off any more).
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     crate::secure::catch_up_all(&fresh_client).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(29 * 60)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(59 * 60)).await;
                 }
             }));
             // Lazy-load members: the first sync of a big account stays small and fast.

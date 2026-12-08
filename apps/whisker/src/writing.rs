@@ -238,6 +238,11 @@ const SPELLING: &[(&str, &str)] = &[
     ("judgement", "judgment"),
 ];
 
+/// US words in [`SPELLING`] that also mean something else ("check that",
+/// "I tire", "a gas meter", "a computer program"): a British style leaves
+/// them as typed, though "cheque" is still evened out to "check".
+const NOT_BRITISH: [&str; 6] = ["check", "tire", "meter", "meters", "license", "program"];
+
 /// Two-word ones: (first, second, plain form).
 const UNIFY_PAIRS: &[(&str, &str, &str)] = &[
     ("you", "guys", "you all"),
@@ -768,7 +773,7 @@ fn piece(p: &str, fix: bool, unify: bool, style: &Style, own: &Words, single: bo
     let lower = word.to_lowercase().replace('\u{2019}', "'");
     // A capital letter on its own ("vitamin K", "plan R") isn't chat shorthand.
     let unify = unify && !(word.chars().count() == 1 && word.chars().all(char::is_uppercase));
-    let spelling = || SPELLING.iter().find_map(|&(uk, us)| if style.british { (lower == us).then_some((us, uk)) } else { (lower == uk).then_some((uk, us)) });
+    let spelling = || SPELLING.iter().find_map(|&(uk, us)| if style.british { (lower == us && !NOT_BRITISH.contains(&us)).then_some((us, uk)) } else { (lower == uk).then_some((uk, us)) });
     let found = fix
         .then(|| FIXES.iter().find(|(a, _)| *a == lower).copied())
         .flatten()
@@ -1167,6 +1172,14 @@ mod tests {
         let loud = Style { loud: true, ..Style::PLAIN };
         assert_eq!(tidy_("great! really?", false, Some(&loud)), "Great!! Really??");
         assert_eq!(tidy_("what?!", false, Some(&loud)), "What?!");
+    }
+
+    #[test]
+    fn british_leaves_words_with_other_meanings() {
+        let uk = Style { british: true, ..Style::PLAIN };
+        assert_eq!(tidy_("check that file, the color program", false, Some(&uk)), "Check that file, the colour program");
+        assert_eq!(tidy_("I tire of the meter", false, Some(&uk)), "I tire of the meter");
+        assert_eq!(tidy_("a cheque", false, Some(&Style::PLAIN)), "A check");
     }
 
     #[test]

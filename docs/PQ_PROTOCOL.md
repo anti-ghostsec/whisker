@@ -91,11 +91,39 @@ fields. It sends at most one event per room, and rarely more than three per
 
 ```
 type: org.whisker.pq.device    (Megolm-encrypted room event)
-content: { "v": 1, "device_id": "ABCDEFGH", "key": "<base64 public key>" }
+content: { "v": 1, "device_id": "ABCDEFGH", "key": "<base64 public key>",
+           "ts": <ms>, "pq_signature": "<base64>" }   (last two: when the device has the identity)
 ```
 
 Accept it only when Megolm's encryption info names that sender and device,
-with checks 3 to 7 above. Timestamps never decide between two keys.
+with checks 3 to 7 above. Timestamps never decide between two keys. Once
+the sender's post-quantum identity is pinned (below), also require
+`pq_signature` to be that identity's signature over the device's entry
+(same message as for a published one, with this `ts`), unless the key is
+one you already knew for that device.
+
+### Asking a device for its key directly
+
+Some servers refuse other servers' profile lookups (for privacy), so a
+member's published key can't be read from yours, and since publishing
+worked, their device never says it in a room either. When a member's
+profile gives nothing and you know no key of theirs in a room, send their
+cross-signed devices (at most once every 6 hours per member and room):
+
+```
+type: org.whisker.pq.key_request   (Olm-encrypted, via /sendToDevice)
+content: { "v": 1, "room_id": "!room:server", "device_id": "<your device>",
+           "published": <your published entry, as in the profile>,
+           "identity": "<base64 identity key>" }   (identity: when you have one)
+```
+
+The device answers with the same content (its own `device_id`,
+`published`, `identity`) as `org.whisker.pq.key_offer`, to the asking
+device only. Either message is used only if Olm says `device_id` sent it,
+that device is cross-signed by its owner (check 4), its owner is trusted
+(check 6) and joined or invited to the room, and `published` passes checks
+1 to 3 and 7 and the identity rules below. Then learn the key for that
+room and hand the device the secrets it's owed.
 
 ### The account's post-quantum identity
 
@@ -128,7 +156,11 @@ pair (FIPS 204), shared by the account's devices.
   `ts` (as a decimal), joined with the byte 0x1f.
 - **Checking:** pin each user's identity key the first time you see it,
   like their master key (check 6). A different one later counts only if
-  you've verified the user since. **Once a user's identity is pinned,
+  you've verified the user, **and** it came straight from one of their
+  cross-signed devices over Olm (in a request or key message, section 2
+  and above), never from the profile alone: the server keeps the profile,
+  and Matrix verification vouches for the Ed25519 master key, not this
+  one. **Once a user's identity is pinned,
   accept a published entry only if it's signed by that identity, or its
   key is one you already knew for that device** (devices from before the
   identity keep working). An entry that fails this gets nothing until that

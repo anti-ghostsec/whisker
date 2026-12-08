@@ -562,7 +562,16 @@ pub async fn announce(room: &Room) -> Result<()> {
         k.public_key()
     };
     let device = room.client().device_id().context("not logged in")?.to_string();
-    let content = json!({ "v": pq::VERSION, "device_id": device, "key": B64.encode(key) });
+    let mut content = json!({ "v": pq::VERSION, "device_id": device, "key": B64.encode(&key) });
+    // Vouched for by the account's post-quantum identity too, when this
+    // device has it: others who pinned it take the key only then.
+    if let Some((user, _)) = me(&room.client()) {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        if let Some(sig) = ring.keys.lock().unwrap().sign_device(&user, &device, &B64.encode(&key), ts) {
+            content["ts"] = json!(ts);
+            content["pq_signature"] = json!(sig);
+        }
+    }
     if let Err(e) = send_control(room, pq::DEVICE_TYPE, content, ANNOUNCE_BUDGET).await {
         ring.keys.lock().unwrap().set_announced(room_id, false);
         return Err(e);
@@ -784,6 +793,10 @@ pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events:
     let Ok(v) = serde_json::from_str::<Value>(raw.json().get()) else { return };
     if v["type"].as_str() == Some(pq::REQUEST_TYPE) {
         answer(client, &v, info).await;
+        return;
+    }
+    if let Some(t @ (pq::KEY_REQUEST_TYPE | pq::KEY_OFFER_TYPE)) = v["type"].as_str() {
+        take_key(client, &v, info, t == pq::KEY_REQUEST_TYPE).await;
         return;
     }
     if v["type"].as_str() == Some(IDENTITY_SECRET) {
@@ -1411,6 +1424,20 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
                 tracing::warn!("a post-quantum key in {room_id} from {sender}, whose identity changed unverified; not used");
                 return Taken::Used;
             }
+            // Someone whose post-quantum identity is pinned: a key said in a
+            // room counts only signed by it (or already known), as a
+            // published one.
+            let pin = ring.keys.lock().unwrap().identity_pin(sender);
+            if let Some(pin) = pin {
+                let signed = match (content["pq_signature"].as_str(), content["ts"].as_u64()) {
+                    (Some(sig), Some(at)) => pq::device_signed(&pin, sig, sender, device, key, at),
+                    _ => false,
+                };
+                if !signed && !ring.keys.lock().unwrap().knows_device(&pq::device_name(sender, device), key) {
+                    tracing::info!("a post-quantum key in {room_id} said to be {sender}'s {device} isn't signed by their post-quantum identity; not used");
+                    return Taken::Used;
+                }
+            }
             let new = ring.keys.lock().unwrap().learn_key(room_id, sender, device, key, ts);
             match new {
                 Ok(_) => {
@@ -1536,7 +1563,7 @@ pub async fn left_out(room: &Room) -> Result<Vec<(String, String, String)>> {
             } else if !dev.is_cross_signed_by_owner() {
                 "they haven't verified this device"
             } else if !known.contains_key(&name) {
-                "its post-quantum key hasn't reached you (their profile couldn't be read from your server, and it hasn't asked you for a key yet), or it isn't on Whisker"
+                "its post-quantum key hasn't reached you yet: their profile couldn't be read from your server, so their devices were asked for it directly (it comes once one of them is online), or it isn't on Whisker"
             } else {
                 continue;
             };
@@ -1758,7 +1785,7 @@ async fn published_of(client: &Client, user: &UserId) -> Vec<(String, String, u6
         }
     }
     let identity = value.get(IDENTITY_ENTRY).and_then(|i| i["key"].as_str()).map(str::to_owned);
-    let out = with_identity(client, user, identity, out).await;
+    let out = with_identity(client, user, identity, false, out).await;
     let misses = if out.is_empty() { misses.saturating_add(1) } else { 0 };
     PUBLISHED.lock().unwrap().insert(user.to_string(), (std::time::Instant::now(), out.clone(), misses));
     out
@@ -1788,17 +1815,18 @@ fn checked_entry(user: &UserId, device: &str, entry: &Value, devices: &matrix_sd
 /// A device's key that came with its own request for a secret (Olm says
 /// that device sent it): learned in `room` as a published one would be,
 /// with the same checks.
-async fn learn_offered(room: &Room, ring: &Ring, user: &UserId, device: &str, entry: &Value, identity: Option<&str>) {
+async fn learn_offered(room: &Room, ring: &Ring, user: &UserId, device: &str, entry: &Value, identity: Option<&str>) -> bool {
     let client = room.client();
-    let Ok(devices) = client.encryption().get_user_devices(user).await else { return };
-    let Some(checked) = checked_entry(user, device, entry, &devices) else { return };
-    for (d, key, ts) in with_identity(&client, user, identity.map(str::to_owned), vec![checked]).await {
+    let Ok(devices) = client.encryption().get_user_devices(user).await else { return false };
+    let Some(checked) = checked_entry(user, device, entry, &devices) else { return false };
+    for (d, key, ts) in with_identity(&client, user, identity.map(str::to_owned), true, vec![checked]).await {
         match ring.keys.lock().unwrap().learn_key(room.room_id().as_str(), user.as_str(), &d, &key, ts) {
             Ok(_) => tracing::info!("learned {user}'s post-quantum key for {d} from its request"),
             Err(e) => tracing::info!("a post-quantum key sent with a request not used: {e:#}"),
         }
     }
     ring.persist();
+    ring.keys.lock().unwrap().keys(room.room_id().as_str()).contains_key(&pq::device_name(user.as_str(), device))
 }
 
 /// Name of the account's post-quantum identity in secret storage.
@@ -1918,8 +1946,10 @@ const IDENTITY_ENTRY: &str = "org.whisker.pq.identity";
 /// identity: signed by it, or (for a device seen before the identity was)
 /// already known. Someone with no identity seen yet: all of them, as
 /// before. Their identity is pinned on first sight; a different one later
-/// counts only once they're verified.
-async fn with_identity(client: &Client, user: &UserId, identity: Option<String>, entries: Vec<(String, String, u64, Option<String>)>) -> Vec<(String, String, u64)> {
+/// counts only once they're verified, and only when it came `direct` from
+/// one of their devices (Olm says so), never from a profile the server
+/// keeps.
+async fn with_identity(client: &Client, user: &UserId, identity: Option<String>, direct: bool, entries: Vec<(String, String, u64, Option<String>)>) -> Vec<(String, String, u64)> {
     let Ok(ring) = ring(client) else { return entries.into_iter().map(|(d, k, t, _)| (d, k, t)).collect() };
     let mut good_identity = None;
     if let Some(id) = identity.filter(|i| i.len() < 4096) {
@@ -1927,7 +1957,7 @@ async fn with_identity(client: &Client, user: &UserId, identity: Option<String>,
         let (ok, news) = {
             let mut k = ring.keys.lock().unwrap();
             let had = k.has_identity_pin(user.as_str());
-            (k.identity_pinned(user.as_str(), &id, verified), !had)
+            (k.identity_pinned(user.as_str(), &id, direct && verified), !had)
         };
         if news {
             ring.persist();
@@ -1935,7 +1965,7 @@ async fn with_identity(client: &Client, user: &UserId, identity: Option<String>,
         if ok {
             good_identity = Some(id);
         } else {
-            tracing::warn!("{user}'s post-quantum identity changed and they aren't verified: their new devices aren't trusted with secrets");
+            tracing::warn!("{user}'s post-quantum identity changed (and they aren't verified, or it came from their profile): their new devices aren't trusted with secrets");
         }
     }
     let pinned = ring.keys.lock().unwrap().has_identity_pin(user.as_str());
@@ -1977,9 +2007,17 @@ async fn learn_published(room: &Room, ring: &Ring) -> bool {
         .buffer_unordered(16)
         .collect()
         .await;
+    let mut unheard = Vec::new();
     for (member, published) in all {
         let user: &UserId = member.as_ref();
-        if published.is_empty() || !trusted_owner(&client, ring, user).await {
+        if published.is_empty() {
+            let prefix = format!("{user}|");
+            if user.as_str() != me_user && !ring.keys.lock().unwrap().keys(room_id).keys().any(|n| n.starts_with(&prefix)) {
+                unheard.push(member.clone());
+            }
+            continue;
+        }
+        if !trusted_owner(&client, ring, user).await {
             continue;
         }
         for (device, key, ts) in published {
@@ -1996,7 +2034,122 @@ async fn learn_published(room: &Room, ring: &Ring) -> bool {
     if news {
         ring.persist();
     }
+    if !unheard.is_empty() {
+        ask_keys(room, unheard);
+    }
     news
+}
+
+/// Members asked for their keys lately (`room|user`).
+static KEYS_ASKED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+
+/// Asks `users`' devices for their keys, in a to-device message carrying
+/// this device's own: nothing of theirs was found in their profile (their
+/// server may refuse other servers' profile lookups, as some do for
+/// privacy), and without a key they're left out of every secret. At most
+/// once every 6 hours for each member of a room, 16 members at a time.
+fn ask_keys(room: &Room, users: Vec<matrix_sdk::ruma::OwnedUserId>) {
+    let users: Vec<_> = {
+        let mut asked = KEYS_ASKED.lock().unwrap();
+        asked.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(6 * 3600));
+        users
+            .into_iter()
+            .filter(|u| {
+                let job = format!("{}|{u}", room.room_id());
+                if asked.len() >= 4096 || asked.contains_key(&job) {
+                    return false;
+                }
+                asked.insert(job, std::time::Instant::now());
+                true
+            })
+            .take(16)
+            .collect()
+    };
+    if users.is_empty() {
+        return;
+    }
+    let room = room.clone();
+    tokio::spawn(async move {
+        if let Err(e) = send_key_message(&room, &users, None, pq::KEY_REQUEST_TYPE).await {
+            tracing::info!("couldn't ask for post-quantum keys their profiles don't give: {e:#}");
+        }
+    });
+}
+
+/// Sends this device's key (signed as when published) to `users`' devices
+/// that are cross-signed by them (only `only` of the first, if given).
+async fn send_key_message(room: &Room, users: &[matrix_sdk::ruma::OwnedUserId], only: Option<&str>, ty: &str) -> Result<()> {
+    let client = room.client();
+    let enc = client.encryption();
+    let ring = ring(&client)?;
+    let my_device = client.device_id().context("not logged in")?.to_string();
+    let key = ring.keys.lock().unwrap().public_key();
+    let mut content = json!({ "v": pq::VERSION, "room_id": room.room_id(), "device_id": my_device, "published": own_entry(&client, &key).await? });
+    if let Some(id) = ring.keys.lock().unwrap().identity_public() {
+        content["identity"] = json!(id);
+    }
+    let mut targets = Vec::new();
+    for user in users {
+        let devices = enc.get_user_devices(user).await?;
+        targets.extend(devices.devices().filter(|d| {
+            !d.is_blacklisted() && d.is_cross_signed_by_owner() && only.is_none_or(|o| d.device_id().as_str() == o) && !(Some(d.user_id()) == client.user_id() && d.device_id().as_str() == my_device)
+        }));
+    }
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let raw = Raw::new(&content)?.cast_unchecked();
+    enc.encrypt_and_send_raw_to_device(targets.iter().collect(), ty, raw, matrix_sdk_base::crypto::CollectStrategy::AllDevices).await?;
+    tracing::info!("sent this device's post-quantum key to {} devices ({ty})", targets.len());
+    Ok(())
+}
+
+/// Times a device's key was sent back on its request (`room|user|device`).
+static KEYS_OFFERED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+
+/// A device's key sent to this one ([`KEY_REQUEST_TYPE`] or
+/// [`KEY_OFFER_TYPE`]): learned for the room if Olm says that device sent
+/// it, it's cross-signed by its owner, the owner is trusted and in the
+/// room, and the entry checks out as a published one would. Secrets this
+/// device owes it then go out; a request is answered with this device's
+/// own key (once every 10 minutes).
+async fn take_key(client: &Client, v: &Value, info: Option<&EncryptionInfo>, request: bool) {
+    let Some(info) = info else { return };
+    let content = &v["content"];
+    let (Some(user), Some(device), Some(room_id)) = (v["sender"].as_str(), content["device_id"].as_str(), content["room_id"].as_str()) else { return };
+    let (Ok(room_id), Ok(uid)) = (RoomId::parse(room_id), UserId::parse(user)) else { return };
+    let Some(room) = client.get_room(&room_id) else { return };
+    let Ok(ring) = ring(client) else { return };
+    if !in_use(&room).await {
+        return;
+    }
+    let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
+    if !member || olm_vouched(client, info, user, device).await != Some(true) || !trusted_owner(client, &ring, &uid).await {
+        tracing::info!("a post-quantum key sent by {user}'s {device} not used (not vouched for, or not in the room)");
+        return;
+    }
+    let name = pq::device_name(user, device);
+    let had = ring.keys.lock().unwrap().keys(room_id.as_str()).contains_key(&name);
+    if !had
+        && let Some(entry) = content.get("published")
+        && learn_offered(&room, &ring, &uid, device, entry, content["identity"].as_str()).await
+    {
+        tokio::spawn(hand_earlier_soon(room.clone(), user.to_owned(), device.to_owned()));
+    }
+    if request {
+        let job = format!("{room_id}|{user}|{device}");
+        {
+            let mut offered = KEYS_OFFERED.lock().unwrap();
+            offered.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(600));
+            if offered.len() >= 1024 || offered.contains_key(&job) {
+                return;
+            }
+            offered.insert(job, std::time::Instant::now());
+        }
+        if let Err(e) = send_key_message(&room, &[uid], Some(device), pq::KEY_OFFER_TYPE).await {
+            tracing::info!("couldn't send this device's post-quantum key back: {e:#}");
+        }
+    }
 }
 
 /// Forgets a user's fetched published keys (a device of theirs changed).

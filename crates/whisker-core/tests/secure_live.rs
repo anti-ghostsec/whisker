@@ -554,9 +554,8 @@ async fn a_lost_secret_is_asked_for() {
 
 /// The reader's published key can't be fetched (their server doesn't hand
 /// out the profile field), and it isn't said in the room either, since
-/// publishing worked: the sender leaves that device out. Its request for
-/// the missing secret carries its signed key, so it's answered, and the
-/// sender's next messages reach it without asking.
+/// publishing worked. Finding nothing there, the sender asks the reader's
+/// devices for their keys directly, and its messages reach the reader.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn a_key_the_profile_cant_give_comes_with_the_request() {
@@ -612,11 +611,16 @@ async fn a_key_the_profile_cant_give_comes_with_the_request() {
     let left = whisker_core::secure::left_out(&room).await.unwrap();
     eprintln!("left out: {left:?}");
     assert!(left.iter().any(|(u, _, why)| *u == gh_id.as_str() && why.contains("hasn't reached you")), "{left:?}");
+    // Looking found nothing in gh's profile, so tod asked gh's devices for
+    // their keys directly, before sending anything.
+    until("tod to get gh's key by asking gh", || {
+        let room = room.clone();
+        async move { whisker_core::secure::left_out(&room).await.is_ok_and(|l| l.is_empty()) }
+    })
+    .await;
+    eprintln!("tod asked gh for its key and got it");
     let first = whisker_core::timeline::send_text(&room, "can you see this", None, &[]).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert!(!opens(first.clone(), "can you see this").await, "gh's key reached tod some other way: the test doesn't test anything");
-    until("gh to get the first message by asking", || opens(first.clone(), "can you see this")).await;
-    eprintln!("gh asked, with its key, and got the first one");
+    until("gh to read the first message", || opens(first.clone(), "can you see this")).await;
     let second = whisker_core::timeline::send_text(&room, "and this one", None, &[]).await.unwrap();
     for _ in 0..20 {
         if opens(second.clone(), "and this one").await {

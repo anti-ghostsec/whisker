@@ -30,6 +30,12 @@ pub const DEVICE_TYPE: &str = "org.whisker.pq.device";
 /// Type of the to-device message asking an epoch's maker for a copy of it
 /// (a copy that never arrived).
 pub const REQUEST_TYPE: &str = "org.whisker.pq.request";
+/// Type of the to-device message asking a member's devices for their keys
+/// (their profile couldn't be read: their server refuses other servers'
+/// profile lookups), carrying the asker's own.
+pub const KEY_REQUEST_TYPE: &str = "org.whisker.pq.key_request";
+/// Type of the to-device answer to [`KEY_REQUEST_TYPE`]: the device's key.
+pub const KEY_OFFER_TYPE: &str = "org.whisker.pq.key_offer";
 
 /// Encoded public key size (ML-KEM-1024).
 pub const PUBLIC_KEY_LEN: usize = 1568;
@@ -520,12 +526,15 @@ impl Keyring {
     }
 
     /// Whether `identity` is the post-quantum identity `user` had when first
-    /// seen (pinned then). `verified`: the user is verified now, which moves
-    /// the pin to this one.
-    pub fn identity_pinned(&mut self, user: &str, identity: &str, verified: bool) -> bool {
+    /// seen (pinned then). `moves`: the user is verified now and this
+    /// identity came straight from one of their cross-signed devices (Olm
+    /// says so), which moves the pin to it. One read from a profile never
+    /// does: the server keeps the profile, and the Matrix verification says
+    /// nothing about the post-quantum key.
+    pub fn identity_pinned(&mut self, user: &str, identity: &str, moves: bool) -> bool {
         match self.identity_pins.get(user) {
             Some(p) if p == identity => true,
-            Some(_) if !verified => false,
+            Some(_) if !moves => false,
             _ => {
                 self.identity_pins.insert(user.to_owned(), identity.to_owned());
                 true
@@ -537,6 +546,11 @@ impl Keyring {
     /// need its signature (devices seen before it aside).
     pub fn has_identity_pin(&self, user: &str) -> bool {
         self.identity_pins.contains_key(user)
+    }
+
+    /// `user`'s pinned post-quantum identity, if any.
+    pub fn identity_pin(&self, user: &str) -> Option<String> {
+        self.identity_pins.get(user).cloned()
     }
 
     /// Others' known keys in a room.

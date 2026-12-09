@@ -841,6 +841,29 @@ public class SlintAndroidJavaHelper {
     private boolean mAway;
     // Whisker: between paused and resumed, when the keyboard isn't followed.
     private boolean mPaused;
+    // Whisker: the message box is see-through from the app being paused until
+    // the keyboard has settled after it's back: some phones still slid it
+    // into place (from the bottom) whatever was sent, and a box not seen
+    // moving doesn't slide.
+    private boolean mBoxVeiled;
+    private boolean mImeMoving;
+    private long mLastBoxMove;
+    private final Runnable mUnveil = new Runnable() {
+        @Override
+        public void run() {
+            if (!mBoxVeiled || mPaused) {
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            long back = now - mFocusedAt;
+            if (back >= 2000 || (back >= 250 && !mImeMoving && now - mLastBoxMove >= 200)) {
+                mBoxVeiled = false;
+                boxLayout();
+            } else {
+                mBoxFrame.postDelayed(this, 50);
+            }
+        }
+    };
 
     public SlintAndroidJavaHelper(Activity activity) {
         mActivity = activity;
@@ -875,6 +898,8 @@ public class SlintAndroidJavaHelper {
                             if (a == mActivity) {
                                 mPaused = true;
                                 mAway = true;
+                                mBoxVeiled = true;
+                                boxLayout();
                             }
                         }
 
@@ -885,6 +910,10 @@ public class SlintAndroidJavaHelper {
                             }
                             mPaused = false;
                             mFocusedAt = SystemClock.uptimeMillis();
+                            if (mBoxFrame != null) {
+                                mBoxFrame.removeCallbacks(mUnveil);
+                                mBoxFrame.postDelayed(mUnveil, 250);
+                            }
                             // No slide came back with the window: the keyboard's
                             // place as it is now.
                             rootView.postDelayed(() -> {
@@ -912,6 +941,7 @@ public class SlintAndroidJavaHelper {
                         public WindowInsetsAnimation.Bounds onStart(WindowInsetsAnimation animation,
                                 WindowInsetsAnimation.Bounds bounds) {
                             if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                                mImeMoving = true;
                                 mSkipSlide = mAway;
                                 // Slides while away (the keyboard hiding as the app
                                 // goes) are skipped without a word; the first one
@@ -944,6 +974,9 @@ public class SlintAndroidJavaHelper {
 
                         @Override
                         public void onEnd(WindowInsetsAnimation animation) {
+                            if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                                mImeMoving = false;
+                            }
                             if (mSkipSlide && (animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
                                 mSkipSlide = false;
                                 if (mPaused) {
@@ -1181,6 +1214,7 @@ public class SlintAndroidJavaHelper {
         }
         p.softInputMode = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
         p.windowAnimations = 0;
+        p.alpha = mBoxVeiled ? 0f : 1f;
         p.setTitle("Whisker message box");
         return p;
     }
@@ -1447,6 +1481,7 @@ public class SlintAndroidJavaHelper {
         boolean grewOnly = mBoxShowing && !mBoxAnchored && h != mBoxH && y == mBoxSlintY
                 && x == mBoxX && w == mBoxW;
         int bottom = mBoxY + mBoxH;
+        mLastBoxMove = SystemClock.uptimeMillis();
         mBoxSlintY = y;
         mBoxX = x;
         mBoxW = w;

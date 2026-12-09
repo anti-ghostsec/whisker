@@ -173,6 +173,11 @@ hears back what's typed, how tall the text is and whether it's focused.
   the window's focus: while typing, the focus is in the box's own window. With
   no IME animation within three seconds of resuming, the insets as they are
   are sent.
+- The message box's window is see-through (alpha 0) from the activity being
+  paused until, after it's resumed, the keyboard has stopped moving (no IME
+  animation running and the box not moved for 200 ms, at least 250 ms after
+  resuming; two seconds at most). On a phone the box still slid up from the
+  bottom on return; not seen until it's in place, it doesn't.
 - The text box is turned 0.0001°: Android only shows its magnifier on a text
   box that isn't rotated.
 

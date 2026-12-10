@@ -756,6 +756,14 @@ fn existed(e: &KeptEpoch, user: &str, reader: &str) -> bool {
     !e.existing.iter().any(|d| d.starts_with(&prefix)) || e.existing.contains(name)
 }
 
+/// Whether a device's post-quantum key may be used (handed secrets): it's
+/// signed by its owner's pinned identity, or its owner has no identity
+/// pinned, or this very key was already known for the device. See
+/// docs/SPEC.md, P6.
+pub fn device_trusted(identity_pinned: bool, signed_by_pin: bool, already_known: bool) -> bool {
+    signed_by_pin || !identity_pinned || already_known
+}
+
 /// ML-DSA context for identity signatures on device keys.
 const IDENTITY_CONTEXT: &[u8] = b"whisker pq identity v1";
 

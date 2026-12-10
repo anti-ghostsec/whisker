@@ -1433,7 +1433,7 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
                     (Some(sig), Some(at)) => pq::device_signed(&pin, sig, sender, device, key, at),
                     _ => false,
                 };
-                if !signed && !ring.keys.lock().unwrap().knows_device(&pq::device_name(sender, device), key) {
+                if !pq::device_trusted(true, signed, ring.keys.lock().unwrap().knows_device(&pq::device_name(sender, device), key)) {
                     tracing::info!("a post-quantum key in {room_id} said to be {sender}'s {device} isn't signed by their post-quantum identity; not used");
                     return Taken::Used;
                 }
@@ -2009,7 +2009,7 @@ async fn with_identity(client: &Client, user: &UserId, identity: Option<String>,
             (Some(id), Some(sig)) => pq::device_signed(id, sig, user.as_str(), &device, &key, ts),
             _ => false,
         };
-        if signed || !pinned || ring.keys.lock().unwrap().knows_device(&pq::device_name(user.as_str(), &device), &key) {
+        if pq::device_trusted(pinned, signed, ring.keys.lock().unwrap().knows_device(&pq::device_name(user.as_str(), &device), &key)) {
             out.push((device, key, ts));
         } else {
             tracing::info!("{user}'s {device} isn't signed by their post-quantum identity (it needs the recovery key entered there); not used");

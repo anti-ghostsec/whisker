@@ -249,6 +249,9 @@ pub mod native_box {
         pub changed: Box<dyn Fn(String)>,
         pub height: Box<dyn Fn(f32)>,
         pub focused: Box<dyn Fn(bool)>,
+        /// Pictures or files pasted (or sent by the keyboard): open
+        /// descriptors, now the handler's to own, with their names.
+        pub files: Box<dyn Fn(Vec<(i32, String)>)>,
     }
 
     thread_local! {
@@ -356,6 +359,18 @@ pub mod native_box {
         HANDLERS.with_borrow(|h| {
             if let Some(h) = h {
                 (h.height)(logical);
+            }
+        });
+    }
+
+    pub(crate) fn files(files: Vec<(i32, String)>) {
+        HANDLERS.with_borrow(|h| match h {
+            Some(h) => (h.files)(files),
+            None => {
+                for (fd, _) in files {
+                    // SAFETY: handed to us to own; dropping closes it.
+                    drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+                }
             }
         });
     }

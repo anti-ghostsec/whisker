@@ -1252,7 +1252,40 @@ public class SlintAndroidJavaHelper {
         if (mBox != null) {
             return mBox;
         }
-        EditText box = new EditText(mActivity);
+        EditText box = new EditText(mActivity) {
+            // Before Android 12 (no content listener): Paste with a picture
+            // or files on the clipboard sends them to Whisker instead.
+            @Override
+            public boolean onTextContextMenuItem(int id) {
+                if (Build.VERSION.SDK_INT < 31 && (id == android.R.id.paste || id == android.R.id.pasteAsPlainText)
+                        && boxPasteClipboard()) {
+                    return true;
+                }
+                return super.onTextContextMenuItem(id);
+            }
+        };
+        // Pictures, videos and files pasted or sent by the keyboard (its
+        // GIFs and stickers) go to Whisker to send; text pastes as usual.
+        if (Build.VERSION.SDK_INT >= 31) {
+            box.setOnReceiveContentListener(new String[] { "image/*", "video/*", "audio/*", "application/*" },
+                    (v, payload) -> {
+                        ClipData clip = payload.getClip();
+                        java.util.ArrayList<android.net.Uri> uris = new java.util.ArrayList<>();
+                        ClipData rest = null;
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            ClipData.Item item = clip.getItemAt(i);
+                            if (item.getUri() != null) {
+                                uris.add(item.getUri());
+                            } else if (rest == null) {
+                                rest = new ClipData(clip.getDescription(), item);
+                            } else {
+                                rest.addItem(item);
+                            }
+                        }
+                        if (!uris.isEmpty()) boxSendUris(uris);
+                        return rest == null ? null : new android.view.ContentInfo.Builder(payload).setClip(rest).build();
+                    });
+        }
         box.setBackground(null);
         box.setPadding(0, 0, 0, 0);
         box.setGravity(Gravity.TOP | Gravity.START);
@@ -1562,6 +1595,47 @@ public class SlintAndroidJavaHelper {
     }
 
     public static native void boxChanged(String text);
+
+    /** Files pasted into the box: "descriptor<TAB>name" lines, the descriptors Whisker's to own. */
+    public static native void boxFiles(String list);
+
+    /** The clipboard's pictures or files (not text) sent to Whisker; false if it has none. */
+    private boolean boxPasteClipboard() {
+        ClipboardManager cm = (ClipboardManager) mActivity.getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = cm == null ? null : cm.getPrimaryClip();
+        if (clip == null) return false;
+        java.util.ArrayList<android.net.Uri> uris = new java.util.ArrayList<>();
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            android.net.Uri u = clip.getItemAt(i).getUri();
+            if (u == null) continue;
+            String type = mActivity.getContentResolver().getType(u);
+            if (type != null && !type.startsWith("text/")) uris.add(u);
+        }
+        if (uris.isEmpty()) return false;
+        boxSendUris(uris);
+        return true;
+    }
+
+    /** Opens each now (while Whisker may read it) and hands the descriptors over. */
+    private void boxSendUris(java.util.List<android.net.Uri> uris) {
+        StringBuilder list = new StringBuilder();
+        for (android.net.Uri u : uris) {
+            try {
+                android.os.ParcelFileDescriptor pfd = mActivity.getContentResolver().openFileDescriptor(u, "r");
+                if (pfd == null) continue;
+                String name = displayName(mActivity, u);
+                if (name == null || name.trim().isEmpty()) {
+                    String type = mActivity.getContentResolver().getType(u);
+                    String ext = type == null ? null : android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+                    name = "pasted" + (ext == null ? "" : "." + ext);
+                }
+                list.append(pfd.detachFd()).append('\t').append(name.replace('\t', ' ').replace('\n', ' ')).append('\n');
+            } catch (Exception e) {
+                Log.w("Whisker", "couldn't open a pasted file", e);
+            }
+        }
+        if (list.length() > 0) boxFiles(list.toString());
+    }
 
     public static native void boxHeight(int px);
 

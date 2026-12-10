@@ -18,7 +18,7 @@ pub fn install(ui: &AppWindow) {
     });
     nb.on_set_text(|text, cursor| android::set_text(&text, usize::try_from(cursor).ok()));
     nb.on_focus(android::focus);
-    let (typed, tall, focus) = (ui.as_weak(), ui.as_weak(), ui.as_weak());
+    let (typed, tall, focus, pasted) = (ui.as_weak(), ui.as_weak(), ui.as_weak(), ui.as_weak());
     android::set_handlers(android::Handlers {
         // What's typed is the draft, as if typed in Slint's box.
         changed: Box::new(move |text| {
@@ -37,6 +37,19 @@ pub fn install(ui: &AppWindow) {
             if let Some(u) = focus.upgrade() {
                 u.global::<NativeBox>().set_focused(on);
             }
+        }),
+        // Pictures or files pasted, or sent by the keyboard: read into
+        // memory away from the screen's thread, then queued to send.
+        files: Box::new(move |files| {
+            let pasted = pasted.clone();
+            std::thread::spawn(move || {
+                let paths = crate::droid::keep_in_memory(files);
+                if paths.is_empty() {
+                    return;
+                }
+                let list = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+                let _ = pasted.upgrade_in_event_loop(move |u| u.invoke_files_pasted(list.into()));
+            });
         }),
     });
     nb.set_on(true);

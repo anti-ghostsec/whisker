@@ -213,6 +213,10 @@ bind_java_type! {
             sig = (text: JString) -> (),
             fn = callback_box_changed,
         },
+        pub static fn box_files {
+            sig = (list: JString) -> (),
+            fn = callback_box_files,
+        },
         pub static fn box_height {
             sig = (px: jint) -> (),
             fn = callback_box_height,
@@ -1149,6 +1153,21 @@ fn callback_box_changed<'local>(
 ) -> Result<(), jni::errors::Error> {
     let text = text.to_string();
     i_slint_core::api::invoke_from_event_loop(move || crate::native_box::changed(text)).unwrap();
+    Ok(())
+}
+
+fn callback_box_files<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    list: JString<'local>,
+) -> Result<(), jni::errors::Error> {
+    let list = list.to_string();
+    let files: Vec<(i32, String)> = list
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(fd, name)| Some((fd.parse().ok()?, name.to_owned())))
+        .collect();
+    i_slint_core::api::invoke_from_event_loop(move || crate::native_box::files(files)).unwrap();
     Ok(())
 }
 

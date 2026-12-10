@@ -634,6 +634,12 @@ pub fn pick_from_apps(title: &str, multi: bool, mimes: &[&str], target: &str) ->
         Ok(out)
     })
     .unwrap_or_default();
+    keep_in_memory(got)
+}
+
+/// Reads open descriptors (now ours) into memory under paths named after
+/// them, as [`pick_from_apps`] hands back; [`release_picked`] lets them go.
+pub fn keep_in_memory(got: Vec<(i32, String)>) -> Vec<PathBuf> {
     let dir = app().and_then(|a| a.internal_data_path()).map(|d| d.join("picked").join(&whisker_core::vault::random_secret()[..12]));
     let mut out: Vec<PathBuf> = Vec::new();
     for (fd, name) in got {

@@ -7359,6 +7359,21 @@ impl Ctl {
         true
     }
 
+    /// Files pasted into Android's message box (already in memory): queued
+    /// for the open room, like "+".
+    fn files_pasted(&self, paths: Vec<PathBuf>) {
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.room.is_none() {
+                drop(st);
+                release_pending(paths);
+                return self.status("Open a room first, then paste files into it.");
+            }
+            st.pending_files.extend(paths);
+        }
+        self.show_pending_files();
+    }
+
     /// A file dragged onto the window: queued for the open room, like "+".
     #[cfg(not(target_os = "android"))]
     fn dropped(&self, path: PathBuf) {
@@ -10758,6 +10773,13 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_paste_files(move || {
             let _ = &c;
             false
+        });
+    }
+    {
+        let c = ctl.clone();
+        ui.on_files_pasted(move |list| {
+            let paths: Vec<PathBuf> = list.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+            c.files_pasted(paths);
         });
     }
     on!(on_accept_pq_identity, |user, identity| accept_pq_identity);

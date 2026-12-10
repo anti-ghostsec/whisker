@@ -2989,6 +2989,9 @@ export component AppWindow inherits Window {
     // Files or a picture on the clipboard queued to send: true if there
     // were any (the box then pastes no text).
     pure callback paste-files() -> bool;
+    // On Android: files pasted into the message box, kept in memory under
+    // these paths (one per line), to queue to send.
+    callback files-pasted(string);
     // The open room has the post-quantum lock, and whether its messages go
     // without it for now (see secure::set_lock_off).
     in property <bool> current-room-pq;

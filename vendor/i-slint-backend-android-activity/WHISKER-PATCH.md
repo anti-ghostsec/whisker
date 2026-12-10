@@ -195,3 +195,12 @@ activity's theme and `<queries>`):
   file goes to another app. Links end when Whisker says (`end`).
 - `fileTargets`, `shareApps`, `appIcon`, `sendTo`: Whisker's own list of apps
   (never people or chats) a file can go to.
+
+## Pictures and files pasted into the message box
+
+Android's message box takes pictures, videos and files as well as text: from
+its Paste (on Android 12 and later through a content listener, which also
+takes the keyboard's GIFs, stickers and copied images; before 12 by catching
+Paste when the clipboard holds a non-text file). Each is opened at once and
+its descriptor handed to Whisker (`boxFiles`, `native_box::Handlers::files`),
+which reads it into memory and queues it to send. Text pastes as before.

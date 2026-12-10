@@ -227,6 +227,15 @@ pub fn fingerprint(public: &[u8]) -> String {
     B64.encode(&sha2::Sha256::digest(public)[..12])
 }
 
+/// A post-quantum identity (base64) as people compare it: 24 characters
+/// in groups of four.
+pub fn identity_fingerprint(identity: &str) -> String {
+    use sha2::Digest;
+    let bytes = B64.decode(identity).unwrap_or_else(|_| identity.as_bytes().to_vec());
+    let hex: String = sha2::Sha256::digest(&bytes)[..12].iter().map(|b| format!("{b:02X}")).collect();
+    hex.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
+}
+
 /// A room secret as kept.
 #[derive(Clone, Serialize, Deserialize)]
 struct KeptEpoch {
@@ -334,6 +343,13 @@ pub struct Keyring {
     /// Others' post-quantum identities as first seen (user → base64 key).
     #[serde(default)]
     identity_pins: BTreeMap<String, String>,
+    /// Others' post-quantum identities that came after a different one was
+    /// pinned (user → base64 key), waiting for this account's person to
+    /// accept them. Never taken by itself: Matrix's verification is Ed25519,
+    /// which is what this identity guards against (with it broken, a forged
+    /// device of a verified person would bring the forger's identity).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    identity_changes: BTreeMap<String, String>,
 }
 
 impl Drop for Keyring {
@@ -349,7 +365,7 @@ fn epoch_key(owner: &str, epoch: &str) -> String {
 
 impl Keyring {
     pub fn new() -> Keyring {
-        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new(), identity: None, identity_pins: BTreeMap::new() }
+        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new(), identity: None, identity_pins: BTreeMap::new(), identity_changes: BTreeMap::new() }
     }
 
     pub fn from_json(json: &str) -> Result<Keyring> {
@@ -525,21 +541,43 @@ impl Keyring {
         Some(B64.encode(sig.encode()))
     }
 
-    /// Whether `identity` is the post-quantum identity `user` had when first
-    /// seen (pinned then). `moves`: the user is verified now and this
-    /// identity came straight from one of their cross-signed devices (Olm
-    /// says so), which moves the pin to it. One read from a profile never
-    /// does: the server keeps the profile, and the Matrix verification says
-    /// nothing about the post-quantum key.
-    pub fn identity_pinned(&mut self, user: &str, identity: &str, moves: bool) -> bool {
+    /// Whether `identity` is `user`'s pinned post-quantum identity: pinned
+    /// on first sight. Another one is never pinned by itself (see
+    /// `identity_changes`): it's kept to show this account's person, who can
+    /// accept it ([`Keyring::accept_identity`]). Also whether anything kept
+    /// changed (to be saved).
+    pub fn identity_pinned(&mut self, user: &str, identity: &str) -> (bool, bool) {
         match self.identity_pins.get(user) {
-            Some(p) if p == identity => true,
-            Some(_) if !moves => false,
-            _ => {
+            Some(p) if p == identity => (true, self.identity_changes.remove(user).is_some()),
+            Some(_) => {
+                let new = self.identity_changes.get(user).is_none_or(|c| c != identity);
+                if new {
+                    self.identity_changes.insert(user.to_owned(), identity.to_owned());
+                }
+                (false, new)
+            }
+            None => {
                 self.identity_pins.insert(user.to_owned(), identity.to_owned());
-                true
+                (true, true)
             }
         }
+    }
+
+    /// `user`'s pinned identity and the different one that came since, if
+    /// one did (both base64).
+    pub fn identity_change(&self, user: &str) -> Option<(String, String)> {
+        Some((self.identity_pins.get(user)?.clone(), self.identity_changes.get(user)?.clone()))
+    }
+
+    /// This account's person accepted `user`'s new identity (`identity`,
+    /// as they were shown it): it's pinned. False if it isn't the one waiting.
+    pub fn accept_identity(&mut self, user: &str, identity: &str) -> bool {
+        if self.identity_changes.get(user).is_none_or(|c| c != identity) {
+            return false;
+        }
+        self.identity_changes.remove(user);
+        self.identity_pins.insert(user.to_owned(), identity.to_owned());
+        true
     }
 
     /// Whether `user` has a post-quantum identity pinned: their devices then
@@ -874,12 +912,24 @@ mod tests {
         let mut sibling = Keyring::new();
         sibling.set_identity(&a.identity().unwrap()).unwrap();
         assert_eq!(sibling.identity_public(), Some(id.clone()));
-        // Pinned on first sight; another one only once verified.
+        // Pinned on first sight; another one never by itself, only once
+        // accepted (and only the one shown).
         let mut b = Keyring::new();
+        let new = other.identity_public().unwrap();
         assert!(!b.has_identity_pin("@a:x.org"));
-        assert!(b.identity_pinned("@a:x.org", &id, false));
-        assert!(!b.identity_pinned("@a:x.org", &other.identity_public().unwrap(), false));
-        assert!(b.identity_pinned("@a:x.org", &other.identity_public().unwrap(), true));
+        assert_eq!(b.identity_pinned("@a:x.org", &id), (true, true));
+        assert_eq!(b.identity_pinned("@a:x.org", &id), (true, false));
+        assert_eq!(b.identity_pinned("@a:x.org", &new), (false, true));
+        assert_eq!(b.identity_pinned("@a:x.org", &new), (false, false));
+        assert_eq!(b.identity_pin("@a:x.org"), Some(id.clone()));
+        assert_eq!(b.identity_change("@a:x.org"), Some((id.clone(), new.clone())));
+        let kept = Keyring::from_json(&b.to_json()).unwrap();
+        assert_eq!(kept.identity_change("@a:x.org"), Some((id.clone(), new.clone())));
+        assert!(!b.accept_identity("@a:x.org", &id), "only the one waiting");
+        assert!(b.accept_identity("@a:x.org", &new));
+        assert_eq!(b.identity_pin("@a:x.org"), Some(new.clone()));
+        assert_eq!(b.identity_change("@a:x.org"), None);
+        assert_eq!(b.identity_pinned("@a:x.org", &new), (true, false));
         assert!(Keyring::from_json(&b.to_json()).unwrap().has_identity_pin("@a:x.org"));
         assert_eq!(Keyring::from_json(&a.to_json()).unwrap().identity_public(), Some(id));
     }

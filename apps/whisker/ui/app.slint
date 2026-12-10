@@ -11,6 +11,16 @@ export { AccountForm, AgentForm, NavItem, Prefs, TextTools, ModelInfo, StyleWord
 // `initial`/`hue`/`avatar` are worked out in Rust so a name looks the same everywhere.
 // A reaction offered in a message's menu. Menus don't use the window's
 // colour emoji font, so the emoji shows as its picture next to a word.
+// A room member whose post-quantum identity changed since it was pinned:
+// shown in Room info to compare and accept (never taken by itself).
+export struct IdentityChange {
+    user: string,
+    was: string,
+    now: string,
+    // The new identity itself, handed back when accepted.
+    identity: string,
+}
+
 export struct QuickReaction {
     emoji: string,
     label: string,
@@ -2976,6 +2986,9 @@ export component AppWindow inherits Window {
     callback search-rooms(string);
     callback send(string);
     callback attach();
+    // Files or a picture on the clipboard queued to send: true if there
+    // were any (the box then pastes no text).
+    pure callback paste-files() -> bool;
     // The open room has the post-quantum lock, and whether its messages go
     // without it for now (see secure::set_lock_off).
     in property <bool> current-room-pq;
@@ -2985,6 +2998,8 @@ export component AppWindow inherits Window {
     in property <bool> current-room-direct;
     in property <bool> moving-pq;
     callback move-to-pq();
+    // user, identity: a changed post-quantum identity accepted.
+    callback accept-pq-identity(string, string);
     callback room-encrypt();
     // Your rooms, for a space's info (to add or take out), and the call.
     in property <[SpacePickItem]> space-picks;
@@ -2996,6 +3011,7 @@ export component AppWindow inherits Window {
     callback hide-device-note();
     // Room info: the devices your padlocked messages here leave out, and why.
     in property <string> pq-left-out;
+    in property <[IdentityChange]> pq-identity-changes;
     in property <bool> pq-off;
     callback set-pq-off(bool);
     // An encrypted room made without the lock: the padlock is there too,
@@ -4216,7 +4232,7 @@ export component AppWindow inherits Window {
                                         if root.spell-word != "": MenuSeparator {}
                                         MenuItem { title: "Cut"; activated => { compose.cut(); root.draft-edited(compose.text); } }
                                         MenuItem { title: "Copy"; activated => { compose.copy(); } }
-                                        MenuItem { title: "Paste"; activated => { compose.paste(); root.draft-edited(compose.text); } }
+                                        MenuItem { title: "Paste"; activated => { if !root.paste-files() { compose.paste(); root.draft-edited(compose.text); } } }
                                         MenuSeparator {}
                                         MenuItem { title: "Select all"; activated => { compose.focus(); compose.select-all(); } }
                                     }
@@ -4270,6 +4286,10 @@ export component AppWindow inherits Window {
                                             if e.text == Key.Return && !e.modifiers.shift {
                                                 root.do-send();
                                                 return accept;
+                                            }
+                                            // Copied files or a picture: queued to send.
+                                            if ((e.modifiers.control || e.modifiers.meta) && (e.text == "v" || e.text == "V")) || (e.modifiers.shift && e.text == Key.Insert) {
+                                                if root.paste-files() { return accept; }
                                             }
                                             if e.text == Key.Escape {
                                                 if root.reply-to != "" { root.cancel-reply(); }
@@ -4780,6 +4800,23 @@ export component AppWindow inherits Window {
                                             checked: root.room-details.pq || root.moving-pq;
                                             enabled: !root.room-details.pq && !root.moving-pq && root.room-details.can-move-pq;
                                             toggled => { if self.checked { root.activity(); root.move-to-pq(); } }
+                                        }
+                                    }
+                                }
+                                if root.pq-identity-changes.length > 0: VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: "POST-QUANTUM IDENTITY CHANGED"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text {
+                                        text: "Their devices under the new identity get no padlocked messages until you accept it. Matrix verification can't vouch for it (it rests on the keys this guards against), so compare the new fingerprint with them in person or over another app first.";
+                                        font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                    for c in root.pq-identity-changes: VerticalLayout {
+                                        spacing: 4px;
+                                        Text { text: c.user; font-size: 12px; font-weight: 700; color: Theme.text; wrap: char-wrap; }
+                                        Text { text: "Was  " + c.was + "\nNow  " + c.now; font-size: 12px; font-family: "monospace"; color: Theme.text; wrap: char-wrap; }
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            Btn { text: "Accept new identity"; clicked => { root.accept-pq-identity(c.user, c.identity); } }
                                         }
                                     }
                                 }

@@ -155,12 +155,15 @@ pair (FIPS 204), shared by the account's devices.
   deterministic) covers the UTF-8 of `user_id`, `device_id`, `key` and
   `ts` (as a decimal), joined with the byte 0x1f.
 - **Checking:** pin each user's identity key the first time you see it,
-  like their master key (check 6). A different one later counts only if
-  you've verified the user, **and** it came straight from one of their
-  cross-signed devices over Olm (in a request or key message, section 2
-  and above), never from the profile alone: the server keeps the profile,
-  and Matrix verification vouches for the Ed25519 master key, not this
-  one. **Once a user's identity is pinned,
+  like their master key (check 6). A different one later **never
+  replaces it by itself**, however it arrives and even if you've verified
+  the user in Matrix: that verification is Ed25519, the thing this identity
+  guards against, so with Ed25519 broken a forged device of a verified
+  person would bring the forger's identity. The new one is kept and shown
+  to the person (its fingerprint, the first 12 bytes of SHA-256 of the
+  key, beside the pinned one's) and is pinned only when they accept it,
+  ideally after comparing it with the other person some other way.
+  **Once a user's identity is pinned,
   accept a published entry only if it's signed by that identity, or its
   key is one you already knew for that device** (devices from before the
   identity keep working). An entry that fails this gets nothing until that

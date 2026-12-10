@@ -46,12 +46,17 @@ i-slint-backend-testing = "=1.19.0"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.17.2"
+# Pasting pictures and copied files into the message box (Slint's own paste
+# is text only). Already in the tree through Slint; its picture support on.
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 # Drag selection across messages (select.rs) reads the window's mouse and
 # Slint's item tree, which only these expose. Pinned: unstable APIs.
 slint = { version = "1.19.0", features = ["unstable-winit-030"] }
 i-slint-core = "=1.19.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# And on Wayland itself (not only through X11).
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 # Already in the tree (accessibility, file dialogs); used for notifications.
 zbus = "5"
 # Pausing a video holds ffmpeg still with a signal (player.rs); already in

@@ -1542,8 +1542,13 @@ pub async fn left_out(room: &Room) -> Result<Vec<(String, String, String)>> {
     let enc = client.encryption();
     let (me_user, me_device) = me(&client).context("not logged in")?;
     let known = ring.keys.lock().unwrap().keys(room.room_id().as_str());
+    let members = member_ids(room).await?;
+    let changed: BTreeSet<String> = {
+        let k = ring.keys.lock().unwrap();
+        members.iter().filter(|m| k.identity_change(m.as_str()).is_some()).map(|m| m.to_string()).collect()
+    };
     let mut out = Vec::new();
-    for member in member_ids(room).await? {
+    for member in members {
         let user: &UserId = member.as_ref();
         let devices = enc.get_user_devices(user).await?;
         let trusted = trusted_owner(&client, &ring, user).await;
@@ -1562,6 +1567,8 @@ pub async fn left_out(room: &Room) -> Result<Vec<(String, String, String)>> {
                 "their identity changed since you first saw them, and you haven't verified them: verify them to include them"
             } else if !dev.is_cross_signed_by_owner() {
                 "they haven't verified this device"
+            } else if !known.contains_key(&name) && changed.contains(user.as_str()) {
+                "their post-quantum identity changed: compare the new one with them, then accept it under \"Post-quantum identity changed\""
             } else if !known.contains_key(&name) {
                 "its post-quantum key hasn't reached you yet: their profile couldn't be read from your server, so their devices were asked for it directly (it comes once one of them is online), or it isn't on Whisker"
             } else {
@@ -1572,6 +1579,33 @@ pub async fn left_out(room: &Room) -> Result<Vec<(String, String, String)>> {
         }
     }
     Ok(out)
+}
+
+/// Members of `room` whose post-quantum identity changed since it was
+/// pinned: (user, the pinned one's fingerprint, the new one's, the new one).
+/// Their devices under the new one get no secrets until it's accepted
+/// ([`accept_identity`]).
+pub async fn identity_changes(room: &Room) -> Result<Vec<(String, String, String, String)>> {
+    let ring = ring(&room.client())?;
+    let mut out = Vec::new();
+    for member in member_ids(room).await? {
+        if let Some((was, now)) = ring.keys.lock().unwrap().identity_change(member.as_str()) {
+            out.push((member.to_string(), pq::identity_fingerprint(&was), pq::identity_fingerprint(&now), now));
+        }
+    }
+    Ok(out)
+}
+
+/// This account's person compared `user`'s new post-quantum identity with
+/// them and accepts it (`identity` as shown): pinned, and their devices
+/// under it trusted again. False if it's no longer the one waiting.
+pub fn accept_identity(client: &Client, user: &str, identity: &str) -> Result<bool> {
+    let ring = ring(client)?;
+    let done = ring.keys.lock().unwrap().accept_identity(user, identity);
+    if done {
+        ring.persist();
+    }
+    Ok(done)
 }
 
 pub async fn unreadable_devices(room: &Room) -> Result<usize> {
@@ -1952,20 +1986,20 @@ const IDENTITY_ENTRY: &str = "org.whisker.pq.identity";
 async fn with_identity(client: &Client, user: &UserId, identity: Option<String>, direct: bool, entries: Vec<(String, String, u64, Option<String>)>) -> Vec<(String, String, u64)> {
     let Ok(ring) = ring(client) else { return entries.into_iter().map(|(d, k, t, _)| (d, k, t)).collect() };
     let mut good_identity = None;
+    // Pinned on first sight; a different one is never taken by itself, not
+    // even from a person verified in Matrix (that's Ed25519, what this
+    // identity guards against), but waits for this account's person to
+    // compare and accept it (see `identity_changes`).
+    let _ = direct;
     if let Some(id) = identity.filter(|i| i.len() < 4096) {
-        let verified = client.encryption().get_user_identity(user).await.ok().flatten().is_some_and(|i| i.is_verified());
-        let (ok, news) = {
-            let mut k = ring.keys.lock().unwrap();
-            let had = k.has_identity_pin(user.as_str());
-            (k.identity_pinned(user.as_str(), &id, direct && verified), !had)
-        };
-        if news {
+        let (ok, changed) = ring.keys.lock().unwrap().identity_pinned(user.as_str(), &id);
+        if changed {
             ring.persist();
         }
         if ok {
             good_identity = Some(id);
         } else {
-            tracing::warn!("{user}'s post-quantum identity changed (and they aren't verified, or it came from their profile): their new devices aren't trusted with secrets");
+            tracing::warn!("{user}'s post-quantum identity changed: their devices under the new one aren't trusted with secrets until it's accepted");
         }
     }
     let pinned = ring.keys.lock().unwrap().has_identity_pin(user.as_str());

@@ -3093,6 +3093,18 @@ impl Ctl {
 
     /// Moves the open chat to a new one with the post-quantum lock, and
     /// opens that.
+    /// A member's changed post-quantum identity accepted, as compared.
+    async fn accept_pq_identity(&self, user: String, identity: String) {
+        let Some(account) = self.st.lock().unwrap().account else { return };
+        let Some(client) = self.mgr.client(account).await else { return };
+        match whisker_core::secure::accept_identity(&client, &user, &identity) {
+            Ok(true) => self.status(format!("Accepted {user}'s new post-quantum identity: their devices under it get padlocked messages again.")),
+            Ok(false) => self.status("That identity is no longer the one waiting; look again."),
+            Err(e) => self.status(format!("Couldn't accept it: {e:#}")),
+        }
+        self.open_room_info().await;
+    }
+
     async fn move_to_pq(&self) {
         let Some((_, room)) = self.current_room().await else { return };
         let Some(account) = self.st.lock().unwrap().account else { return };
@@ -4232,11 +4244,22 @@ impl Ctl {
         let (id, pinned) = (key.1.to_string(), d.pinned.clone());
         // Who this device leaves out of the padlock's secrets here, and why
         // (it may ask servers, so it comes after the rest).
-        self.ui(|u| u.set_pq_left_out(s("")));
+        self.ui(|u| {
+            u.set_pq_left_out(s(""));
+            u.set_pq_identity_changes(ModelRc::new(VecModel::from(Vec::<IdentityChange>::new())));
+        });
         if d.pq || whisker_core::secure::lock_on(&room) {
             let me = self.clone();
             let r = room.clone();
             self.spawn(async move {
+                // Changed identities first: they come from what's kept here.
+                if let Ok(list) = whisker_core::secure::identity_changes(&r).await {
+                    let rows: Vec<IdentityChange> = list
+                        .into_iter()
+                        .map(|(user, was, now, identity)| IdentityChange { user: s(user), was: s(was), now: s(now), identity: s(identity) })
+                        .collect();
+                    me.ui(move |u| u.set_pq_identity_changes(ModelRc::new(VecModel::from(rows))));
+                }
                 let text = match whisker_core::secure::left_out(&r).await {
                     Ok(list) => list.iter().map(|(user, device, why)| format!("• {user}, {device}: {why}")).collect::<Vec<_>>().join("\n"),
                     Err(e) => format!("Couldn't check who can read them: {e:#}"),
@@ -7290,6 +7313,50 @@ impl Ctl {
                 }
             }
         })
+    }
+
+    /// Ctrl+V (or Paste) in the message box: files copied in a file manager
+    /// (any number) or a copied picture (a screenshot, an image copied from
+    /// a page) are queued to send, like "+". False when the clipboard holds
+    /// neither, for the box to paste its text as usual. A picture goes into
+    /// the RAM folder (wiped on lock) as a PNG.
+    #[cfg(not(target_os = "android"))]
+    fn paste_files(&self) -> bool {
+        if self.st.lock().unwrap().room.is_none() {
+            return false;
+        }
+        let Ok(mut clip) = arboard::Clipboard::new() else { return false };
+        let files: Vec<PathBuf> = clip.get().file_list().unwrap_or_default().into_iter().filter(|p| p.is_file()).collect();
+        if !files.is_empty() {
+            for path in files {
+                self.dropped(path);
+            }
+            return true;
+        }
+        let Ok(img) = clip.get_image() else { return false };
+        let (w, h) = (img.width as u32, img.height as u32);
+        let rgba = img.bytes.into_owned();
+        let dir = media_dir(self.mgr.data_dir());
+        let me = self.clone();
+        self.spawn(async move {
+            let made = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+                let pic = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| anyhow::anyhow!("the copied picture is damaged"))?;
+                let mut b = [0u8; 8];
+                getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let folder = dir.join(format!("pasted-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+                std::fs::create_dir_all(&folder)?;
+                let path = folder.join("image.png");
+                pic.save_with_format(&path, image::ImageFormat::Png)?;
+                Ok(path)
+            })
+            .await;
+            match made {
+                Ok(Ok(path)) => me.dropped(path),
+                Ok(Err(e)) => me.status(format!("Couldn't paste the picture: {e:#}")),
+                Err(e) => me.status(format!("Couldn't paste the picture: {e}")),
+            }
+        });
+        true
     }
 
     /// A file dragged onto the window: queued for the open room, like "+".
@@ -10683,6 +10750,17 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_hide_device_note(move || c.hide_device_note());
     }
     on!(on_move_to_pq, move_to_pq);
+    {
+        let c = ctl.clone();
+        #[cfg(not(target_os = "android"))]
+        ui.on_paste_files(move || c.paste_files());
+        #[cfg(target_os = "android")]
+        ui.on_paste_files(move || {
+            let _ = &c;
+            false
+        });
+    }
+    on!(on_accept_pq_identity, |user, identity| accept_pq_identity);
     on!(on_room_encrypt, room_encrypt);
     on!(on_space_child, |id, add| space_child);
     on!(on_move_room, |id, dy| move_room);

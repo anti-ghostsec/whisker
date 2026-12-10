@@ -492,6 +492,7 @@ fn quick_reactions() -> Vec<QuickReaction> {
         .zip(emoji::QUICK_LABELS)
         .map(|(e, label)| QuickReaction {
             emoji: s(*e),
+            face: s(*e),
             label: s(label),
             icon: emoji::picture(e).and_then(|png| decode(png, 32, 32, false)).map(Image::from_rgba8).unwrap_or_default(),
         })
@@ -5524,14 +5525,21 @@ impl Ctl {
 
     /// The React menu: the usual few, then your custom emoji.
     fn show_quick_reactions(&self) {
-        let custom: Vec<(String, String, Option<Pixels>)> = {
+        let (custom, missing): (Vec<(String, String, Option<Pixels>)>, bool) = {
             let st = self.st.lock().unwrap();
-            st.emoji.iter().filter_map(|(_, x)| Some((x.name.clone(), x.mxc()?.to_string(), st.sticker_pics.get(&format!("emoji:{}", x.name)).cloned().flatten()))).collect()
+            let custom = st.emoji.iter().filter_map(|(_, x)| Some((x.name.clone(), x.mxc()?.to_string(), st.sticker_pics.get(&format!("emoji:{}", x.name)).cloned().flatten()))).collect();
+            (custom, st.emoji.iter().any(|(_, x)| !st.sticker_pics.contains_key(&format!("emoji:{}", x.name))))
         };
+        // Their pictures, without waiting for the sticker panel to be opened
+        // (shown again once they're in).
+        if missing {
+            self.load_sticker_pics();
+        }
         self.ui(move |u| {
             let mut quick = quick_reactions();
             quick.extend(custom.iter().map(|(name, mxc, px)| QuickReaction {
                 emoji: s(mxc),
+                face: s(name),
                 label: s(format!(":{name}:")),
                 icon: px.clone().map(Image::from_rgba8).unwrap_or_default(),
             }));

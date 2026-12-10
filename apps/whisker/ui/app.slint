@@ -25,6 +25,9 @@ export struct QuickReaction {
     emoji: string,
     label: string,
     icon: image,
+    // Shown while there's no picture: the emoji itself, or a custom
+    // emoji's name (never its mxc:// address).
+    face: string,
 }
 
 export struct AccountItem {
@@ -2464,25 +2467,41 @@ component MessageSheet inherits Rectangle {
                     padding-right: 8px;
                     padding-top: 8px;
                     spacing: 2px;
-                    if Prefs.menu-react && !root.item.notice: HorizontalLayout {
-                        alignment: space-around;
-                        padding-bottom: 6px;
-                        for r in root.quick-reactions: Rectangle {
-                            width: 48px;
-                            height: 48px;
-                            border-radius: 24px;
-                            background: qta.pressed ? Theme.hover : Theme.raised;
-                            if r.icon.width > 0: Image { source: r.icon; width: 28px; height: 28px; }
-                            if r.icon.width == 0: Text { text: r.emoji; font-size: 24px; }
-                            qta := TouchArea { clicked => { root.run("react:" + r.emoji); } }
-                        }
-                        Rectangle {
-                            width: 48px;
-                            height: 48px;
-                            border-radius: 24px;
-                            background: pta.pressed ? Theme.hover : Theme.raised;
-                            Text { text: "+"; font-size: 24px; color: Theme.text; }
-                            pta := TouchArea { clicked => { root.pick-reaction(); root.close(); } }
+                    // Custom emoji make it wider than a phone: it scrolls sideways.
+                    if Prefs.menu-react && !root.item.notice: Flickable {
+                        height: 54px;
+                        content-width: max(self.width, qrow.preferred-width);
+                        mouse-drag-pan-enabled: true;
+                        qrow := HorizontalLayout {
+                            width: max(parent.width, self.preferred-width);
+                            alignment: space-around;
+                            spacing: 4px;
+                            padding-bottom: 6px;
+                            for r in root.quick-reactions: Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 24px;
+                                clip: true;
+                                background: qta.pressed ? Theme.hover : Theme.raised;
+                                if r.icon.width > 0: Image { source: r.icon; width: 28px; height: 28px; }
+                                if r.icon.width == 0: Text {
+                                    text: r.face;
+                                    font-size: r.face == r.emoji ? 24px : 10px;
+                                    color: Theme.text;
+                                    width: 44px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                qta := TouchArea { clicked => { root.run("react:" + r.emoji); } }
+                            }
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 24px;
+                                background: pta.pressed ? Theme.hover : Theme.raised;
+                                Text { text: "+"; font-size: 24px; color: Theme.text; }
+                                pta := TouchArea { clicked => { root.pick-reaction(); root.close(); } }
+                            }
                         }
                     }
                     if root.links-open: VerticalLayout {

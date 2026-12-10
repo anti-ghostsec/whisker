@@ -8667,6 +8667,16 @@ impl Ctl {
         }
     }
 
+    fn set_forward_confirm(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.forward_confirm = on;
+        let _ = st.save(self.mgr.data_dir());
+        drop(st);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_forward_confirm(on);
+        }
+    }
+
     fn set_auto_update(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.auto_update = on;
@@ -10432,6 +10442,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     UTC_TIMES.store(prefs.utc_times, std::sync::atomic::Ordering::Relaxed);
     ui.global::<Prefs>().set_typst(prefs.typst);
     ui.global::<Prefs>().set_forward_as_is(prefs.forward_as_is);
+    ui.global::<Prefs>().set_forward_confirm(prefs.forward_confirm);
     ui.global::<Prefs>().set_twin_keys(prefs.twin_keys);
     ui.global::<Prefs>().set_auto_update(prefs.auto_update);
     ui.global::<Prefs>().set_app_version(s(whisker_core::update::current()));
@@ -10899,6 +10910,10 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_set_forward_as_is(move |b| c.set_forward_as_is(b));
+    }
+    {
+        let c = ctl.clone();
+        ui.on_set_forward_confirm(move |b| c.set_forward_confirm(b));
     }
     {
         let c = ctl.clone();

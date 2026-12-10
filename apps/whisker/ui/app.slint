@@ -2851,6 +2851,10 @@ export component AppWindow inherits Window {
     // Sharing files or text from another app: pick an account (step 0),
     // then a room (step 1). The rooms are `forward-rooms`.
     in-out property <bool> share-open;
+    // The room whose "Send here?" is showing in the forward or share list.
+    in-out property <string> forward-asking;
+    changed forward-open => { root.forward-asking = ""; }
+    changed share-open => { root.forward-asking = ""; }
     in property <string> share-what;
     in property <int> share-step;
     in property <string> share-account-name;
@@ -3154,6 +3158,7 @@ export component AppWindow inherits Window {
     callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
+    callback set-forward-confirm(bool);
     callback set-twin-keys(bool);
     callback set-auto-update(bool);
     callback check-update();
@@ -5100,6 +5105,7 @@ export component AppWindow inherits Window {
             set-utc-times(b) => { root.set-utc-times(b); }
             set-typst(b) => { root.set-typst(b); }
             set-forward-as-is(b) => { root.set-forward-as-is(b); }
+            set-forward-confirm(b) => { root.set-forward-confirm(b); }
             set-twin-keys(b) => { root.set-twin-keys(b); }
             set-auto-update(b) => { root.set-auto-update(b); }
             check-update => { root.check-update(); }
@@ -6083,13 +6089,24 @@ export component AppWindow inherits Window {
                             spacing: 10px;
                             VerticalLayout { alignment: center; Avatar { initial: f.initial; hue: f.hue; image: f.avatar; size: 34px; } }
                             Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                            VerticalLayout {
+                            if f.id != root.forward-asking: VerticalLayout {
                                 alignment: center;
                                 Btn {
                                     text: f.sent ? "Sent" : "Send";
                                     primary: !f.sent;
                                     enabled: !f.sent;
-                                    clicked => { root.forward-to(f.id); }
+                                    clicked => {
+                                        if Prefs.forward-confirm { root.forward-asking = f.id; } else { root.forward-to(f.id); }
+                                    }
+                                }
+                            }
+                            // "Send here?": a mistapped room doesn't get it.
+                            if f.id == root.forward-asking: VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Btn { text: "Cancel"; clicked => { root.forward-asking = ""; } }
+                                    Btn { text: "Send here"; primary: true; clicked => { root.forward-asking = ""; root.forward-to(f.id); } }
                                 }
                             }
                         }
@@ -6200,7 +6217,12 @@ export component AppWindow inherits Window {
                             height: 48px;
                             border-radius: 8px;
                             background: srta.has-hover && !root.share-busy ? Theme.hover : transparent;
-                            srta := TouchArea { enabled: !root.share-busy; clicked => { root.share-to(f.id); } }
+                            srta := TouchArea {
+                                enabled: !root.share-busy && f.id != root.forward-asking;
+                                clicked => {
+                                    if Prefs.forward-confirm { root.forward-asking = f.id; } else { root.share-to(f.id); }
+                                }
+                            }
                             HorizontalLayout {
                                 padding-left: 6px;
                                 padding-right: 6px;
@@ -6208,6 +6230,14 @@ export component AppWindow inherits Window {
                                 VerticalLayout { alignment: center; Avatar { initial: f.initial; hue: f.hue; image: f.avatar; size: 34px; } }
                                 Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                                 if f.sent: Text { text: "Sending…"; color: Theme.muted; vertical-alignment: center; }
+                                if !f.sent && f.id == root.forward-asking: VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Btn { text: "Cancel"; clicked => { root.forward-asking = ""; } }
+                                        Btn { text: "Send here"; primary: true; clicked => { root.forward-asking = ""; root.share-to(f.id); } }
+                                    }
+                                }
                             }
                         }
                     }

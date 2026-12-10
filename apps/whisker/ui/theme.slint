@@ -141,6 +141,9 @@ export global Prefs {
     // Forwarding an encrypted file reuses it (same key) where that's safe,
     // instead of uploading a fresh copy.
     in-out property <bool> forward-as-is: false;
+    // Forwarding (or sharing into Whisker) asks "Send here?" before it goes,
+    // so a mistapped room doesn't get it.
+    in-out property <bool> forward-confirm: true;
     // Twin accounts (same name, two servers) copy each other's room keys here.
     in-out property <bool> twin-keys: false;
     // How many hidden vaults are unlocked now (besides the one unlocked at start).

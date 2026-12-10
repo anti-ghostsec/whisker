@@ -365,6 +365,7 @@ component GeneralPage inherits VerticalLayout {
     callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
+    callback set-forward-confirm(bool);
     callback set-twin-keys(bool);
     callback set-auto-update(bool);
     callback check-update();
@@ -1215,6 +1216,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.forward-as-is;
                 toggled => { root.set-forward-as-is(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Ask before forwarding"; color: Theme.text; }
+                Text {
+                    text: "Forwarding a message, or sharing something into Whisker, asks \"Send here?\" for the room you picked before it goes, so a mistapped room doesn't get it.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.forward-confirm;
+                toggled => { root.set-forward-confirm(self.checked); }
             }
         }
         HorizontalLayout {
@@ -2111,6 +2128,7 @@ export component SettingsPage inherits Rectangle {
     callback set-utc-times(bool);
     callback set-typst(bool);
     callback set-forward-as-is(bool);
+    callback set-forward-confirm(bool);
     callback set-twin-keys(bool);
     callback set-auto-update(bool);
     callback check-update();
@@ -2245,6 +2263,7 @@ export component SettingsPage inherits Rectangle {
                             set-utc-times(b) => { root.set-utc-times(b); }
                             set-typst(b) => { root.set-typst(b); }
                             set-forward-as-is(b) => { root.set-forward-as-is(b); }
+                            set-forward-confirm(b) => { root.set-forward-confirm(b); }
                             set-twin-keys(b) => { root.set-twin-keys(b); }
                             set-auto-update(b) => { root.set-auto-update(b); }
                             check-update => { root.check-update(); }

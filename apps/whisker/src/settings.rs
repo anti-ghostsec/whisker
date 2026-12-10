@@ -85,6 +85,11 @@ pub struct AppSettings {
     /// can tell it's the same file.
     #[serde(default)]
     pub forward_as_is: bool,
+    /// Forwarding a message, or sharing something into Whisker, asks
+    /// "Send here?" for the room picked before it goes: a mistapped room
+    /// doesn't get it. On by default.
+    #[serde(default = "yes")]
+    pub forward_confirm: bool,
     /// Accounts with the same name on two servers (a main account and its
     /// backup), signed in here in the same vault, copy each other's room
     /// keys on this device, so each can read what the other can. Off by

@@ -5219,7 +5219,13 @@ impl Ctl {
         let local = OwnedEventId::try_from(format!("{}{}", timeline::LOCAL_ECHO, &whisker_core::vault::random_secret()[..12]))
             .expect("valid local event id");
         // People picked from @-suggestions, still named in the text.
-        let picked: Vec<(String, OwnedUserId)> = std::mem::take(&mut self.st.lock().unwrap().mentions).into_iter().filter(|(n, _)| text.contains(n.as_str())).collect();
+        let picked: Vec<(String, OwnedUserId)> = {
+            let mut st = self.st.lock().unwrap();
+            // The box was emptied as it went.
+            st.draft.clear();
+            std::mem::take(&mut st.mentions)
+        }
+        .into_iter().filter(|(n, _)| text.contains(n.as_str())).collect();
         let item = HistoryItem {
             bot: false,
             event_id: local.clone(),
@@ -6120,14 +6126,17 @@ impl Ctl {
 
     /// A person named in message `m` was clicked (or tapped): a reply to the
     /// message, with them mentioned in it, as to greet them.
-    fn greet(&self, m: &HistoryItem, user: OwnedUserId) {
+    async fn greet(&self, m: &HistoryItem, user: OwnedUserId) {
         let name = ui::people(m).into_iter().find(|(_, u)| u == user.as_str()).map_or_else(|| user.to_string(), |(n, _)| n);
         let label = format!("{}: {}", ui::short_name(m.sender_label()), m.body.lines().next().unwrap_or_default());
         let id = m.event_id.to_string();
+        // What's in the box now: the copy kept here can be stale (a sent
+        // message's text stayed in it, and came back with the name).
+        let typed = self.read(|u| u.get_draft().to_string()).await.unwrap_or_default();
         let new = {
             let mut st = self.st.lock().unwrap();
             st.reply_to = Some(m.event_id.clone());
-            let mut new = st.draft.clone();
+            let mut new = typed;
             if !new.is_empty() && !new.ends_with(char::is_whitespace) {
                 new.push(' ');
             }
@@ -6157,7 +6166,7 @@ impl Ctl {
             };
             match (room_link(l), found) {
                 (Some(RoomLink::User(user)), Some(m)) if !m.notice => match OwnedUserId::try_from(user) {
-                    Ok(u) => self.greet(&m, u),
+                    Ok(u) => self.greet(&m, u).await,
                     Err(_) => {}
                 },
                 _ => self.open_any_link(l.to_owned()).await,

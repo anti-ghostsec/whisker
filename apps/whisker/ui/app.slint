@@ -6218,8 +6218,11 @@ export component AppWindow inherits Window {
             card-width: 520px;
             dismiss => { root.bookmarks-open = false; }
             HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Bookmarks"; font-size: 18px; font-weight: 800; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                spacing: 10px;
+                VerticalLayout { alignment: center; BookmarkMark { size: 20px; } }
+                Text { text: "Bookmarks"; font-size: 18px; font-weight: 800; color: Theme.text; vertical-alignment: center; }
+                if root.bookmarks-total > 0: VerticalLayout { alignment: center; Pill { text: root.bookmarks-total; } }
+                Rectangle { horizontal-stretch: 1; }
                 IconBtn { icon: "✕"; size: 30px; clicked => { root.bookmarks-open = false; } }
             }
             if root.bookmarks-total > 3: Input { text <=> root.bookmarks-query; placeholder: "Search bookmarks"; edited(t) => { root.bookmarks-search(t); } }
@@ -6229,34 +6232,66 @@ export component AppWindow inherits Window {
                 content-height: blist.preferred-height;
                 blist := VerticalLayout {
                     width: bsv.visible-width;
-                    spacing: 2px;
-                    if root.bookmarks.length == 0: Text {
-                        text: root.bookmarks-total == 0 ? "Nothing bookmarked yet. Bookmark a message from its menu to find it here." : "No bookmarks match.";
-                        color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; font-size: 13px;
+                    spacing: 8px;
+                    if root.bookmarks.length == 0: VerticalLayout {
+                        padding-top: 18px;
+                        padding-bottom: 18px;
+                        spacing: 10px;
+                        HorizontalLayout { alignment: center; BookmarkMark { size: 40px; filled: false; tint: Theme.muted; } }
+                        Text {
+                            text: root.bookmarks-total == 0 ? "Nothing bookmarked yet. Bookmark a message from its menu to find it here." : "No bookmarks match.";
+                            color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; font-size: 13px;
+                        }
                     }
                     for b in root.bookmarks: Rectangle {
-                        border-radius: 8px;
-                        background: bta.has-hover && !b.gone ? Theme.hover : transparent;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: bta.has-hover && !b.gone ? Theme.hover : Theme.raised;
                         height: brow.preferred-height;
+                        clip: true;
                         bta := TouchArea { mouse-cursor: b.gone ? default : pointer; clicked => { if !b.gone { root.bookmark-open(b.room, b.event); } } }
+                        // A ribbon down the left edge, as on a bookmarked message.
+                        Rectangle { x: 0; width: 3px; background: b.gone ? Theme.border : Theme.accent; }
                         brow := HorizontalLayout {
-                            padding: 8px;
+                            padding: 10px;
+                            padding-left: 14px;
                             spacing: 10px;
-                            VerticalLayout { alignment: start; Avatar { initial: b.initial; hue: b.hue; size: 32px; } }
+                            VerticalLayout { alignment: start; Avatar { initial: b.initial; hue: b.hue; size: 34px; } }
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 4px;
                                 horizontal-stretch: 1;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: b.who; font-weight: 700; color: Theme.text; font-size: 13px; overflow: elide; }
-                                    Text { text: "in " + b.place; color: Theme.muted; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: b.who; font-weight: 700; color: Theme.text; font-size: 13px; overflow: elide; horizontal-stretch: 1; }
                                     Text { text: b.when; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
                                 }
                                 Text { text: b.text; color: b.gone ? Theme.muted : Theme.text; font-size: 13px; wrap: word-wrap; max-height: 58px; overflow: elide; }
+                                // The room, as a tag.
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        background: b.gone ? Theme.active : Theme.accent-soft;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            spacing: 4px;
+                                            Text { text: "#"; color: b.gone ? Theme.muted : Theme.accent; font-size: 11px; font-weight: 800; vertical-alignment: center; }
+                                            Text {
+                                                text: b.place + (b.gone ? " · left" : "");
+                                                accessible-label: "in " + b.place;
+                                                color: b.gone ? Theme.muted : Theme.text; font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             VerticalLayout {
                                 alignment: start;
-                                IconBtn { icon: "✕"; size: 26px; clicked => { root.bookmark-remove(b.room, b.event); } }
+                                // Finger-sized on phones.
+                                IconBtn { icon: "✕"; size: root.narrow ? 40px : 26px; clicked => { root.bookmark-remove(b.room, b.event); } }
                             }
                         }
                     }

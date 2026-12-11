@@ -269,7 +269,7 @@ Rooms without it (most public rooms) can be read by every server in them.
 and avatars.
 • Files come through your own server. Only if you turn on “Ask a file's own server” does Whisker \
 contact other servers directly, and then they see your IP address unless you use a proxy.
-• Whisker doesn't send public read receipts (unless you turn them on for someone, on their profile, and then only in chats with nobody else), and sends typing notifications only if you turn them on.
+• Whisker doesn't send public read receipts (unless you turn on “Let others see what I've read”, or turn them on for someone on their profile, and then only in chats with nobody else), and sends typing notifications only if you turn them on.
 • Verify your Whisker login from another session (or with emoji) so other people see it as verified; until then it shows as unverified.
 
 AI accounts

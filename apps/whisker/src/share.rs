@@ -264,7 +264,11 @@ pub fn listen(dir: &Path, on_newer: impl Fn() + Send + 'static) {
     if let Err(e) = whisker_core::stores::make_private_dir(dir) {
         return tracing::warn!("can't take shares from other apps: {e:#}");
     }
-    // Left over from a copy that didn't quit cleanly (hand_off found no one).
+    // Another Whisker started at the same moment has it: its socket isn't
+    // taken away (only one left over from a copy that didn't quit cleanly).
+    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+        return tracing::info!("another Whisker takes shares from other apps");
+    }
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
@@ -276,6 +280,9 @@ pub fn listen(dir: &Path, on_newer: impl Fn() + Send + 'static) {
             let mut buf = Vec::new();
             // Room for a handful of files at the upload limit, no more.
             let mut conn = conn;
+            // A sender that goes quiet without closing doesn't hold up every
+            // share after it.
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(30)));
             if (&mut conn).take(8 * (MAX_FILE + 4096)).read_to_end(&mut buf).is_ok() {
                 let (sender, rest) = split_build(&buf);
                 let items = decode(rest).unwrap_or_default();

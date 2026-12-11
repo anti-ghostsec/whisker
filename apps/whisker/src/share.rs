@@ -184,7 +184,9 @@ fn socket(dir: &Path) -> PathBuf {
 
 /// If Whisker is already open on `dir`, gives it `items` (or just brings it
 /// forward) and returns true: this copy should then quit. An open Whisker
-/// from an older build closes instead, and this one takes over (false).
+/// of an older version, opened again without a share (after an update),
+/// closes instead, and this one takes over (false). A share never closes
+/// it: that locked everything just to send a picture.
 #[cfg(unix)]
 pub fn hand_off(dir: &Path, items: &[Shared]) -> bool {
     use std::io::{Read, Write};
@@ -215,13 +217,19 @@ pub fn hand_off(dir: &Path, items: &[Shared]) -> bool {
     false
 }
 
-/// Which build of Whisker this is: the program file's size and time.
+/// Which build of Whisker this is: its version. (It was the program
+/// file's size and time, which differ for the same build when it's started
+/// from another copy of the file, as FerroOS's share does, or once an
+/// update replaced the file under a running Whisker. Each share then
+/// looked like a newer build, and the open Whisker locked and closed.)
 fn build_id() -> String {
-    let meta = std::env::current_exe().and_then(std::fs::metadata);
-    match meta {
-        Ok(m) => format!("{}-{:?}", m.len(), m.modified().ok()),
-        Err(_) => env!("CARGO_PKG_VERSION").to_owned(),
-    }
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// Whether version `a` is newer than `b` ("0.41.110" > "0.41.9").
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) > parts(b)
 }
 
 /// Before a share: who's sending it ([`build_id`]).
@@ -270,14 +278,17 @@ pub fn listen(dir: &Path, on_newer: impl Fn() + Send + 'static) {
             let mut conn = conn;
             if (&mut conn).take(8 * (MAX_FILE + 4096)).read_to_end(&mut buf).is_ok() {
                 let (sender, rest) = split_build(&buf);
-                if sender.is_some_and(|b| b != build_id()) {
+                let items = decode(rest).unwrap_or_default();
+                // Only a newer version opened on its own takes over; what
+                // it shares stays here, and this Whisker stays open.
+                if items.is_empty() && sender.is_some_and(|b| newer(&b, &build_id())) {
                     use std::io::Write;
                     let _ = conn.write_all(b"new");
                     drop(conn);
                     on_newer();
                     return;
                 }
-                deliver(decode(rest).unwrap_or_default());
+                deliver(items);
             }
         }
     });
@@ -506,6 +517,14 @@ pub mod android {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(newer("0.41.110", "0.41.9"));
+        assert!(newer("0.42.0", "0.41.110"));
+        assert!(!newer("0.41.110", "0.41.110"));
+        assert!(!newer("0.41.9", "0.41.110"));
+    }
 
     #[test]
     fn shares_cross_the_socket() {

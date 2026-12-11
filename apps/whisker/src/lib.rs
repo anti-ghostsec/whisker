@@ -5903,7 +5903,62 @@ impl Ctl {
         in_chat.or_else(in_files).cloned()
     }
 
+    /// A link clicked anywhere: a person's opens their profile, a room's
+    /// opens it (or a preview), anything else is a web link.
+    async fn open_any_link(&self, l: String) {
+        match room_link(&l) {
+            Some(RoomLink::User(user)) => self.profile_requested(user).await,
+            Some(RoomLink::Room(target, via)) => self.open_preview(target, via).await,
+            None => self.open_web_link(l).await,
+        }
+    }
+
+    /// A person named in message `m` was clicked (or tapped): a reply to the
+    /// message, with them mentioned in it, as to greet them.
+    fn greet(&self, m: &HistoryItem, user: OwnedUserId) {
+        let name = ui::people(m).into_iter().find(|(_, u)| u == user.as_str()).map_or_else(|| user.to_string(), |(n, _)| n);
+        let label = format!("{}: {}", ui::short_name(m.sender_label()), m.body.lines().next().unwrap_or_default());
+        let id = m.event_id.to_string();
+        let new = {
+            let mut st = self.st.lock().unwrap();
+            st.reply_to = Some(m.event_id.clone());
+            let mut new = st.draft.clone();
+            if !new.is_empty() && !new.ends_with(char::is_whitespace) {
+                new.push(' ');
+            }
+            new.push_str(&name);
+            new.push(' ');
+            st.mentions.push((name, user));
+            st.draft = new.clone();
+            new
+        };
+        self.ui(move |u| {
+            u.set_editing(s(""));
+            u.set_reply_label(s(label));
+            u.set_reply_to(s(&id));
+            u.set_draft(s(&new));
+            u.set_cursor_at(new.len() as i32);
+            u.set_cursor_request(u.get_cursor_request() + 1);
+        });
+    }
+
     async fn message_action(&self, action: String, id: String) {
+        // A link in a message's text. A person named there: a reply to them
+        // (their profile is in the message's menu). Anything else opens.
+        if let Some(l) = action.strip_prefix("link|") {
+            let found = match self.current_room().await {
+                Some((key, _)) => self.find(&key, &id),
+                None => None,
+            };
+            match (room_link(l), found) {
+                (Some(RoomLink::User(user)), Some(m)) if !m.notice => match OwnedUserId::try_from(user) {
+                    Ok(u) => self.greet(&m, u),
+                    Err(_) => {}
+                },
+                _ => self.open_any_link(l.to_owned()).await,
+            }
+            return;
+        }
         let Some((key, room)) = self.current_room().await else { return };
         let Some(m) = self.find(&key, &id) else { return };
         match action.as_str() {
@@ -10858,20 +10913,9 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         // Mentions link to matrix.to: open that person's profile instead.
         let c = ctl.clone();
-        ui.on_open_link(move |l| match room_link(&l) {
-            Some(RoomLink::User(user)) => {
-                let c2 = c.clone();
-                c.spawn(async move { c2.profile_requested(user).await });
-            }
-            // A room's link opens it, or a preview of it.
-            Some(RoomLink::Room(target, via)) => {
-                let c2 = c.clone();
-                c.spawn(async move { c2.open_preview(target, via).await });
-            }
-            None => {
-                let c2 = c.clone();
-                c.spawn(async move { c2.open_web_link(l.to_string()).await });
-            }
+        ui.on_open_link(move |l| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.open_any_link(l.to_string()).await });
         });
     }
     {

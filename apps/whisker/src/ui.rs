@@ -298,16 +298,36 @@ pub fn emoji_image(emoji: &str) -> Image {
     })
 }
 
+/// The people a message names: its mentions, then full user ids written
+/// in it (shown name, user id), each once.
+pub fn people(item: &HistoryItem) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mentioned = item.pills.iter().filter(|(_, u)| u.starts_with('@'));
+    let written = item.body.split(|c: char| c.is_whitespace() || "<>\"'(),;!?[]".contains(c)).map(|w| w.trim_end_matches(['.', ':'])).filter(|w| w.starts_with('@') && w.contains(':') && matrix_sdk::ruma::UserId::parse(*w).is_ok()).map(|w| (w.to_owned(), w.to_owned()));
+    for (n, u) in mentioned.cloned().chain(written) {
+        if !out.iter().any(|(_, o)| *o == u) {
+            out.push((n, u));
+        }
+    }
+    out
+}
+
 /// A message body as plain, selectable blocks (paragraphs, quotes, code,
 /// headings). Mentions show as the name, like the rest of the text.
 pub fn blocks(body: &str) -> ModelRc<Block> {
+    blocks_with(body, &[])
+}
+
+/// [`blocks`], with the people a message mentions (shown name, user id)
+/// made links where they're named (see [`format::styled_with`]).
+pub fn blocks_with(body: &str, people: &[(String, String)]) -> ModelRc<Block> {
     let v: Vec<Block> = format::merged(body)
         .into_iter()
         .map(|l| {
             // Paragraphs and quotes: bold, italic, code and struck-out text
             // drawn so, and web links clickable.
             let (plain, rich) = match l.kind {
-                format::Kind::Text | format::Kind::Quote => format::styled(&l.source),
+                format::Kind::Text | format::Kind::Quote => format::styled_with(&l.source, people),
                 format::Kind::Heading => (format::styled(&l.source).0, None),
                 _ => (l.source, None),
             };
@@ -541,7 +561,9 @@ impl Models {
             name: s(&name),
             menu_name: s(short_name(&name)),
             body: s(&r.item.body),
-            blocks: blocks(&r.item.body),
+            blocks: blocks_with(&r.item.body, &r.item.pills),
+            people_names: ModelRc::new(VecModel::from(people(&r.item).iter().map(|(n, _)| s(n)).collect::<Vec<_>>())),
+            people_ids: ModelRc::new(VecModel::from(people(&r.item).iter().map(|(_, u)| s(u)).collect::<Vec<_>>())),
             links: ModelRc::new(VecModel::from(format::links(&r.item.body).iter().map(s).collect::<Vec<_>>())),
             readers: ModelRc::new(VecModel::from(readers.iter().take(5).cloned().collect::<Vec<_>>())),
             all_readers: ModelRc::new(VecModel::from(readers)),

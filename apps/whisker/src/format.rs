@@ -135,6 +135,13 @@ fn prepared(s: &str) -> String {
 /// only those styles and web links, everything else shown as written.
 /// The second is `None` when there's nothing to style or link.
 pub fn styled(text: &str) -> (String, Option<String>) {
+    styled_with(text, &[])
+}
+
+/// [`styled`], with people made links too: the names in `people` (shown
+/// name, user id: a message's mentions) and any full user id written out
+/// (`@someone:server`), each linking to `https://matrix.to/#/@…`.
+pub fn styled_with(text: &str, people: &[(String, String)]) -> (String, Option<String>) {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     // Only inline Markdown: what would start a block (a heading, list,
     // quote, rule, code block) or be HTML, a Markdown link or an entity is
@@ -172,7 +179,7 @@ pub fn styled(text: &str) -> (String, Option<String>) {
     let mut pending = String::new();
     let flush = |pending: &mut String, plain: &mut String, rich: &mut String, any: &mut bool| {
         plain.push_str(pending);
-        *any |= push_linked(rich, pending);
+        *any |= push_linked(rich, pending, people);
         pending.clear();
     };
     for ev in Parser::new_ext(&input, Options::ENABLE_STRIKETHROUGH) {
@@ -215,7 +222,7 @@ pub fn styled(text: &str) -> (String, Option<String>) {
 /// Adds `text` to Slint Markdown `out`: its web addresses as links,
 /// everything else escaped, so shown exactly as written. Whether it had a
 /// link.
-fn push_linked(out: &mut String, text: &str) -> bool {
+fn push_linked(out: &mut String, text: &str, people: &[(String, String)]) -> bool {
     fn plain(out: &mut String, t: &str) {
         for (n, line) in t.split('\n').enumerate() {
             if n > 0 {
@@ -237,15 +244,29 @@ fn push_linked(out: &mut String, text: &str) -> bool {
     }
     let mut at = 0;
     let mut any = false;
-    for r in link_ranges(text) {
+    // Web addresses, then people where no address is.
+    let mut ranges: Vec<(std::ops::Range<usize>, Option<String>)> = link_ranges(text).into_iter().map(|r| (r, None)).collect();
+    for (r, user) in people_ranges(text, people) {
+        if !ranges.iter().any(|(o, _)| o.start < r.end && r.start < o.end) {
+            ranges.push((r, Some(user)));
+        }
+    }
+    ranges.sort_by_key(|(r, _)| r.start);
+    for (r, user) in ranges {
         // Shown exactly as it will open: the parsed address (look-alike
         // letters in the name as punycode, `xn--…`). The link target is
         // escaped too, so Markdown can't turn `&#64;` or the like into
-        // something else when it's clicked.
-        let Some(url) = clean_link(&text[r.clone()]) else { continue };
+        // something else when it's clicked. A person: shown as written.
+        let (shown, url) = match user {
+            Some(u) => (text[r.clone()].to_owned(), format!("https://matrix.to/#/{u}")),
+            None => {
+                let Some(url) = clean_link(&text[r.clone()]) else { continue };
+                (url.clone(), url)
+            }
+        };
         plain(out, &text[at..r.start]);
         out.push('[');
-        plain(out, &url);
+        plain(out, &shown);
         out.push_str("](<");
         for c in url.chars() {
             if c.is_ascii_punctuation() {
@@ -259,6 +280,43 @@ fn push_linked(out: &mut String, text: &str) -> bool {
     }
     plain(out, &text[at..]);
     any
+}
+
+/// Where people are named in `text`: each of `people`'s names (shown name,
+/// user id) standing as a word of its own, and every full user id written
+/// out (`@name:server`). Byte ranges with the user id, in no order.
+fn people_ranges(text: &str, people: &[(String, String)]) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut out: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let word_edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
+    let mut add = |r: std::ops::Range<usize>, user: String, out: &mut Vec<(std::ops::Range<usize>, String)>| {
+        if !out.iter().any(|(o, _)| o.start < r.end && r.start < o.end) {
+            out.push((r, user));
+        }
+    };
+    // Full user ids first: `@` after a space or the start, up to the end
+    // of the server name.
+    for (i, _) in text.match_indices('@') {
+        if !text[..i].chars().next_back().is_none_or(|c| c.is_whitespace() || "(<\"'[".contains(c)) {
+            continue;
+        }
+        let len = text[i..].find(|c: char| c.is_whitespace() || "<>\"'(),;!?".contains(c)).unwrap_or(text.len() - i);
+        let raw = text[i..i + len].trim_end_matches(['.', ':', ']']);
+        if raw.contains(':') && matrix_sdk::ruma::UserId::parse(raw).is_ok() {
+            add(i..i + raw.len(), raw.to_owned(), &mut out);
+        }
+    }
+    for (name, user) in people {
+        if !user.starts_with('@') || name.trim().is_empty() {
+            continue;
+        }
+        for (i, _) in text.match_indices(name.as_str()) {
+            let end = i + name.len();
+            if word_edge(text[..i].chars().next_back()) && word_edge(text[end..].chars().next()) {
+                add(i..end, user.clone(), &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// Where the web addresses in `text` are: byte ranges, in order.
@@ -351,6 +409,14 @@ mod merged_tests {
 
     #[test]
     fn bold_italic_and_code_are_drawn() {
+        let people = [("Ann Lee".to_owned(), "@ann:x.org".to_owned()), (":wave:".to_owned(), "mxc://x.org/w".to_owned())];
+        let (plain, rich) = styled_with("Welcome Ann Lee! Say hi to @bob:x.org.", &people);
+        assert_eq!(plain, "Welcome Ann Lee! Say hi to @bob:x.org.");
+        let rich = rich.unwrap();
+        assert!(rich.contains("[Ann Lee](<https\\:\\/\\/matrix\\.to\\/\\#\\/\\@ann\\:x\\.org>)"), "{rich}");
+        assert!(rich.contains("\\@bob\\:x\\.org](<https\\:\\/\\/matrix\\.to\\/\\#\\/\\@bob\\:x\\.org>)\\."), "{rich}");
+        // Not inside other words, not emoji, not an email address.
+        assert_eq!(styled_with("Ann Leeds wrote to ann@x.org :wave:", &people).1, None);
         assert_eq!(styled("***both***"), ("both".to_owned(), Some("***both***".to_owned())));
         assert_eq!(styled("an *em* and **strong**").0, "an em and strong");
         assert_eq!(styled("~~gone~~ and `x * y`"), ("gone and x * y".to_owned(), Some("~~gone~~ and `x * y`".to_owned())));

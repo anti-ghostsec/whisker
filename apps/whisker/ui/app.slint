@@ -281,6 +281,10 @@ export struct MessageItem {
     picture-width: length,
     picture-height: length,
     links: [string],
+    // The people it names (its mentions, and user ids written out): shown
+    // name and user id, side by side.
+    people-names: [string],
+    people-ids: [string],
     // People who have read up to here (at most 5), and how many more.
     readers: [Reader],
     // Everyone, for the list (`readers` is the first few).
@@ -1134,7 +1138,9 @@ component MessageRow inherits Rectangle {
     }
     // Taps do nothing when they end a hold.
     function act(a: string, id: string) { if !root.held { root.action(a, id); } }
-    function go(l: string) { if !root.held { root.link(l); } }
+    // A link in the text: the app decides (a person named starts a reply
+    // to them, see `message_action`'s "link|").
+    function go(l: string) { if !root.held { root.action("link|" + l, root.item.id); } }
     // Sound playing (or loading) in this message, in the window: a voice message, say.
     property <bool> sounding: root.item.media == 3 && Player.id == root.item.id;
     // Text selected in the message, for the menu's Copy.
@@ -1236,6 +1242,7 @@ component MessageRow inherits Rectangle {
                 }
                 if Prefs.menu-profile: MenuItem { title: "View profile"; activated => { root.action("profile", root.shown.id); } }
                 if Prefs.menu-copy-id: MenuItem { title: "Copy user id"; activated => { root.copy(root.shown.sender); } }
+                for n[i] in root.shown.people-names: MenuItem { title: "Profile of " + n; activated => { root.link("https://matrix.to/#/" + root.shown.people-ids[i]); } }
                 if Prefs.menu-block && !root.shown.mine && !root.shown.notice: MenuItem { title: "Block " + root.shown.menu-name; activated => { root.action("block", root.shown.id); } }
                 if Prefs.menu-source: MenuItem { title: "Show source"; activated => { root.action("source", root.shown.id); } }
             }
@@ -1538,7 +1545,8 @@ component MessageRow inherits Rectangle {
                         }
                         if !root.folded && (root.item.media == 0 || root.item.caption) && root.item.big-emoji.length == 0: Blocks { key: root.list + "|" + root.item.id; avail: root.width - 32px - 36px - 12px; blocks: root.item.blocks; faint: root.item.faint; quiet: root.item.bot; link(l) => { root.go(l); } selected(t) => { root.selection = t; } styled(on) => { root.styled-selection = on; } press(e) => { root.press(e); }
                             // A tap on text with links: its one link opens, or the menu with them all.
-                            tapped => { if !root.held { if root.item.links.length == 1 { root.link(root.item.links[0]); } else if root.item.links.length > 1 { root.held = true; root.hold(root.item); } } } }
+                            // A tap on someone named (and nothing else to open): a reply to them.
+                            tapped => { if !root.held { if root.item.links.length == 1 && root.item.people-ids.length == 0 { root.go(root.item.links[0]); } else if root.item.links.length == 0 && root.item.people-ids.length == 1 { root.go("https://matrix.to/#/" + root.item.people-ids[0]); } else if root.item.links.length + root.item.people-ids.length > 0 { root.held = true; root.hold(root.item); } } } }
                         if root.item.emotes.length > 0: HorizontalLayout {
                             alignment: start;
                             spacing: 6px;
@@ -2540,6 +2548,7 @@ component MessageSheet inherits Rectangle {
                         if root.item.poll-can-end: SheetRow { text: "End poll"; clicked => { root.run("end-poll"); } }
                         if Prefs.menu-profile: SheetRow { text: "View profile"; clicked => { root.run("profile"); } }
                         if Prefs.menu-copy-id: SheetRow { text: "Copy user id"; clicked => { root.copy(root.item.sender); root.close(); } }
+                        for n[i] in root.item.people-names: SheetRow { text: "Profile of " + n; clicked => { root.link("https://matrix.to/#/" + root.item.people-ids[i]); root.close(); } }
                         if Prefs.menu-block && !root.item.mine && !root.item.notice: SheetRow { text: "Block " + root.item.menu-name; clicked => { root.run("block"); } }
                         if Prefs.menu-source: SheetRow { text: "Show source"; clicked => { root.run("source"); } }
                         if !root.item.mine && root.can-moderate && !root.item.notice: SheetRow { text: "Moderate " + root.item.menu-name + " ›"; danger: true; clicked => { root.mod-open = true; } }

@@ -328,6 +328,10 @@ struct State {
     sticker_from: Option<timeline::Media>,
     /// Stickers' pictures, small (`None`: couldn't be loaded).
     sticker_pics: HashMap<String, Option<Pixels>>,
+    /// When a sticker's or emoji's picture last failed to come (by the
+    /// same key as `sticker_pics`): asked for again a minute later, not
+    /// marked as coming for good.
+    sticker_failed_at: HashMap<String, Instant>,
     editing: Option<OwnedEventId>,
     /// Messages ticked in the open room, to delete together.
     checked: HashSet<OwnedEventId>,
@@ -1188,6 +1192,12 @@ impl Ctl {
         let (c, account, room) = (self.clone(), key.0, key.1.clone());
         self.spawn(async move {
             let Some(client) = c.mgr.client(account).await else {
+                // Not online yet: asked for again when next shown, instead
+                // of staying "loading" for good.
+                let mut loading = c.loading.lock().unwrap();
+                for (id, _) in &wanted {
+                    loading.remove(id.as_str());
+                }
                 return;
             };
             for (id, attempts) in wanted {
@@ -5508,6 +5518,7 @@ impl Ctl {
             if vault != st.sticker_vault {
                 // Pictures are kept by name, and names repeat across vaults.
                 st.sticker_pics.clear();
+                st.sticker_failed_at.clear();
             }
             st.sticker_vault = vault;
         }
@@ -5698,6 +5709,7 @@ impl Ctl {
                 .map(|(_, x)| (x.name.clone(), x))
                 .chain(st.emoji.iter().map(|(_, x)| (format!("emoji:{}", x.name), x)))
                 .filter(|(k, _)| !st.sticker_pics.contains_key(k))
+                .filter(|(k, _)| st.sticker_failed_at.get(k).is_none_or(|t| t.elapsed() >= RETRY_FAILED_PREVIEW))
                 .map(|(k, x)| (k, x.clone()))
                 .collect()
         };
@@ -5712,19 +5724,59 @@ impl Ctl {
         }
         let c = self.clone();
         self.spawn(async move {
-            let Some(client) = c.mgr.client(account).await else { return };
+            // Asked for as a vault unlocks, before its accounts are back
+            // online: they're waited for. Pictures asked for then, while
+            // nothing could come, used to stay "coming" until restarted.
+            let mut client = None;
+            for _ in 0..60 {
+                client = c.mgr.client(account).await;
+                if client.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let Some(client) = client else {
+                let mut st = c.st.lock().unwrap();
+                for (k, _) in &want {
+                    if matches!(st.sticker_pics.get(k), Some(None)) {
+                        st.sticker_pics.remove(k);
+                        st.sticker_failed_at.insert(k.clone(), Instant::now());
+                    }
+                }
+                return;
+            };
             for (k, x) in want {
                 let Ok(src) = x.source() else { continue };
-                let px = match timeline::download(&client, &src, None).await {
-                    Ok(b) => tokio::task::spawn_blocking(move || decode(&b, 96, 96, false)).await.ok().flatten(),
-                    Err(_) => None,
-                };
+                // Tried a few times: a server not answering yet (just back
+                // online) or busy for a moment.
+                let mut px = None;
+                for wait in [0, 3, 10] {
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    match timeline::download(&client, &src, None).await {
+                        Ok(b) => {
+                            px = tokio::task::spawn_blocking(move || decode(&b, 96, 96, false)).await.ok().flatten();
+                            break;
+                        }
+                        Err(e) => tracing::info!("couldn't fetch the picture of :{}: ({e:#})", x.name),
+                    }
+                }
                 let mut st = c.st.lock().unwrap();
                 // Not one from a vault switched away from meanwhile.
                 if st.sticker_vault != from {
                     return;
                 }
-                st.sticker_pics.insert(k, px);
+                match px {
+                    Some(p) => {
+                        st.sticker_pics.insert(k.clone(), Some(p));
+                        st.sticker_failed_at.remove(&k);
+                    }
+                    // Not marked as coming: asked for again when next shown,
+                    // a minute on.
+                    None => {
+                        st.sticker_pics.remove(&k);
+                        st.sticker_failed_at.insert(k, Instant::now());
+                    }
+                }
             }
             c.show_stickers();
             c.show_quick_reactions();

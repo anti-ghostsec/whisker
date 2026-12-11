@@ -118,6 +118,14 @@ static SOURCES: Mutex<Vec<crate::droid::Target>> = Mutex::new(Vec::new());
 static UI: OnceLock<Weak<AppWindow>> = OnceLock::new();
 
 /// Wires the list's buttons.
+/// Grid or list, as last picked (kept in the settings).
+static CHOICE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// The grid-or-list choice kept from before.
+pub fn set_choice(grid: Option<bool>) {
+    *CHOICE.lock().unwrap() = grid;
+}
+
 pub fn install(ui: &AppWindow) {
     let _ = UI.set(ui.as_weak());
     let places: Vec<slint::SharedString> = PLACES.iter().map(|(l, _)| (*l).into()).collect();
@@ -301,8 +309,9 @@ fn show(u: &AppWindow, always: bool) {
         rows.push(PickEntry { name: name.into(), info: info.into(), dir, picked: st.picked.contains(&path), kind, thumb, up: false });
         kept.push((path, dir));
     }
-    // Mostly photos and videos: a grid of pictures, like a gallery.
-    let grid = files > 0 && media * 2 >= files;
+    // As last picked; else, mostly photos and videos: a grid of pictures,
+    // like a gallery.
+    let grid = CHOICE.lock().unwrap().unwrap_or(files > 0 && media * 2 >= files);
     st.entries = kept;
     let shown = st.dir.strip_prefix(&top).map(|p| format!("Phone storage/{}", p.display())).unwrap_or_else(|_| st.dir.display().to_string());
     u.set_picker_dir(shown.trim_end_matches('/').into());

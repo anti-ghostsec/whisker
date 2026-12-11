@@ -10764,6 +10764,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     mgr.set_media_in_vault(prefs.media_in_vault);
     ui.global::<Prefs>().set_send_typing(prefs.send_typing);
     ui.global::<Prefs>().set_send_reads(prefs.send_reads);
+    #[cfg(target_os = "android")]
+    picker::set_choice(prefs.picker_grid);
     mgr.set_reads_to_everyone(prefs.send_reads);
     ui.global::<Prefs>().set_voice_messages(prefs.voice_messages);
     ui.global::<Prefs>().set_voice_calls(prefs.voice_calls && voice::available());
@@ -11249,6 +11251,14 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_set_send_typing(move |b| c.set_send_typing(b));
         let c = ctl.clone();
         ui.on_set_send_reads(move |b| c.set_send_reads(b));
+        let c = ctl.clone();
+        ui.on_picker_view_picked(move |grid| {
+            #[cfg(target_os = "android")]
+            picker::set_choice(Some(grid));
+            let mut st = c.settings.lock().unwrap();
+            st.picker_grid = Some(grid);
+            let _ = st.save(c.mgr.data_dir());
+        });
         let c = ctl.clone();
         ui.on_go_to_pinned(move |id| {
             let c2 = c.clone();

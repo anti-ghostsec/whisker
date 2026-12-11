@@ -122,6 +122,10 @@ pub struct AppSettings {
     /// what you've read, unless turned on for someone in their profile).
     #[serde(default)]
     pub send_reads: bool,
+    /// The file picker (Android) as a grid of pictures (true) or a list,
+    /// as last picked; unset, it goes by what's in the folder.
+    #[serde(default)]
+    pub picker_grid: Option<bool>,
     /// The microphone button for recording voice messages.
     #[serde(default = "yes")]
     pub voice_messages: bool,

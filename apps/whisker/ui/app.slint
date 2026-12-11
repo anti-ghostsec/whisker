@@ -2759,6 +2759,13 @@ export component AppWindow inherits Window {
     in property <string> reply-label;
     in-out property <string> editing;
     in-out property <bool> stick-bottom: true;
+    // Where you are in the conversation, as the distance from its end.
+    // Kept when things load: older messages added above and pictures
+    // growing as they arrive don't move what you're reading. At the end,
+    // it stays at the end. Kept here, not in the scroll area, because on
+    // phones the conversation is taken down while a profile or Room info
+    // covers it, and it comes back where you were.
+    property <length> chat-from-bottom: 0px;
     // Something is drawn over the messages (the picture viewer, a dialog,
     // a menu that slides up…): dragging there mustn't start selecting the
     // message text underneath, which took the drag (a zoomed picture
@@ -3825,11 +3832,6 @@ export component AppWindow inherits Window {
                         msgs := ScrollView {
                             content-width: self.visible-width;
                             content-height: col.preferred-height;
-                            // Where you are, as the distance from the end of the
-                            // conversation. Kept when things load: older messages
-                            // added above and pictures growing as they arrive don't
-                            // move what you're reading. At the end, it stays at the end.
-                            property <length> from-bottom: 0px;
                             // The sizes the last time it was put in place.
                             property <length> seen-height: 0px;
                             property <length> seen-visible: 0px;
@@ -3847,7 +3849,7 @@ export component AppWindow inherits Window {
                                     root.anchor-top = false;
                                     root.stick-bottom = false;
                                     self.content-y = max(min(0px, self.content-y), self.visible-height - self.content-height);
-                                    self.from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
+                                    root.chat-from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
                                     self.seen-height = self.content-height;
                                     self.seen-visible = self.visible-height;
                                     return;
@@ -3855,16 +3857,16 @@ export component AppWindow inherits Window {
                                 if root.anchor-top {
                                     root.anchor-top = false;
                                     self.content-y = max(min(0px, self.content-y), self.visible-height - self.content-height);
-                                    self.from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
+                                    root.chat-from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
                                     self.seen-height = self.content-height;
                                     self.seen-visible = self.visible-height;
                                     self.blur-from = self.content-y;
                                     return;
                                 }
                                 if !root.stick-bottom && self.seen-height > 0px {
-                                    self.from-bottom = max(0px, self.seen-height + self.content-y - self.seen-visible);
+                                    root.chat-from-bottom = max(0px, self.seen-height + self.content-y - self.seen-visible);
                                 }
-                                self.content-y = min(0px, self.visible-height - self.content-height + (root.stick-bottom ? 0px : self.from-bottom));
+                                self.content-y = min(0px, self.visible-height - self.content-height + (root.stick-bottom ? 0px : root.chat-from-bottom));
                                 self.seen-height = self.content-height;
                                 self.seen-visible = self.visible-height;
                                 self.blur-from = self.content-y;
@@ -3881,7 +3883,7 @@ export component AppWindow inherits Window {
                                 if Prefs.touch && abs(self.content-y - self.blur-from) > 24px { root.blur-request += 1; }
                                 // The bottom of what's drawn isn't the end while newer rows aren't drawn.
                                 root.stick-bottom = !root.has-newer && self.content-y <= self.visible-height - self.content-height + 40px;
-                                self.from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
+                                root.chat-from-bottom = max(0px, self.content-height + self.content-y - self.visible-height);
                                 if root.has-above && self.content-y > -600px { root.window-up(); }
                                 if root.has-newer && self.content-y <= self.visible-height - self.content-height + 600px { root.window-down(); }
                             }
@@ -3902,14 +3904,14 @@ export component AppWindow inherits Window {
                                         if self.flash {
                                             root.stick-bottom = false;
                                             msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, 80px - self.y));
-                                            msgs.from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
+                                            root.chat-from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
                                         }
                                     }
                                     // Rows above it grew or came in: it's put back in place.
                                     changed y => {
                                         if root.pin-id == m.id {
                                             msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, 80px - self.y));
-                                            msgs.from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
+                                            root.chat-from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height);
                                         }
                                     }
                                     can-moderate: root.can-moderate;
@@ -3972,7 +3974,7 @@ export component AppWindow inherits Window {
                             drop-shadow-blur: 8px;
                             drop-shadow-color: #00000060;
                             older := Text { text: "Load older messages"; font-size: 12px; color: Theme.text; }
-                            TouchArea { mouse-cursor: pointer; clicked => { msgs.from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height); root.stick-bottom = false; root.load-older(); } }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.chat-from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height); root.stick-bottom = false; root.load-older(); } }
                         }
                         if !root.stick-bottom || root.has-newer: Rectangle {
                             x: parent.width - 52px;

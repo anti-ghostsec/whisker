@@ -332,6 +332,8 @@ struct State {
     /// same key as `sticker_pics`): asked for again a minute later, not
     /// marked as coming for good.
     sticker_failed_at: HashMap<String, Instant>,
+    /// Custom emoji whose file was checked to be on the server this run.
+    emoji_checked: HashSet<String>,
     editing: Option<OwnedEventId>,
     /// Messages ticked in the open room, to delete together.
     checked: HashSet<OwnedEventId>,
@@ -5470,6 +5472,8 @@ impl Ctl {
             let m = format!("Couldn't save it: {e:#}");
             return self.ui(move |u| u.set_sticker_error(s(m)));
         }
+        // A new file under this name: the old one kept isn't it.
+        let _ = self.mgr.set_extra(&vault, &stickers::file_key(&sticker.name), &serde_json::Value::Null).await;
         {
             let mut st = self.st.lock().unwrap();
             st.vault_stickers.entry(vault).or_default().0 = list;
@@ -5522,6 +5526,7 @@ impl Ctl {
         if let Err(e) = self.mgr.set_extra(&vault, stickers::EMOJI_KEY, &list).await {
             return fail(format!("Couldn't save it: {e:#}"));
         }
+        let _ = self.mgr.set_extra(&vault, &stickers::file_key(&format!("emoji:{}", emoji.name)), &serde_json::Value::Null).await;
         {
             let mut st = self.st.lock().unwrap();
             st.vault_stickers.entry(vault).or_default().1 = list;
@@ -5545,6 +5550,9 @@ impl Ctl {
     fn sticker_vault_changed(&self, force: bool) {
         {
             let mut st = self.st.lock().unwrap();
+            // Deleting a message never deletes a saved sticker's file
+            // (every vault's, not only the open one's).
+            whisker_core::anoncat::keep_files(st.vault_stickers.values().flat_map(|(a, b)| a.iter().chain(b)).filter_map(Sticker::file_mxc));
             let vault = st.account.and_then(|a| st.account_vaults.get(&a).cloned());
             if !force && vault == st.sticker_vault {
                 return;
@@ -5556,6 +5564,7 @@ impl Ctl {
                 // Pictures are kept by name, and names repeat across vaults.
                 st.sticker_pics.clear();
                 st.sticker_failed_at.clear();
+                st.emoji_checked.clear();
             }
             st.sticker_vault = vault;
         }
@@ -5604,6 +5613,7 @@ impl Ctl {
                 if let Err(e) = self.mgr.set_extra(&vault, stickers::EMOJI_KEY, &list).await {
                     return self.status(format!("Couldn't remove it: {e:#}"));
                 }
+                let _ = self.mgr.set_extra(&vault, &stickers::file_key(&format!("emoji:{name}")), &serde_json::Value::Null).await;
                 self.st.lock().unwrap().vault_stickers.entry(vault).or_default().1 = list;
             }
             return self.sticker_vault_changed(true);
@@ -5615,6 +5625,7 @@ impl Ctl {
             if let Err(e) = self.mgr.set_extra(&vault, stickers::VAULT_KEY, &list).await {
                 return self.status(format!("Couldn't remove it: {e:#}"));
             }
+            let _ = self.mgr.set_extra(&vault, &stickers::file_key(&name), &serde_json::Value::Null).await;
             self.st.lock().unwrap().vault_stickers.entry(vault).or_default().0 = list;
         }
         self.sticker_vault_changed(true);
@@ -5708,7 +5719,8 @@ impl Ctl {
             u.set_stick_bottom(true);
         });
         let always_encrypt = self.settings.lock().unwrap().upload.always_encrypt;
-        let sent = match whisker_core::stickers::for_room(room, &sticker, always_encrypt).await.and_then(|s| s.message()) {
+        let kept = self.kept_file(&sticker.name).await;
+        let sent = match whisker_core::stickers::for_room(room, &sticker, always_encrypt, kept).await.and_then(|s| s.message()) {
             Ok(m) => whisker_core::upload::post_reply(room, m, reply_to.as_deref()).await.map(drop),
             Err(e) => Err(e),
         };
@@ -5736,6 +5748,50 @@ impl Ctl {
         });
     }
 
+    /// The vault a saved sticker (`name`) or emoji (`emoji:name`) is in.
+    fn sticker_vault_of(&self, shown_as: &str) -> Option<VaultId> {
+        let st = self.st.lock().unwrap();
+        match shown_as.strip_prefix("emoji:") {
+            Some(n) => st.emoji.iter().find(|(_, x)| x.name == n).map(|(v, _)| v.clone()),
+            None => st.stickers.iter().find(|(_, x)| x.name == shown_as).map(|(v, _)| v.clone()),
+        }
+    }
+
+    /// A saved sticker's or emoji's file, as kept in its vault.
+    async fn kept_file(&self, shown_as: &str) -> Option<Vec<u8>> {
+        let vault = self.sticker_vault_of(shown_as)?;
+        let packed: String = self.mgr.extra(&vault, &stickers::file_key(shown_as)).await?;
+        stickers::unpack(&packed)
+    }
+
+    /// A custom emoji's file uploaded again from the vault's copy, and the
+    /// emoji pointed at it: its file on the server was deleted (anoncat
+    /// deletes yours when you take back a reaction carrying it). Messages
+    /// and reactions sent before keep the old address.
+    async fn reupload_emoji(&self, name: &str) -> bool {
+        let shown_as = format!("emoji:{name}");
+        let (Some(vault), Some(bytes)) = (self.sticker_vault_of(&shown_as), self.kept_file(&shown_as).await) else { return false };
+        let Some(account) = self.st.lock().unwrap().account else { return false };
+        let Some(client) = self.mgr.client(account).await else { return false };
+        let mut list: Vec<Sticker> = self.mgr.extra(&vault, stickers::EMOJI_KEY).await.unwrap_or_default();
+        let Some(e) = list.iter_mut().find(|x| x.name == name) else { return false };
+        let up = match stickers::upload_plain(&client, e, bytes).await {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::info!("couldn't upload :{name}: again ({e:#})");
+                return false;
+            }
+        };
+        let Ok(source) = serde_json::to_value(MediaSource::Plain(up)) else { return false };
+        e.source = source;
+        if self.mgr.set_extra(&vault, stickers::EMOJI_KEY, &list).await.is_err() {
+            return false;
+        }
+        self.st.lock().unwrap().vault_stickers.entry(vault).or_default().1 = list;
+        self.sticker_vault_changed(true);
+        true
+    }
+
     /// Downloads the pictures of stickers not shown yet, then shows them.
     fn load_sticker_pics(&self) {
         // (where its picture is kept, the sticker or emoji)
@@ -5761,6 +5817,40 @@ impl Ctl {
         }
         let c = self.clone();
         self.spawn(async move {
+            // Kept in the vault: shown from there, without the server.
+            let mut want_online = Vec::new();
+            for (k, x) in want {
+                let kept: Option<String> = match &from {
+                    Some(v) => c.mgr.extra(v, &stickers::file_key(&k)).await,
+                    None => None,
+                };
+                let px = match kept.and_then(|p| stickers::unpack(&p)) {
+                    Some(b) => tokio::task::spawn_blocking(move || decode(&b, 96, 96, false)).await.ok().flatten(),
+                    None => None,
+                };
+                match px {
+                    Some(p) => {
+                        let mut st = c.st.lock().unwrap();
+                        if st.sticker_vault != from {
+                            return;
+                        }
+                        st.sticker_pics.insert(k.clone(), Some(p));
+                        st.sticker_failed_at.remove(&k);
+                        // An emoji's file is checked on the server too (once a
+                        // run): a reaction is its file, so it must be there.
+                        if k.starts_with("emoji:") && st.emoji_checked.insert(k.clone()) {
+                            want_online.push((k, x, true));
+                        }
+                    }
+                    None => want_online.push((k, x, false)),
+                }
+            }
+            c.show_stickers();
+            c.show_quick_reactions();
+            let want = want_online;
+            if want.is_empty() {
+                return;
+            }
             // Asked for as a vault unlocks, before its accounts are back
             // online: they're waited for. Pictures asked for then, while
             // nothing could come, used to stay "coming" until restarted.
@@ -5774,7 +5864,11 @@ impl Ctl {
             }
             let Some(client) = client else {
                 let mut st = c.st.lock().unwrap();
-                for (k, _) in &want {
+                for (k, _, shown) in &want {
+                    if *shown {
+                        st.emoji_checked.remove(k);
+                        continue;
+                    }
                     if matches!(st.sticker_pics.get(k), Some(None)) {
                         st.sticker_pics.remove(k);
                         st.sticker_failed_at.insert(k.clone(), Instant::now());
@@ -5782,8 +5876,23 @@ impl Ctl {
                 }
                 return;
             };
-            for (k, x) in want {
+            for (k, x, shown) in want {
                 let Ok(src) = x.source() else { continue };
+                // An emoji already shown from the vault: is its file still on
+                // the server (not a copy kept on this device)?
+                if shown {
+                    let req = matrix_sdk::media::MediaRequestParameters { source: src, format: matrix_sdk::media::MediaFormat::File };
+                    if let Err(e) = client.media().get_media_content(&req, false).await {
+                        let e = format!("{e:#}");
+                        if e.contains("404") || e.contains("NOT_FOUND") || e.contains("not found") {
+                            tracing::info!("the file of :{}: is gone from the server; uploading it again", x.name);
+                            c.reupload_emoji(&x.name).await;
+                        } else {
+                            c.st.lock().unwrap().emoji_checked.remove(&k);
+                        }
+                    }
+                    continue;
+                }
                 // Tried a few times: a server not answering yet (just back
                 // online) or busy for a moment.
                 let mut px = None;
@@ -5791,6 +5900,13 @@ impl Ctl {
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                     match timeline::download(&client, &src, None).await {
                         Ok(b) => {
+                            // Kept in the vault from now on.
+                            if b.len() <= stickers::MAX_KEPT_FILE
+                                && let Some(v) = &from
+                                && let Err(e) = c.mgr.set_extra(v, &stickers::file_key(&k), &stickers::pack(&b)).await
+                            {
+                                tracing::info!("couldn't keep the file of :{}: in the vault ({e:#})", x.name);
+                            }
                             px = tokio::task::spawn_blocking(move || decode(&b, 96, 96, false)).await.ok().flatten();
                             break;
                         }
@@ -6404,10 +6520,24 @@ impl Ctl {
                     l.retain(|r| r.event_id != id);
                 }
                 self.update_message(key, target);
-                if !id.as_str().starts_with(timeline::LOCAL_ECHO)
-                    && let Err(e) = room.redact(&id, None, None).await
-                {
-                    self.status(format!("Couldn't remove the reaction: {e}"));
+                if !id.as_str().starts_with(timeline::LOCAL_ECHO) {
+                    match room.redact(&id, None, None).await {
+                        Err(e) => self.status(format!("Couldn't remove the reaction: {e}")),
+                        // Your own custom emoji: anoncat deletes its file with
+                        // the reaction, so it's uploaded again from the vault.
+                        Ok(_) if whisker_core::anoncat::is_kept(emoji) && whisker_core::anoncat::deletes_files(&room.client()) => {
+                            let name = self.st.lock().unwrap().emoji.iter().find(|(_, x)| x.mxc().is_some_and(|m| m.as_str() == emoji)).map(|(_, x)| x.name.clone());
+                            if let Some(name) = name {
+                                let c = self.clone();
+                                self.spawn(async move {
+                                    // After the server's deleted it.
+                                    tokio::time::sleep(Duration::from_secs(3)).await;
+                                    c.reupload_emoji(&name).await;
+                                });
+                            }
+                        }
+                        Ok(_) => {}
+                    }
                 }
             }
             None => {

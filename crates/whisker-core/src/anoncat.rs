@@ -169,12 +169,32 @@ pub async fn files_of(room: &matrix_sdk::Room, ev: &matrix_sdk::deserialized_res
     deletable(&client, mxcs_in(&content))
 }
 
+/// Files never asked to be deleted: saved stickers and custom emoji. A sent
+/// sticker is its saved file, so deleting the message deleted the sticker
+/// for good (and every other message that sent it).
+static KEPT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// Sets the files [`delete_files`] leaves alone (saved stickers and emoji).
+pub fn keep_files(mxcs: impl IntoIterator<Item = String>) {
+    *KEPT.lock().unwrap() = mxcs.into_iter().collect();
+}
+
+/// Whether `mxc` is a saved sticker's or emoji's file.
+pub fn is_kept(mxc: &str) -> bool {
+    KEPT.lock().unwrap().contains(mxc)
+}
+
 /// Asks the server to delete our files `mxcs`, everywhere they were shared.
 /// Best effort: a server without this yet (404), or one that says no, is
-/// left as it is; the message is deleted either way.
+/// left as it is; the message is deleted either way. Saved stickers' and
+/// emoji's files ([`keep_files`]) are never asked for.
 pub async fn delete_files(client: &Client, mxcs: &[String]) {
     let url = format!("{}{BASE}/media/delete", base(client));
     for mxc in mxcs {
+        if is_kept(mxc) {
+            tracing::debug!("kept {mxc}: it's a saved sticker or emoji");
+            continue;
+        }
         let mut req = client.http_client().post(&url).json(&serde_json::json!({ "mxc": mxc }));
         if let Some(t) = client.access_token() {
             req = req.bearer_auth(t);
@@ -203,6 +223,15 @@ mod tests {
         let mut got = mxcs_in(&c);
         got.sort();
         assert_eq!(got, ["mxc://anoncat.cc/abc", "mxc://anoncat.cc/thumb"]);
+    }
+
+    #[test]
+    fn saved_stickers_are_never_deleted() {
+        keep_files(["mxc://anoncat.cc/sticker".to_owned()]);
+        assert!(is_kept("mxc://anoncat.cc/sticker"));
+        assert!(!is_kept("mxc://anoncat.cc/photo"));
+        keep_files([]);
+        assert!(!is_kept("mxc://anoncat.cc/sticker"));
     }
 
     #[test]

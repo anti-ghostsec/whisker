@@ -21,6 +21,29 @@ pub const VAULT_KEY: &str = "stickers";
 /// only read those as plain `mxc://` addresses.
 pub const EMOJI_KEY: &str = "emoji";
 
+/// Where the file of a saved sticker (`name`) or emoji (`emoji:name`) is
+/// kept in the vault, so it never depends on the server keeping it: anoncat
+/// deletes your file when you delete a message carrying it, and a sent
+/// sticker (or a reaction with an emoji) carried the saved one itself.
+pub fn file_key(shown_as: &str) -> String {
+    format!("sticker-file:{shown_as}")
+}
+
+/// Biggest file kept in the vault (bigger ones stay only on the server).
+pub const MAX_KEPT_FILE: usize = 4 * 1024 * 1024;
+
+/// A file as it's kept in the vault.
+pub fn pack(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// A file kept with [`pack`].
+pub fn unpack(s: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(s).ok()
+}
+
 /// Widest and tallest a sticker is shown, so other apps draw it small.
 const SHOWN_PX: u64 = 256;
 
@@ -48,6 +71,14 @@ impl Sticker {
             MediaSource::Plain(u) => Some(u),
             MediaSource::Encrypted(_) => None,
         }
+    }
+
+    /// The address of its file (plain or encrypted).
+    pub fn file_mxc(&self) -> Option<String> {
+        Some(match self.source().ok()? {
+            MediaSource::Plain(u) => u.to_string(),
+            MediaSource::Encrypted(f) => f.url.to_string(),
+        })
     }
 
     pub fn source(&self) -> Result<MediaSource> {
@@ -84,12 +115,39 @@ impl Sticker {
 /// as a plain copy (uploaded once per run), as apps expect there; some only
 /// showed the encrypted one as a file. Not with `always_encrypt` (Settings →
 /// Uploads: files are encrypted in such rooms too).
-pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt: bool) -> Result<Sticker> {
+///
+/// On anoncat, a message deleted in a room without encryption has its
+/// sender's files deleted by the server, which can read it: sent as the
+/// saved file, deleting one sent sticker deleted the sticker for good. There
+/// each one sent is a copy of its own (a small upload), so the saved file is
+/// never in a message.
+///
+/// With its file kept in the vault (`kept`), each one sent is a new upload
+/// of that file (encrypted in an encrypted room), whatever became of the
+/// saved file on the server.
+pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt: bool, kept: Option<Vec<u8>>) -> Result<Sticker> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
     static PLAIN: LazyLock<Mutex<HashMap<String, matrix_sdk::ruma::OwnedMxcUri>>> = LazyLock::new(Default::default);
-    let MediaSource::Encrypted(file) = sticker.source()? else { return Ok(sticker.clone()) };
-    if always_encrypt || room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true) {
+    let source = sticker.source()?;
+    let encrypted_room = room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true);
+    let client = room.client();
+    let own_copy = kept.is_some() || (!encrypted_room && sticker.file_mxc().is_some_and(|m| !crate::anoncat::deletable(&client, vec![m]).is_empty()));
+    if own_copy {
+        let data = match kept {
+            Some(d) => d,
+            None => crate::timeline::download(&client, &source, None).await?,
+        };
+        let new = if always_encrypt || encrypted_room {
+            MediaSource::Encrypted(Box::new(client.upload_encrypted_file(&mut std::io::Cursor::new(data)).await?))
+        } else {
+            let mime: mime_guess::mime::Mime = sticker.mime.as_deref().and_then(|m| m.parse().ok()).unwrap_or(mime_guess::mime::IMAGE_PNG);
+            MediaSource::Plain(client.media().upload(&mime, data, None).await?.content_uri)
+        };
+        return Ok(Sticker { source: serde_json::to_value(new)?, ..sticker.clone() });
+    }
+    let MediaSource::Encrypted(file) = source else { return Ok(sticker.clone()) };
+    if always_encrypt || encrypted_room {
         return Ok(sticker.clone());
     }
     let key = file.url.to_string();
@@ -97,7 +155,6 @@ pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt
     let mxc = match known {
         Some(m) => m,
         None => {
-            let client = room.client();
             let data = crate::timeline::download(&client, &MediaSource::Encrypted(file), None).await?;
             let mime: mime_guess::mime::Mime = sticker.mime.as_deref().and_then(|m| m.parse().ok()).unwrap_or(mime_guess::mime::IMAGE_PNG);
             let up = client.media().upload(&mime, data, None).await?;
@@ -106,6 +163,12 @@ pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt
         }
     };
     Ok(Sticker { source: serde_json::to_value(MediaSource::Plain(mxc))?, ..sticker.clone() })
+}
+
+/// `bytes` (the file of `sticker`) uploaded as a new plain file.
+pub async fn upload_plain(client: &matrix_sdk::Client, sticker: &Sticker, bytes: Vec<u8>) -> Result<matrix_sdk::ruma::OwnedMxcUri> {
+    let mime: mime_guess::mime::Mime = sticker.mime.as_deref().and_then(|m| m.parse().ok()).unwrap_or(mime_guess::mime::IMAGE_PNG);
+    Ok(client.media().upload(&mime, bytes, None).await?.content_uri)
 }
 
 /// A name usable as `:name:` — lowercase letters, digits, `-` and `_`,

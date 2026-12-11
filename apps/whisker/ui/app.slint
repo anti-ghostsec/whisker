@@ -456,6 +456,7 @@ export struct BookmarkItem {
 export struct PinnedItem {
     who: string,
     text: string,
+    id: string,
 }
 
 export struct RoomDetails {
@@ -468,6 +469,9 @@ export struct RoomDetails {
     avatar: image,
     encrypted: bool,
     join-rule: string,
+    // "invite", "space", "public" or "other".
+    join-kind: string,
+    can-set-join: bool,
     history: string,
     /// What a secure room hides and locks (empty for other rooms).
     secure: string,
@@ -2012,6 +2016,7 @@ component RoomRow inherits Rectangle {
         Menu {
             if root.item.invite: MenuItem { title: "Accept invitation"; activated => { root.menu("accept"); } }
             if root.item.invite: MenuItem { title: "Decline invitation"; activated => { root.menu("leave"); } }
+            if root.item.space && !root.item.invite: MenuItem { title: "Open"; activated => { root.opened(); } }
             if root.item.space: MenuItem { title: root.item.open ? "Fold" : "Unfold"; activated => { root.menu("toggle"); } }
             if !root.item.invite && !root.item.space: MenuItem { title: root.item.pinned ? "Unpin" : "Pin to top"; activated => { root.menu(root.item.pinned ? "unpin" : "pin"); } }
             if !root.item.invite && !root.item.space: MenuItem { title: "Mark as read"; activated => { root.menu("read"); } }
@@ -2108,6 +2113,12 @@ component RoomRow inherits Rectangle {
         mouse-cursor: root.dragging ? MouseCursor.grabbing : MouseCursor.pointer;
         clicked => {
             if root.dragged { root.dragged = false; return; }
+            // Phones have no double tap here: a space's name opens it, its
+            // arrow folds it.
+            if Prefs.touch && root.item.space && !root.item.invite && self.mouse-x > 8px + root.item.depth * 16px + 28px {
+                root.opened();
+                return;
+            }
             root.clicked();
         }
         // A space: a click folds or unfolds it, a double click opens it.
@@ -2937,6 +2948,10 @@ export component AppWindow inherits Window {
     in property <RoomDetails> room-details;
     in property <[MemberItem]> members;
     in property <[PinnedItem]> pinned;
+    // How many messages are pinned in the open room (the pin by its name shows then).
+    in property <int> current-pins;
+    // A pinned message was clicked: go to it in the chat.
+    callback go-to-pinned(string);
     // The room panel's list of files sent in the room.
     // The room's files: pictures and videos, and the rest, by month.
     in property <[FileSection]> media-sections;
@@ -3121,6 +3136,8 @@ export component AppWindow inherits Window {
     callback room-files(string);
     callback room-invite(string);
     callback room-edit(string, string);
+    // Who can join the open room: "invite", "space" or "public".
+    callback set-join-rule(string);
     callback room-avatar(string);
     in property <image> card-picture;
     callback card-action(string, AgentForm);
@@ -3205,6 +3222,7 @@ export component AppWindow inherits Window {
     callback set-link-previews(int);
     callback set-invidious(string);
     callback set-send-typing(bool);
+    callback set-send-reads(bool);
     callback set-voice-messages(bool);
     callback set-voice-calls(bool);
     callback set-change-voice(bool);
@@ -3618,6 +3636,10 @@ export component AppWindow inherits Window {
                             if root.current-room != "" && !root.current-preview && !root.current-invite: VerticalLayout {
                                 alignment: center;
                                 IconBtn { magnifier: true; active: root.find-open; clicked => { root.activity(); root.find-open = !root.find-open; root.find-focus += 1; } }
+                            }
+                            if root.current-room != "" && !root.current-preview && root.current-pins > 0: VerticalLayout {
+                                alignment: center;
+                                IconBtn { pin: true; clicked => { root.activity(); root.open-room-info(); } }
                             }
                             if root.current-room != "" && !root.current-preview: VerticalLayout {
                                 alignment: center;
@@ -4555,7 +4577,11 @@ export component AppWindow inherits Window {
                                     Btn { text: "Mention"; horizontal-stretch: 1; clicked => { root.profile-action("mention", root.profile.user-id); } }
                                     Btn { text: "Copy address"; horizontal-stretch: 1; clicked => { root.copy-text(root.profile.user-id); } }
                                 }
-                                if !root.profile.is-me: HorizontalLayout {
+                                if !root.profile.is-me && Prefs.send-reads: Text {
+                                    text: "Everyone sees your read receipts (Settings: Let others see what I've read).";
+                                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                }
+                                if !root.profile.is-me && !Prefs.send-reads: HorizontalLayout {
                                     spacing: 8px;
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -4731,6 +4757,21 @@ export component AppWindow inherits Window {
                                     Pill { text: root.room-details.join-rule; }
                                     Pill { text: root.room-details.members; }
                                 }
+                                // Who can join (Element's Access): a room only.
+                                if root.room-details.can-set-join && !root.current-space && !root.info-editing: VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "WHO CAN JOIN"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Btn { text: "Invited"; primary: root.room-details.join-kind == "invite"; horizontal-stretch: 1; clicked => { root.activity(); root.set-join-rule("invite"); } }
+                                        Btn { text: "Space members"; primary: root.room-details.join-kind == "space"; horizontal-stretch: 1; clicked => { root.activity(); root.set-join-rule("space"); } }
+                                        Btn { text: "Anyone"; primary: root.room-details.join-kind == "public"; horizontal-stretch: 1; clicked => { root.activity(); root.set-join-rule("public"); } }
+                                    }
+                                    Text {
+                                        text: root.room-details.join-kind == "space" ? "Members of the spaces it's in can find and join it, no invite needed." : root.room-details.join-kind == "public" ? "Anyone with the address can join." : "Space members: anyone in a space it's in can join without an invite.";
+                                        font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                    }
+                                }
                                 if !root.info-editing: VerticalLayout {
                                     spacing: 4px;
                                     Text { text: "DESCRIPTION"; font-size: 10px; font-weight: 800; color: Theme.muted; }
@@ -4766,13 +4807,33 @@ export component AppWindow inherits Window {
                                         border-radius: 8px;
                                         VerticalLayout {
                                             padding: 8px;
-                                            Text { text: p.who; font-size: 11px; font-weight: 700; color: Theme.muted; }
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                Text { text: p.who; font-size: 11px; font-weight: 700; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
+                                                Text {
+                                                    text: "Go to message ›"; font-size: 11px; color: go-ta.has-hover ? Theme.text : Theme.accent;
+                                                    go-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            if root.narrow { root.room-info-open = false; root.profile-open = false; }
+                                                            root.go-to-pinned(p.id);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Its own height: a menu area doesn't pass the text's
+                                            // on, and the text showed as nothing. Long ones (rules)
+                                            // are cut short here; Go to message shows all of it.
+                                            Rectangle {
+                                                height: min(ptext.preferred-height, 160px);
+                                                clip: true;
                                             ContextMenuArea {
                                                 Menu {
                                                     MenuItem { title: "Copy"; activated => { ptext.copy(); } }
                                                     MenuItem { title: "Select all"; activated => { ptext.focus(); ptext.select-all(); } }
                                                 }
-                                                ptext := TextInput { text: p.text; read-only: true; single-line: false; wrap: word-wrap; color: Theme.text; selection-background-color: Theme.accent.transparentize(0.55); }
+                                                ptext := TextInput { x: 0; y: 0; width: parent.width; text: p.text; read-only: true; single-line: false; wrap: word-wrap; color: Theme.text; selection-background-color: Theme.accent.transparentize(0.55); }
+                                            }
                                             }
                                         }
                                     }
@@ -5147,6 +5208,7 @@ export component AppWindow inherits Window {
             set-link-previews(i) => { root.set-link-previews(i); }
             set-invidious(t) => { root.set-invidious(t); }
             set-send-typing(b) => { root.set-send-typing(b); }
+            set-send-reads(b) => { root.set-send-reads(b); }
             set-voice-messages(b) => { root.set-voice-messages(b); }
             set-voice-calls(b) => { root.set-voice-calls(b); }
             set-change-voice(b) => { root.set-change-voice(b); }

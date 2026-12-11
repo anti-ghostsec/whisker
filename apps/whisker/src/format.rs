@@ -288,7 +288,7 @@ fn push_linked(out: &mut String, text: &str, people: &[(String, String)]) -> boo
 fn people_ranges(text: &str, people: &[(String, String)]) -> Vec<(std::ops::Range<usize>, String)> {
     let mut out: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let word_edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '_');
-    let mut add = |r: std::ops::Range<usize>, user: String, out: &mut Vec<(std::ops::Range<usize>, String)>| {
+    let add = |r: std::ops::Range<usize>, user: String, out: &mut Vec<(std::ops::Range<usize>, String)>| {
         if !out.iter().any(|(o, _)| o.start < r.end && r.start < o.end) {
             out.push((r, user));
         }

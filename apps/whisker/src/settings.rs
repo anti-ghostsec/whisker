@@ -118,6 +118,10 @@ pub struct AppSettings {
     /// Tell others when you're typing (off: it's metadata the server sees).
     #[serde(default)]
     pub send_typing: bool,
+    /// Read receipts everyone can see, in every room (off: only you know
+    /// what you've read, unless turned on for someone in their profile).
+    #[serde(default)]
+    pub send_reads: bool,
     /// The microphone button for recording voice messages.
     #[serde(default = "yes")]
     pub voice_messages: bool,

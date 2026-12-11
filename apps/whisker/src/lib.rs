@@ -2258,8 +2258,10 @@ impl Ctl {
             Some(root) => msgs.retain(|m| &m.event_id == root || m.thread.as_ref() == Some(root)),
         }
         drop_repeat_joins(&mut msgs);
+        // Pin changes stay (as in Element): a click goes to the message.
+        // They're the only notices about another message.
         if !show_events {
-            msgs.retain(|m| !m.notice);
+            msgs.retain(|m| !m.notice || m.reply_to.is_some());
         }
         let by_id: HashMap<&OwnedEventId, &HistoryItem> = msgs.iter().map(|m| (&m.event_id, m)).collect();
         // Everything loaded, for replies to messages not shown here (one
@@ -3246,6 +3248,12 @@ impl Ctl {
             return self.show_messages().await;
         }
         self.ui(|u| u.set_current_invite(false));
+        // A room whose creation event isn't here yet (just made or joined
+        // elsewhere): the server says whether it's a space, or a space
+        // opened as a chat.
+        if room.create_content().is_none() {
+            timeline::check_room_type(&room).await;
+        }
         // A space opens (double-clicked; a click only folds it) as a page
         // of its rooms, unfolded in the list.
         if timeline::is_space(&room) {
@@ -3313,7 +3321,9 @@ impl Ctl {
             st.row_limit = Some(ROWS_FIRST);
             st.window.remove(&key);
         }
+        let pins = room.pinned_event_ids().map_or(0, |v| v.len()) as i32;
         self.ui(move |u| {
+            u.set_current_pins(pins);
             u.set_thread_open(false);
             u.set_loading_history(true);
             u.set_reply_to(s(""));
@@ -4224,6 +4234,13 @@ impl Ctl {
         }
     }
 
+    /// Goes to a pinned message (from the list in Room info).
+    async fn go_to_pinned(&self, id: String) {
+        let Ok(target) = OwnedEventId::try_from(id) else { return };
+        let Some((key, room)) = self.current_room().await else { return };
+        self.jump_to(&key, &room, target).await;
+    }
+
     async fn profile_requested(&self, user: String) {
         let Ok(user) = OwnedUserId::try_from(user) else { return };
         let Some(key) = self.current() else { return };
@@ -4291,6 +4308,8 @@ impl Ctl {
                 avatar,
                 encrypted: d.encrypted,
                 join_rule: s(&d.join_rule),
+                join_kind: s(&d.join_kind),
+                can_set_join: d.can_set_join,
                 history: s(&d.history),
                 secure: s(&d.secure),
                 members: s(format!("{} members", d.members)),
@@ -4300,7 +4319,8 @@ impl Ctl {
                 can_move_pq: d.can_move_pq,
                 pq: d.pq,
             });
-            let pins: Vec<PinnedItem> = pinned.iter().map(|(w, t)| PinnedItem { who: s(w), text: s(t) }).collect();
+            u.set_current_pins(pinned.len() as i32);
+            let pins: Vec<PinnedItem> = pinned.iter().map(|(w, t, id)| PinnedItem { who: s(w), text: s(t), id: s(id) }).collect();
             u.set_pinned(ModelRc::new(VecModel::from(pins)));
             u.set_members(ModelRc::default());
             u.set_media_sections(ModelRc::default());
@@ -4401,6 +4421,23 @@ impl Ctl {
             }
             Err(e) => {
                 let m = format!("Couldn't change the picture: {e:#}");
+                self.ui(move |u| u.set_room_info_status(s(m)));
+            }
+        }
+    }
+
+    async fn set_join_rule(&self, rule: String) {
+        let Some((key, room)) = self.current_room().await else { return };
+        let Some(client) = self.mgr.client(key.0).await else { return };
+        match whisker_core::rooms::set_join_rule(&client, &room, &rule).await {
+            Ok(()) => {
+                self.ui(|u| u.set_room_info_status(s("Saved.")));
+                // The server's answer comes with the next sync.
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                self.open_room_info().await;
+            }
+            Err(e) => {
+                let m = format!("{e:#}");
                 self.ui(move |u| u.set_room_info_status(s(m)));
             }
         }
@@ -6197,6 +6234,12 @@ impl Ctl {
             // Whisker's own notes (where history starts) are nobody's.
             "profile" if m.notice && m.event_id.as_str().starts_with("$whisker-") => {}
             // A join, leave, kick…: the person it's about, not who did it.
+            // A pin change: the message it's about.
+            "profile" if m.notice && m.reply_to.is_some() => {
+                if let Some(target) = m.reply_to.clone() {
+                    self.jump_to(&key, &room, target).await;
+                }
+            }
             "profile" => self.open_profile(&key, m.member.as_ref().map_or_else(|| m.sender.clone(), |c| c.user.clone())).await,
             // Block (Matrix's ignore): from the message menu, when turned on.
             "block" if !m.notice && !m.sender.as_str().is_empty() => {
@@ -8397,6 +8440,16 @@ impl Ctl {
         });
     }
 
+    fn set_send_reads(&self, on: bool) {
+        let mut st = self.settings.lock().unwrap();
+        st.send_reads = on;
+        let _ = st.save(self.mgr.data_dir());
+        self.mgr.set_reads_to_everyone(on);
+        if let Some(u) = self.ui.upgrade() {
+            u.global::<Prefs>().set_send_reads(on);
+        }
+    }
+
     fn set_send_typing(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.send_typing = on;
@@ -10580,6 +10633,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_media_in_vault(prefs.media_in_vault);
     mgr.set_media_in_vault(prefs.media_in_vault);
     ui.global::<Prefs>().set_send_typing(prefs.send_typing);
+    ui.global::<Prefs>().set_send_reads(prefs.send_reads);
+    mgr.set_reads_to_everyone(prefs.send_reads);
     ui.global::<Prefs>().set_voice_messages(prefs.voice_messages);
     ui.global::<Prefs>().set_voice_calls(prefs.voice_calls && voice::available());
     ui.global::<Prefs>().set_change_voice(prefs.change_voice);
@@ -10793,6 +10848,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_room_files, |what| room_files);
     on!(on_room_invite, |users| room_invite);
     on!(on_room_edit, |n, t| room_edit);
+    on!(on_set_join_rule, |r| set_join_rule);
     on!(on_room_avatar, |a| room_avatar);
     on!(on_forward_search, |q| forward_search);
     on!(on_open_bookmarks, open_bookmarks);
@@ -11061,6 +11117,13 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_set_send_typing(move |b| c.set_send_typing(b));
+        let c = ctl.clone();
+        ui.on_set_send_reads(move |b| c.set_send_reads(b));
+        let c = ctl.clone();
+        ui.on_go_to_pinned(move |id| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.go_to_pinned(id.to_string()).await });
+        });
         let c = ctl.clone();
         ui.on_set_voice_messages(move |b| c.set_voice_messages(b));
         let c = ctl.clone();

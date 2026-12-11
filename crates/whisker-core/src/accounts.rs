@@ -143,6 +143,8 @@ pub struct AccountManager {
     /// Keep the media cache in the vault (packed in on lock, back at
     /// unlock) instead of only in memory.
     media_in_vault: Arc<std::sync::atomic::AtomicBool>,
+    /// Read receipts go to everyone (off: private, unless each other member is in `read_receipts_to`).
+    reads_to_everyone: Arc<std::sync::atomic::AtomicBool>,
     /// anoncat's signed address list (see [`crate::addresses`]).
     addresses: Arc<tokio::sync::Mutex<crate::addresses::Store>>,
     /// Whether the daily address list check is running.
@@ -227,6 +229,7 @@ impl AccountManager {
             last_proxy: Arc::default(),
             media_cache: Arc::new(std::sync::atomic::AtomicU64::new(DEFAULT_MEDIA_CACHE)),
             media_in_vault: Arc::default(),
+            reads_to_everyone: Arc::default(),
             addresses: Arc::default(),
             address_checks: Arc::default(),
             order_lock: Arc::default(),
@@ -276,6 +279,10 @@ impl AccountManager {
     /// vault locks, and back in place at the next unlock, so pictures show
     /// at once. Off (the default), it lives in memory only and is gone on
     /// lock. Turned off, the copy in the vault goes at its next save.
+    pub fn set_reads_to_everyone(&self, on: bool) {
+        self.reads_to_everyone.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn set_media_in_vault(&self, on: bool) {
         self.media_in_vault.store(on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2452,7 +2459,8 @@ impl AccountManager {
         };
         if let Some(ev) = latest {
             let to = self.inner.read().await.live.get(&account).map(|a| a.record.read_receipts_to.clone()).unwrap_or_default();
-            let public = !to.is_empty() && {
+            let everyone = self.reads_to_everyone.load(std::sync::atomic::Ordering::Relaxed);
+            let public = everyone || !to.is_empty() && {
                 let me = c.user_id();
                 let others: Vec<_> = room
                     .members_no_sync(matrix_sdk::RoomMemberships::ACTIVE)

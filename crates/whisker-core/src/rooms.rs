@@ -167,8 +167,14 @@ pub async fn create_room(client: &Client, r: NewRoom) -> Result<Room> {
     let secure = r.secure;
     let (name, topic) = (r.name.trim().to_owned(), r.topic.trim().to_owned());
     let invited = r.invite.clone();
+    let space = r.space;
     let req = create_request(r)?;
     let room = client.create_room(req).await.map_err(|e| anyhow!("couldn't create the room: {e}"))?;
+    // Known as a space straight away: its creation event only arrives with
+    // the next sync, and until then it opened as a chat.
+    if space {
+        timeline::mark_space(room.room_id());
+    }
     if !secure.any() {
         return Ok(room);
     }
@@ -270,6 +276,31 @@ fn create_request(r: NewRoom) -> Result<CreateRequest> {
     Ok(req)
 }
 
+/// Changes who can join `room`: "invite" (only people invited), "public"
+/// (anyone), or "space" (members of any of your spaces that list it, as
+/// Element's "Space members"; it must be in one first).
+pub async fn set_join_rule(client: &Client, room: &Room, rule: &str) -> Result<()> {
+    let content = match rule {
+        "invite" => serde_json::json!({ "join_rule": "invite" }),
+        "public" => serde_json::json!({ "join_rule": "public" }),
+        "space" => {
+            let mut spaces = Vec::new();
+            for s in client.joined_rooms() {
+                if timeline::is_space(&s) && timeline::read_space_children(&s).await.iter().any(|c| c == room.room_id()) {
+                    spaces.push(serde_json::json!({ "type": "m.room_membership", "room_id": s.room_id() }));
+                }
+            }
+            if spaces.is_empty() {
+                anyhow::bail!("Add this room to a space first (in the space's info), then its members can join.");
+            }
+            serde_json::json!({ "join_rule": "restricted", "allow": spaces })
+        }
+        _ => anyhow::bail!("unknown join rule {rule}"),
+    };
+    room.send_state_event_raw("m.room.join_rules", "", content).await.context("couldn't change who can join (it may need an admin)")?;
+    Ok(())
+}
+
 /// Lists `child` in `space` (or takes it out, `add` false), and says so in
 /// the room too when allowed there (`m.space.parent`), as other apps do.
 pub async fn set_space_child(client: &Client, space: &Room, child: &matrix_sdk::ruma::RoomId, add: bool) -> Result<()> {
@@ -363,6 +394,11 @@ pub struct RoomDetails {
     pub avatar: Option<OwnedMxcUri>,
     pub encrypted: bool,
     pub join_rule: String,
+    /// Who can join, for the choice in Room info: "invite", "space",
+    /// "public", or "other" (asking to join, or something unknown).
+    pub join_kind: String,
+    /// May change who can join.
+    pub can_set_join: bool,
     pub history: String,
     /// What a secure room hides and locks, and who can't read it.
     pub secure: String,
@@ -376,8 +412,8 @@ pub struct RoomDetails {
     pub can_move_pq: bool,
     /// Has the post-quantum lock.
     pub pq: bool,
-    /// Text of pinned messages (where rooms usually keep their rules).
-    pub pinned: Vec<(String, String)>,
+    /// Pinned messages (where rooms usually keep their rules), newest pin first: (who wrote it, its text, its id).
+    pub pinned: Vec<(String, String, String)>,
 }
 
 /// For room info: what a secure room hides and locks.
@@ -419,13 +455,20 @@ pub async fn can_move_to_pq(room: &Room) -> bool {
 
 pub async fn details(room: &Room) -> RoomDetails {
     let me = room.own_user_id().to_owned();
-    let (can_edit, can_set_avatar, can_invite) = match room.power_levels().await {
+    let (can_edit, can_set_avatar, can_invite, can_set_join) = match room.power_levels().await {
         Ok(pl) => (
             pl.user_can_send_state(&me, matrix_sdk::ruma::events::StateEventType::RoomTopic),
             pl.user_can_send_state(&me, matrix_sdk::ruma::events::StateEventType::RoomAvatar),
             pl.user_can_invite(&me),
+            pl.user_can_send_state(&me, matrix_sdk::ruma::events::StateEventType::RoomJoinRules),
         ),
-        Err(_) => (false, false, false),
+        Err(_) => (false, false, false, false),
+    };
+    let join_kind = match room.join_rule() {
+        Some(JoinRule::Public) => "public",
+        Some(JoinRule::Invite) | None => "invite",
+        Some(JoinRule::Restricted(_)) => "space",
+        _ => "other",
     };
     let join_rule = match room.join_rule() {
         Some(JoinRule::Public) => "Anyone can join",
@@ -443,18 +486,18 @@ pub async fn details(room: &Room) -> RoomDetails {
     };
     // Pinned messages from the local cache when it has them, all at once,
     // alongside the description (which may need the server).
-    let pins = room.pinned_event_ids().unwrap_or_default().into_iter().rev().take(5).map(|id| async move {
+    let pins = room.pinned_event_ids().unwrap_or_default().into_iter().rev().take(50).map(|id| async move {
         let ev = tokio::time::timeout(std::time::Duration::from_secs(5), room.load_or_fetch_event(&id, None)).await.ok()?.ok()?;
         match crate::secure::opened(room, &ev).await.ok()?.deserialize() {
             Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(m)))) => {
                 let who = timeline::member_profile(room, &m.sender).await.0.unwrap_or_else(|| m.sender.localpart().to_owned());
-                Some((who, timeline::message_body(&m.content.msgtype).0))
+                Some((who, timeline::message_body(&m.content.msgtype).0, id.to_string()))
             }
             _ => None,
         }
     });
     let (pinned, topic, secure) = tokio::join!(futures_util::future::join_all(pins), topic(room), secure_note(room));
-    let pinned: Vec<(String, String)> = pinned.into_iter().flatten().collect();
+    let pinned: Vec<(String, String, String)> = pinned.into_iter().flatten().collect();
     RoomDetails {
         name: timeline::room_name(room).await,
         topic,
@@ -465,6 +508,8 @@ pub async fn details(room: &Room) -> RoomDetails {
         avatar: room.avatar_url(),
         encrypted: room.encryption_state().is_encrypted(),
         join_rule: join_rule.into(),
+        join_kind: join_kind.into(),
+        can_set_join,
         history: history.into(),
         secure,
         members: room.joined_members_count(),

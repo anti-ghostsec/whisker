@@ -9,6 +9,14 @@ use matrix_sdk::ruma::events::{AnySyncStateEvent, SyncStateEvent};
 
 /// What `ev` did, as a sentence, with `name(user_id)` giving display names.
 /// `None` for events not worth a line (or redacted ones).
+/// The message a pin change is about (the one pinned, else the one
+/// unpinned), so a click on the notice goes to it.
+pub fn pin_target(ev: &AnySyncStateEvent) -> Option<matrix_sdk::ruma::OwnedEventId> {
+    let AnySyncStateEvent::RoomPinnedEvents(SyncStateEvent::Original(e)) = ev else { return None };
+    let before = e.unsigned.prev_content.as_ref().and_then(|p| p.pinned.clone()).unwrap_or_default();
+    e.content.pinned.iter().rev().find(|id| !before.contains(id)).or_else(|| before.iter().find(|id| !e.content.pinned.contains(id))).cloned()
+}
+
 pub fn describe(ev: &AnySyncStateEvent, name: impl Fn(&str) -> String) -> Option<String> {
     let who = name(ev.sender().as_str());
     let text = match ev {
@@ -66,7 +74,16 @@ pub fn describe(ev: &AnySyncStateEvent, name: impl Fn(&str) -> String) -> Option
             Some(a) => format!("{who} set the room address to {a}"),
             None => format!("{who} removed the room address"),
         },
-        AnySyncStateEvent::RoomPinnedEvents(SyncStateEvent::Original(_)) => format!("{who} changed the pinned messages"),
+        AnySyncStateEvent::RoomPinnedEvents(SyncStateEvent::Original(e)) => {
+            let before = e.unsigned.prev_content.as_ref().and_then(|p| p.pinned.clone()).unwrap_or_default();
+            let added = e.content.pinned.iter().filter(|id| !before.contains(id)).count();
+            let removed = before.iter().filter(|id| !e.content.pinned.contains(id)).count();
+            match (added, removed) {
+                (1, 0) => format!("{who} pinned a message"),
+                (0, 1) => format!("{who} unpinned a message"),
+                _ => format!("{who} changed the pinned messages"),
+            }
+        }
         AnySyncStateEvent::RoomTombstone(SyncStateEvent::Original(e)) => {
             format!("{who} upgraded the room; it continues in {}", e.content.replacement_room)
         }

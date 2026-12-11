@@ -408,6 +408,11 @@ pub async fn rooms(client: &Client) -> Vec<RoomSummary> {
 static SPACES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>> = std::sync::LazyLock::new(Default::default);
 
 /// Whether a room is a space (a folder of rooms) rather than a chat.
+/// Remembers that this room is a space (one just made here).
+pub fn mark_space(id: &matrix_sdk::ruma::RoomId) {
+    SPACES.lock().unwrap().insert(id.to_owned());
+}
+
 pub fn is_space(room: &Room) -> bool {
     room.is_space() || SPACES.lock().unwrap().contains(room.room_id())
 }
@@ -1243,7 +1248,8 @@ pub async fn notice_item(
         sender_avatar,
         body,
         ts: ev.origin_server_ts(),
-        reply_to: None,
+        // A pin change: the message it's about (a click goes to it).
+        reply_to: crate::notices::pin_target(ev),
         media: None,
         edited: false,
         notice: true,

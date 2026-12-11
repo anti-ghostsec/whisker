@@ -377,6 +377,7 @@ component GeneralPage inherits VerticalLayout {
     callback set-link-previews(int);
     callback set-invidious(string);
     callback set-send-typing(bool);
+    callback set-send-reads(bool);
     callback set-voice-messages(bool);
     callback set-voice-calls(bool);
     callback set-change-voice(bool);
@@ -688,6 +689,22 @@ component GeneralPage inherits VerticalLayout {
             Switch {
                 checked: Prefs.send-typing;
                 toggled => { root.set-send-typing(self.checked); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: "Let others see what I've read"; color: Theme.text; }
+                Text {
+                    text: "Read receipts for everyone, in every room. Off by default: your server and your other devices still know what you've read, nobody else does. A person's profile can turn them on for just them.";
+                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                }
+            }
+            Switch {
+                checked: Prefs.send-reads;
+                toggled => { root.set-send-reads(self.checked); }
             }
         }
         HorizontalLayout {
@@ -2140,6 +2157,7 @@ export component SettingsPage inherits Rectangle {
     callback set-link-previews(int);
     callback set-invidious(string);
     callback set-send-typing(bool);
+    callback set-send-reads(bool);
     callback set-voice-messages(bool);
     callback set-voice-calls(bool);
     callback set-change-voice(bool);
@@ -2275,6 +2293,7 @@ export component SettingsPage inherits Rectangle {
                             set-link-previews(i) => { root.set-link-previews(i); }
                             set-invidious(t) => { root.set-invidious(t); }
                             set-send-typing(b) => { root.set-send-typing(b); }
+                            set-send-reads(b) => { root.set-send-reads(b); }
                             set-voice-messages(b) => { root.set-voice-messages(b); }
                             set-voice-calls(b) => { root.set-voice-calls(b); }
                             set-change-voice(b) => { root.set-change-voice(b); }

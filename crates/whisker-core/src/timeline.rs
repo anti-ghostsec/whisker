@@ -212,22 +212,21 @@ fn with_details(body: &str, formatted: Option<&matrix_sdk::ruma::events::room::m
 /// `<details>` and `<summary>`, paragraphs and lines kept, bold, italic
 /// and code marked, list items as `- `.
 fn details_text(html: &str) -> String {
+    use crate::html::Piece;
     let mut out = String::new();
-    let mut rest = html;
     let mut pre = false;
-    while let Some(i) = rest.find('<') {
-        out.push_str(&rest[..i]);
-        let Some(j) = rest[i..].find('>') else {
-            rest = "";
-            break;
-        };
-        let raw = &rest[i..i + j + 1];
-        let closing = raw.starts_with("</");
-        let tag = raw.trim_start_matches('<').trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or_default().to_ascii_lowercase();
-        let line = |out: &mut String| {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
+    let line = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+    };
+    for p in crate::html::pieces(html) {
+        let (tag, closing) = match p {
+            Piece::Text(t) => {
+                out.push_str(&crate::html::decode_entities(t));
+                continue;
             }
+            Piece::Tag { name, closing, .. } => (name, closing),
         };
         match tag.as_str() {
             "details" | "summary" => {
@@ -264,10 +263,8 @@ fn details_text(html: &str) -> String {
             "code" if !pre => out.push('`'),
             _ => {}
         }
-        rest = &rest[i + j + 1..];
     }
-    out.push_str(rest);
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&").trim().to_owned()
+    out.trim().to_owned()
 }
 
 pub fn message_body(m: &MessageType) -> (String, bool) {

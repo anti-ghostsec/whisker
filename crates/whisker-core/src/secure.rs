@@ -15,7 +15,7 @@ use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState};
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, RoomId, TransactionId, UserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, TransactionId, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -119,7 +119,7 @@ pub fn forget_all() {
     ASKED.lock().unwrap().clear();
     ANSWERED.lock().unwrap().clear();
     HANDING.lock().unwrap().clear();
-    UNREAD.lock().unwrap().clear();
+    UNDECRYPTED.lock().unwrap().clear();
     PUBLISHED.lock().unwrap().clear();
     PUBLISHED_HERE.lock().unwrap().clear();
     KEYS_ASKED.lock().unwrap().clear();
@@ -657,7 +657,9 @@ pub fn joined(room: &Room) {
 /// looked at. The server can't see inside encrypted events and counts them
 /// as unread messages (a badge of 99+ for nothing to read); they're taken
 /// off the room's count.
-static HIDDEN_UNREAD: LazyLock<Mutex<HashMap<OwnedRoomId, HiddenUnread>>> = LazyLock::new(Default::default);
+/// By account (its user id) and room: two of your accounts in one room
+/// (twins) each have their own count; shared, each reset the other's.
+static HIDDEN_UNREAD: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), HiddenUnread>>> = LazyLock::new(Default::default);
 
 #[derive(Default)]
 struct HiddenUnread {
@@ -672,9 +674,9 @@ struct HiddenUnread {
 }
 
 /// A housekeeping event from someone else synced in `room`.
-pub fn note_hidden_unread(room: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
+pub fn note_hidden_unread(room: &Room, raw: &Raw<AnySyncTimelineEvent>) {
     let mut all = HIDDEN_UNREAD.lock().unwrap();
-    let e = all.entry(room.to_owned()).or_default();
+    let e = all.entry(hidden_key(room)).or_default();
     e.hidden += 1;
     if let (Ok(Some(id)), Ok(Some(ts))) = (raw.get_field::<OwnedEventId>("event_id"), raw.get_field::<u64>("origin_server_ts"))
         && e.newest.as_ref().is_none_or(|(_, t)| ts >= *t)
@@ -684,15 +686,19 @@ pub fn note_hidden_unread(room: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
 }
 
 /// The newest hidden event of the lock synced in `room`, and when it was sent.
-pub fn newest_hidden(room: &RoomId) -> Option<(OwnedEventId, u64)> {
-    HIDDEN_UNREAD.lock().unwrap().get(room).and_then(|e| e.newest.clone())
+pub fn newest_hidden(room: &Room) -> Option<(OwnedEventId, u64)> {
+    HIDDEN_UNREAD.lock().unwrap().get(&hidden_key(room)).and_then(|e| e.newest.clone())
+}
+
+fn hidden_key(room: &Room) -> (OwnedUserId, OwnedRoomId) {
+    (room.own_user_id().to_owned(), room.room_id().to_owned())
 }
 
 /// The room's unread count without the lock's hidden events.
 pub fn unread(room: &Room) -> u64 {
     let server = room.unread_notification_counts().notification_count;
     let mut all = HIDDEN_UNREAD.lock().unwrap();
-    let e = all.entry(room.room_id().to_owned()).or_default();
+    let e = all.entry(hidden_key(room)).or_default();
     // The count went down: read here or on another device.
     if server < e.server || server == 0 {
         e.hidden = 0;
@@ -1231,11 +1237,11 @@ pub async fn announce_again(client: &Client) {
 /// Rooms where an event couldn't be decrypted as it synced: when its key
 /// comes, [`reread`] looks there too (it may be someone's first key for the
 /// lock in a room made without it).
-static UNREAD: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
+static UNDECRYPTED: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
 
 /// An event in `room` couldn't be decrypted as it synced.
 pub fn note_undecryptable(room: &RoomId) {
-    UNREAD.lock().unwrap().insert(room.to_owned());
+    UNDECRYPTED.lock().unwrap().insert(room.to_owned());
 }
 
 /// Room keys came for `room`: its latest keys and secrets are read again.
@@ -1243,8 +1249,8 @@ pub fn note_undecryptable(room: &RoomId) {
 /// that opens it, and the sync doesn't go back to it: the sender then
 /// never handed that device its secrets, and the device never read them.
 pub async fn reread(room: &Room) {
-    let unread = UNREAD.lock().unwrap().remove(room.room_id());
-    if !unread && !in_use(room).await {
+    let undecrypted = UNDECRYPTED.lock().unwrap().remove(room.room_id());
+    if !undecrypted && !in_use(room).await {
         return;
     }
     let mut opts = matrix_sdk::room::MessagesOptions::backward();
@@ -1689,7 +1695,7 @@ async fn own_entry(client: &Client, key: &[u8]) -> Result<Value> {
     let mut entry = json!({ "v": pq::VERSION, "algorithm": PUBLISHED_ALGORITHM, "user_id": user, "device_id": device, "key": B64.encode(key), "ts": ts });
     let message = signing_json(&entry)?;
     let signatures = {
-        let machine = client.olm_machine_for_testing().await;
+        let machine = crate::olm_machine(client).await;
         let machine = machine.as_ref().context("encryption isn't set up")?;
         machine.sign(&message).await?
     };

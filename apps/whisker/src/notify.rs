@@ -38,9 +38,7 @@ pub fn content(detail: Detail, sender: &str, room: &str, direct: bool, text: &st
 }
 
 /// Escapes text for notification servers that read a little markup.
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
+use whisker_core::html::escape;
 
 /// Shows (or, with the id a previous call returned, replaces) a notification.
 /// A `transient` one isn't kept in the desktop's notification history.

@@ -50,15 +50,6 @@ pub async fn public_rooms(client: &Client, server: &str, search: &str, since: Op
 }
 
 #[derive(Deserialize)]
-struct WellKnown {
-    #[serde(rename = "m.homeserver")]
-    homeserver: Option<WellKnownHs>,
-}
-#[derive(Deserialize)]
-struct WellKnownHs {
-    base_url: String,
-}
-#[derive(Deserialize)]
 struct DirPage {
     #[serde(default)]
     chunk: Vec<DirRoom>,
@@ -84,18 +75,7 @@ pub(crate) fn scheme_for(server: &str) -> &'static str {
 async fn directly(client: &Client, server: &str, search: &str, since: Option<String>) -> Result<(Vec<PublicRoom>, Option<String>)> {
     let http = client.http_client();
     let origin = format!("{}://{server}", scheme_for(server));
-    let base = match http.get(format!("{origin}/.well-known/matrix/client")).send().await {
-        Ok(r) if r.status().is_success() => r
-            .json::<WellKnown>()
-            .await
-            .ok()
-            .and_then(|w| w.homeserver)
-            .map(|h| h.base_url.trim_end_matches('/').to_owned())
-            // Never from https down to plain http.
-            .filter(|b| b.starts_with("https://") || origin.starts_with("http://"))
-            .unwrap_or_else(|| origin.clone()),
-        _ => origin.clone(),
-    };
+    let base = crate::well_known::homeserver(&http, &origin).await.unwrap_or_else(|| origin.clone());
     // GET doesn't need a login (POST, which can search, does), so search
     // within each page here.
     let mut url = format!("{base}/_matrix/client/v3/publicRooms?limit=100");
@@ -599,49 +579,19 @@ fn topic_text(v: &serde_json::Value) -> Option<String> {
 
 /// Rough plain text of a bit of HTML: tags dropped, line breaks kept.
 fn html_to_text(html: &str) -> String {
+    use crate::html::Piece;
     let mut out = String::new();
-    let mut rest = html;
-    while let Some(i) = rest.find('<') {
-        out.push_str(&rest[..i]);
-        let Some(j) = rest[i..].find('>') else {
-            rest = "";
-            break;
-        };
-        let tag = rest[i + 1..i + j]
-            .trim_start_matches('/')
-            .split(|c: char| c.is_whitespace() || c == '/')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(
-            tag.as_str(),
-            "br" | "p"
-                | "div"
-                | "li"
-                | "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "tr"
-                | "blockquote"
-        ) && !out.ends_with('\n')
-            && !out.is_empty()
-        {
-            out.push('\n');
+    for p in crate::html::pieces(html) {
+        match p {
+            Piece::Text(t) => out.push_str(&crate::html::decode_entities(t)),
+            Piece::Tag { name, .. } => {
+                if matches!(name.as_str(), "br" | "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "blockquote") && !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+            }
         }
-        rest = &rest[i + j + 1..];
     }
-    out.push_str(rest);
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .trim()
-        .to_owned()
+    out.trim().to_owned()
 }
 
 #[derive(Debug, Clone)]

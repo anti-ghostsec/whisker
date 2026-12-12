@@ -226,11 +226,7 @@ fn build_id() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
-/// Whether version `a` is newer than `b` ("0.41.110" > "0.41.9").
-fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    parts(a) > parts(b)
-}
+use whisker_core::update::newer;
 
 /// Before a share: who's sending it ([`build_id`]).
 const BUILD: &[u8; 4] = b"WSKB";

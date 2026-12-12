@@ -936,7 +936,7 @@ pub async fn start_vault(mgr: &AccountManager, vault: &VaultId) -> Vec<(AccountI
         let account = cfg.account;
         match spawn(cfg, mgr.clone()) {
             Ok(h) => handles.push((account, h)),
-            Err(e) => tracing::warn!("could not start agent: {e:#}"),
+            Err(e) => tracing::warn!("couldn't start agent: {e:#}"),
         }
     }
     handles
@@ -1102,7 +1102,7 @@ impl Invites {
             return;
         }
         if let Err(e) = room.join().await {
-            tracing::warn!("agent {me} could not join {}: {e}", room.room_id());
+            tracing::warn!("agent {me} couldn't join {}: {e}", room.room_id());
             return;
         }
         tracing::info!("agent {me} joined {} (invited by {inviter})", room.room_id());
@@ -1114,7 +1114,7 @@ impl Invites {
             };
             let text = reply::hide_state(&card.fill(&card.first_mes, &who)).0;
             if let Err(e) = whisker_core::secure::send_content(&room, agent_message(text.trim()), None, None).await {
-                tracing::warn!("agent {me} could not greet in {}: {e}", room.room_id());
+                tracing::warn!("agent {me} couldn't greet in {}: {e}", room.room_id());
             }
         }
     }

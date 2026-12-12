@@ -397,7 +397,7 @@ impl AccountManager {
             if let Some(media) = media.filter(|_| self.keeps_media())
                 && let Err(e) = stores::unpack_media(media, &self.cache_dir(record.id))
             {
-                tracing::warn!("could not restore the media cache: {e:#}");
+                tracing::warn!("couldn't restore the media cache: {e:#}");
             }
             return Ok(false);
         }
@@ -436,13 +436,13 @@ impl AccountManager {
             for (id, d, cache) in dirs.into_iter().filter(|(_, d, _)| stores::has_store(d)) {
                 match stores::snapshot(&d) {
                     Ok(p) => packed.push((id, p)),
-                    Err(e) => tracing::warn!("could not snapshot store of {id}: {e:#}"),
+                    Err(e) => tracing::warn!("couldn't snapshot store of {id}: {e:#}"),
                 }
                 if media && keeps_media {
                     match stores::snapshot_media(&cache) {
                         Ok(Some(m)) => medias.push((id, m)),
                         Ok(None) => {}
-                        Err(e) => tracing::warn!("could not snapshot the media cache of {id}: {e:#}"),
+                        Err(e) => tracing::warn!("couldn't snapshot the media cache of {id}: {e:#}"),
                     }
                 }
             }
@@ -554,7 +554,7 @@ impl AccountManager {
                         Ok(()) => {
                             seen.insert(v, (std::time::Instant::now(), now));
                         }
-                        Err(e) => tracing::warn!("could not save stores: {e:#}"),
+                        Err(e) => tracing::warn!("couldn't save stores: {e:#}"),
                     }
                 }
                 let open = mgr.open_vaults().await;
@@ -718,13 +718,13 @@ impl AccountManager {
                 if std::fs::metadata(p).is_ok_and(|m| !vault::is_stepped(m.len()))
                     && let Err(e) = v.save_with(prof, att)
                 {
-                    tracing::warn!("could not re-pad vault: {e}");
+                    tracing::warn!("couldn't re-pad vault: {e}");
                 }
             }
             if !opened.is_empty()
                 && let Err(e) = Self::stir_decoys(&dir, false)
             {
-                tracing::warn!("could not add decoy: {e}");
+                tracing::warn!("couldn't add decoy: {e}");
             }
             opened.into_iter().map(|(id, _, v, prof, att)| (id, v, prof, att)).collect::<Vec<_>>()
         })
@@ -737,7 +737,7 @@ impl AccountManager {
             for rec in &records {
                 match self.prepare_store(rec, attachments.get(&store_key(rec.id)).map(Vec::as_slice), attachments.get(&media_key(rec.id)).map(Vec::as_slice)) {
                     Ok(m) => migrated |= m,
-                    Err(e) => tracing::warn!("could not prepare store of {}: {e:#}", rec.user_id),
+                    Err(e) => tracing::warn!("couldn't prepare store of {}: {e:#}", rec.user_id),
                 }
             }
             if let Some(kept) = profile.extras.get(crate::addresses::VAULT_KEY) {
@@ -756,7 +756,7 @@ impl AccountManager {
                         tokio::time::sleep(jitter(if rec.proxy.is_some() { 15_000 } else { 3_000 })).await;
                     }
                     if let Err(e) = self.restore(id, rec.clone()).await {
-                        tracing::warn!("could not restore {}: {e:#}", rec.user_id);
+                        tracing::warn!("couldn't restore {}: {e:#}", rec.user_id);
                         let _ = self.events.send(ClientEvent::AccountError {
                             account: rec.id,
                             message: format!("{e:#}"),
@@ -775,7 +775,7 @@ impl AccountManager {
             // Stores copied from the old per-account folders: move them into
             // the vault now, so those folders can go.
             if migrated && let Err(e) = self.persist(&id).await {
-                tracing::warn!("could not move stores into the vault: {e:#}");
+                tracing::warn!("couldn't move stores into the vault: {e:#}");
             }
             ids.push(id);
         }
@@ -832,7 +832,7 @@ impl AccountManager {
                         break;
                     }
                     Err(e) => {
-                        tracing::warn!("could not save stores of vault (try {}): {e:#}", attempt + 1);
+                        tracing::warn!("couldn't save stores of vault (try {}): {e:#}", attempt + 1);
                         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                     }
                 }
@@ -1416,7 +1416,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                         if crate::secure::is_housekeeping(&raw)
                             && raw.get_field::<String>("sender").ok().flatten().as_deref() != Some(room.own_user_id().as_str())
                         {
-                            crate::secure::note_hidden_unread(room.room_id(), &raw);
+                            crate::secure::note_hidden_unread(&room, &raw);
                         }
                         if crate::secure::is_housekeeping(&raw)
                             && let Some(item) = timeline::hidden_item(&room, &raw, &mut HashMap::new()).await
@@ -1559,7 +1559,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                 tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
                 for hour in 0u64.. {
                     if hour % 6 == 0
-                        && let Some(m) = fresh_client.olm_machine_for_testing().await.as_ref()
+                        && let Some(m) = crate::olm_machine(&fresh_client).await.as_ref()
                         && let Err(e) = m.mark_all_tracked_users_as_dirty().await
                     {
                         tracing::info!("couldn't ask for device lists again: {e:#}");
@@ -1791,7 +1791,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         let client = self
             .build_client(id, &homeserver, &store_passphrase, req.proxy.as_deref())
             .await
-            .with_context(|| format!("could not use {homeserver} as the homeserver"))?;
+            .with_context(|| format!("couldn't use {homeserver} as the homeserver"))?;
         if req.register {
             self.register_on(&client, req.username, req.password, req.token, req.ask).await?;
         } else {
@@ -1839,7 +1839,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
         // Save the new device's keys into the vault right away, and again
         // once the first sync has settled.
         if let Err(e) = self.persist(req.vault).await {
-            tracing::warn!("could not save the new account's store: {e:#}");
+            tracing::warn!("couldn't save the new account's store: {e:#}");
         }
         let (mgr, vault) = (self.clone(), req.vault.to_owned());
         tokio::spawn(async move {
@@ -2503,7 +2503,7 @@ impl AccountManager {
         let latest = self.latest.lock().unwrap().get(&(account, room_id.clone())).map(|l| (l.event_id.clone(), u64::from(l.ts.get())));
         // Hidden events of the lock after the newest message are read too,
         // or the server keeps counting them as unread.
-        let latest = match (latest, crate::secure::newest_hidden(room_id)) {
+        let latest = match (latest, crate::secure::newest_hidden(&room)) {
             (Some(l), Some(h)) => Some(if h.1 > l.1 { h.0 } else { l.0 }),
             (l, h) => l.or(h).map(|x| x.0),
         };
@@ -2639,38 +2639,17 @@ async fn discover(record: &AccountRecord) -> Option<Vec<String>> {
     well_known_all(&format!("{}://{server}", crate::rooms::scheme_for(server)), record.circuit().as_deref()).await
 }
 
-/// Where a server that's reached through a relay (for apps that can't use
-/// its port) can also be reached directly, faster, for apps that look:
-/// `"org.anoncat.direct": {"base_url": "https://hs.example.org:65123"}` in
-/// its `.well-known/matrix/client`. Other apps ignore it and use the relay
-/// in `m.homeserver`.
-const DIRECT: &str = "org.anoncat.direct";
-
-/// The client API addresses `origin` names in its `.well-known`: the
-/// direct one ([`DIRECT`]) first if it names one, then `m.homeserver`.
+/// The client API addresses `origin` names (see [`crate::well_known`]),
+/// asked through `proxy` if given, within six seconds.
 async fn well_known_all(origin: &str, proxy: Option<&str>) -> Option<Vec<String>> {
     let mut http = crate::tls::http_builder().timeout(std::time::Duration::from_secs(6));
     if let Some(p) = proxy {
         http = http.proxy(reqwest::Proxy::all(p).ok()?);
     }
-    let url = format!("{origin}/.well-known/matrix/client");
-    let v: serde_json::Value = http.build().ok()?.get(url).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
-    let base = |key: &str| v.get(key)?.get("base_url")?.as_str().map(|b| b.trim_end_matches('/').to_owned());
-    let ok = |b: &String| {
-        // As for `m.homeserver`, below.
-        let ok = b.starts_with("https://") || (b.starts_with("http://") && origin.starts_with("http://"));
-        if !ok {
-            tracing::warn!("ignoring the homeserver address {origin} names: it isn't https");
-        }
-        ok
-    };
-    let home = base("m.homeserver").filter(ok)?;
-    Some(base(DIRECT).filter(ok).filter(|d| *d != home).into_iter().chain([home]).collect())
+    crate::well_known::addresses(&http.build().ok()?, origin).await
 }
 
-/// The client API address `origin` (`https://server`) names in its
-/// `/.well-known/matrix/client` for every app (`m.homeserver`), or `None`
-/// if it names none in time.
+/// The client API address `origin` names for every app (`m.homeserver`).
 async fn well_known(origin: &str, proxy: Option<&str>) -> Option<String> {
     well_known_all(origin, proxy).await?.pop()
 }

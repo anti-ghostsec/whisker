@@ -235,7 +235,7 @@ pub fn inline_emoji(html: &str, emoji: &[(String, String)]) -> Option<String> {
 
 /// Plain text as HTML (for a message with no formatting of its own).
 pub fn plain_html(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\n', "<br>")
+    crate::html::escape(text).replace('\n', "<br>")
 }
 
 #[cfg(test)]

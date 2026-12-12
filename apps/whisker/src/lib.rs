@@ -1084,8 +1084,9 @@ impl Ctl {
     }
 
     fn status(&self, msg: impl Into<String>) {
-        // A send refused by the SDK for this session's trust says how to fix it.
-        let msg = whisker_core::verify::explain_send_error(&msg.into());
+        // A send refused by the SDK for this session's trust says how to
+        // fix it; network errors lose the request's whole address.
+        let msg = tidy_error(&whisker_core::verify::explain_send_error(&msg.into()));
         self.ui(move |u| u.set_status(s(msg)));
     }
 

@@ -492,25 +492,8 @@ impl WithFallback {
         }
         let fallback = reqwest::Url::parse(&format!("https://{server}/")).ok();
         let found = async {
-            let url = format!("https://{server}/.well-known/matrix/client");
-            let res = tokio::time::timeout(
-                Duration::from_secs(10),
-                client.http_client().get(url).send(),
-            )
-            .await
-            .ok()?
-            .ok()?;
-            if !res.status().is_success() {
-                return None;
-            }
-            let body: serde_json::Value = tokio::time::timeout(Duration::from_secs(10), res.json())
-                .await
-                .ok()?
-                .ok()?;
-            let base = body.get("m.homeserver")?.get("base_url")?.as_str()?;
-            let mut url = reqwest::Url::parse(base.trim())
-                .ok()
-                .filter(|u| u.scheme() == "https" && u.host_str().is_some())?;
+            let base = crate::well_known::homeserver(&client.http_client(), &format!("https://{server}")).await?;
+            let mut url = reqwest::Url::parse(&base).ok().filter(|u| u.scheme() == "https" && u.host_str().is_some())?;
             if !url.path().ends_with('/') {
                 url.set_path(&format!("{}/", url.path()));
             }

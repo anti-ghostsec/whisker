@@ -40,6 +40,15 @@ pub mod upload;
 pub mod vault;
 pub mod verify;
 pub mod voice_mask;
+pub mod html;
+pub mod well_known;
+
+/// The account's encryption machine. The SDK offers it only by a door
+/// named for tests (not part of its promised surface), so it's reached
+/// through here alone: an SDK update that changes it breaks one place.
+pub(crate) async fn olm_machine(client: &matrix_sdk::Client) -> tokio::sync::RwLockReadGuard<'_, Option<matrix_sdk_base::crypto::OlmMachine>> {
+    client.olm_machine_for_testing().await
+}
 
 /// An id, address or text cut short for a log line (`@nul…`), so a log
 /// pasted into a bug report doesn't carry who, where or what in full.

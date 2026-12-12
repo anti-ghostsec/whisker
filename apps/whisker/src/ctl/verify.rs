@@ -33,8 +33,12 @@ impl Ctl {
             }
             "move-vault" => {
                 let Some((to, name)) = value.parse::<usize>().ok().and_then(|i| self.vault_list_now(i)) else { return };
+                let from = self.mgr.accounts().await.into_iter().find(|a| a.id == aid);
                 match self.mgr.move_to_vault(aid, &to).await {
                     Ok(()) => {
+                        if let Some(a) = from {
+                            self.move_kept(&a.user_id, &a.vault, &to).await;
+                        }
                         self.note_account_vaults().await;
                         self.sticker_vault_changed(false);
                         self.refresh_accounts().await;

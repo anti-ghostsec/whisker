@@ -37,7 +37,10 @@ impl Ctl {
         }
         for id in fresh {
             let me = self.clone();
-            self.spawn(async move { me.sync_bookmarks(id).await });
+            self.spawn(async move {
+                me.sync_bookmarks(id).await;
+                me.sync_writing(id).await;
+            });
         }
     }
 
@@ -266,7 +269,7 @@ impl Ctl {
     /// "template" (an index in `TEMPLATES`: its style, and its slang among
     /// the rules; the account writes in it).
     pub(crate) async fn set_account_writing(&self, id: String, what: String, value: String) {
-        use crate::writing::{AccountWriting, LAUGHS, OKS, Style, THANKS, VAULT_KEY, WORD_FAMILIES, YESES};
+        use crate::writing::{LAUGHS, OKS, Style, THANKS, WORD_FAMILIES, YESES};
         let Ok(id) = id.parse::<AccountId>() else { return };
         let Some(a) = self.mgr.accounts().await.into_iter().find(|a| a.id == id) else { return };
         let on = value == "1";
@@ -319,14 +322,74 @@ impl Ctl {
                 w.mode = 2;
                 w.words = crate::writing::with_template_rules(&w.words, crate::writing::TEMPLATES[i], rules);
             }
+            w.changed = now_ms().max(w.changed + 1);
             w.clone()
         };
-        let mut all: HashMap<String, AccountWriting> = self.mgr.extra(&a.vault, VAULT_KEY).await.unwrap_or_default();
-        all.insert(a.user_id.clone(), w);
-        if let Err(e) = self.mgr.set_extra(&a.vault, VAULT_KEY, &all).await {
+        if let Err(e) = self.save_writing(&a, w).await {
             return self.settings_msg(format!("Couldn't save it: {e:#}"));
         }
+        let me = self.clone();
+        self.spawn(async move { me.sync_writing(id).await });
         // The page shows what was picked (a shuffle, say).
         self.open_settings(format!("account:{id}")).await;
+    }
+
+    /// What a vault keeps for each of its accounts by user id (its writing
+    /// style and bookmarks), taken along when the account moves to vault
+    /// `to`: left behind, it was gone at the next unlock.
+    pub(crate) async fn move_kept(&self, user: &str, from: &str, to: &str) {
+        for key in [crate::writing::VAULT_KEY, bookmarks::VAULT_KEY] {
+            let mut old: HashMap<String, serde_json::Value> = self.mgr.extra(from, key).await.unwrap_or_default();
+            let Some(v) = old.remove(user) else { continue };
+            let mut new: HashMap<String, serde_json::Value> = self.mgr.extra(to, key).await.unwrap_or_default();
+            new.insert(user.to_owned(), v);
+            let r = match self.mgr.set_extra(to, key, &new).await {
+                Ok(()) => self.mgr.set_extra(from, key, &old).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                tracing::warn!("couldn't move what the vault keeps for the account ({key}): {e:#}");
+            }
+        }
+    }
+
+    /// Keeps an account's writing style in its vault.
+    async fn save_writing(&self, a: &AccountSummary, w: crate::writing::AccountWriting) -> anyhow::Result<()> {
+        let mut all: HashMap<String, crate::writing::AccountWriting> = self.mgr.extra(&a.vault, crate::writing::VAULT_KEY).await.unwrap_or_default();
+        all.insert(a.user_id.clone(), w);
+        self.mgr.set_extra(&a.vault, crate::writing::VAULT_KEY, &all).await
+    }
+
+    /// Brings an account's writing style and the sealed copy its other
+    /// devices keep on the server together: the newer wins (quietly: tried
+    /// again at the next unlock or change when it can't be now).
+    pub(crate) async fn sync_writing(&self, account: AccountId) {
+        use crate::writing::{AccountWriting, EVENT_TYPE, PURPOSE};
+        let Some(client) = self.mgr.client(account).await else { return };
+        let Some(w) = self.st.lock().unwrap().writing.get(&account).cloned() else { return };
+        let Ok(value) = serde_json::to_value(&w) else { return };
+        // A style set before this was kept (never stamped) still goes up
+        // when the server has none; an untouched one never does.
+        let changed = if w == AccountWriting::default() { 0 } else { w.changed.max(1) };
+        match whisker_core::synced::sync(&client, EVENT_TYPE, PURPOSE, changed, &value).await {
+            Ok(Some((_, v))) => {
+                let Ok(newer) = serde_json::from_value::<AccountWriting>(v) else { return };
+                {
+                    let mut st = self.st.lock().unwrap();
+                    let here = st.writing.entry(account).or_default();
+                    // Changed here meanwhile: that stands (and goes up next time).
+                    if here.changed >= newer.changed {
+                        return;
+                    }
+                    *here = newer.clone();
+                }
+                let Some(a) = self.mgr.accounts().await.into_iter().find(|a| a.id == account) else { return };
+                if let Err(e) = self.save_writing(&a, newer).await {
+                    tracing::warn!("couldn't keep the writing style from another device: {e:#}");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::debug!("writing style not synced: {e:#}"),
+        }
     }
 }

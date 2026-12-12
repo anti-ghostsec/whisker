@@ -34,6 +34,7 @@ pub mod tls;
 pub mod twins;
 pub mod stickers;
 pub mod bookmarks;
+pub mod synced;
 pub mod unread;
 pub mod update;
 pub mod upload;

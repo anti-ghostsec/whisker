@@ -426,6 +426,11 @@ pub const WORDS_KEY: &str = "writing-words";
 
 /// Where accounts' writing is kept in a vault: by user id.
 pub const VAULT_KEY: &str = "writing-styles";
+/// Its sealed copy in the account's data on the server, so the account's
+/// other devices write the same way (see `whisker_core::synced`).
+pub const EVENT_TYPE: &str = "org.whisker.writing";
+/// What the account identity's key is made for.
+pub const PURPOSE: &str = "writing v1";
 
 /// How one account's messages are evened out.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -441,6 +446,10 @@ pub struct AccountWriting {
     /// before the vault's list.
     #[serde(default)]
     pub words: String,
+    /// When it last changed (ms since 1970), so the newer of two devices'
+    /// copies wins. 0: never changed.
+    #[serde(default)]
+    pub changed: u64,
 }
 
 impl AccountWriting {

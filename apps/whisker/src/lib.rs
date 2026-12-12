@@ -2296,17 +2296,40 @@ impl Ctl {
     /// Rows for the main timeline (`thread` None) or for one thread: its
     /// first message and the replies.
     async fn rows_for(&self, key: &RoomKey, thread: Option<&OwnedEventId>) -> Vec<MsgRow> {
+        self.rows_sel(key, thread, Rows::All).await
+    }
+
+    /// [`rows_for`], building only the rows `sel` asks for: a new message
+    /// needs the newest few, a changed one only itself. The main lock is
+    /// held only to copy the room out and to look up each built row's
+    /// pictures and marks, not while the whole room is sorted through: a
+    /// busy room's every message, reaction and loaded picture rebuilt all
+    /// of it with the lock held, and the window waited on it.
+    async fn rows_sel(&self, key: &RoomKey, thread: Option<&OwnedEventId>, sel: Rows<'_>) -> Vec<MsgRow> {
         let client = self.mgr.client(key.0).await;
         let me: Option<OwnedUserId> = client.as_ref().and_then(|c| c.user_id().map(ToOwned::to_owned));
-        let marks = self.st.lock().unwrap().marks.get(key).cloned().unwrap_or_default();
         let (show_events, dev_mode, show_hidden) = {
             let p = self.settings.lock().unwrap();
             (p.show_events || p.developer_mode, p.developer_mode, p.show_hidden)
         };
-        let st = self.st.lock().unwrap();
-        let mut msgs = st.messages.get(key).cloned().unwrap_or_default();
-        // Attachments hidden in Settings → Filters show as a line instead.
-        msgs.iter_mut().for_each(filters::screen);
+        let (mut msgs, reactions_raw, marks) = {
+            let st = self.st.lock().unwrap();
+            (
+                st.messages.get(key).cloned().unwrap_or_default(),
+                st.reactions.get(key).cloned().unwrap_or_default(),
+                st.marks.get(key).cloned().unwrap_or_default(),
+            )
+        };
+        // What each reply points at, from everything loaded (replies to
+        // messages not shown here still say what they were; a hidden event
+        // only when those are shown).
+        let targets: HashSet<&OwnedEventId> = msgs.iter().filter_map(|m| m.reply_to.as_ref()).collect();
+        let replied: HashMap<OwnedEventId, (String, String)> = msgs
+            .iter()
+            .filter(|o| targets.contains(&o.event_id) && (show_hidden || !o.is_hidden_event()))
+            .map(|o| (o.event_id.clone(), (o.sender_label().to_owned(), first_line(&o.body).to_owned())))
+            .collect();
+        drop(targets);
         // Hidden events only with "Show hidden events" (developer mode
         // doesn't show them), and nothing about them otherwise: not in a
         // thread's count or its latest line either.
@@ -2317,7 +2340,10 @@ impl Ctl {
             if let Some(root) = &m.thread {
                 let t = threads.entry(root.clone()).or_default();
                 t.0 += 1;
-                t.1 = format!("{}: {}", m.sender_label(), m.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default());
+                let mut shown = m.clone();
+                // Attachments hidden in Settings → Filters show as a line instead.
+                filters::screen(&mut shown);
+                t.1 = format!("{}: {}", shown.sender_label(), first_line(&shown.body));
             }
         }
         match thread {
@@ -2330,19 +2356,11 @@ impl Ctl {
         if !show_events {
             msgs.retain(|m| !m.notice || m.reply_to.is_some());
         }
-        let by_id: HashMap<&OwnedEventId, &HistoryItem> = msgs.iter().map(|m| (&m.event_id, m)).collect();
-        // Everything loaded, for replies to messages not shown here (one
-        // look-up each, not a pass over the whole history per reply).
-        let all: HashMap<&OwnedEventId, &HistoryItem> = st
-            .messages
-            .get(key)
-            .map(|l| l.iter().filter(|o| show_hidden || !o.is_hidden_event()).map(|o| (&o.event_id, o)).collect())
-            .unwrap_or_default();
         let names: HashMap<&OwnedUserId, &str> = msgs.iter().map(|m| (&m.sender, m.sender_label())).collect();
         // Reactions per message: each emoji once, in the order first used.
         let mut reactions: HashMap<&OwnedEventId, Vec<(String, usize, bool, String)>> = HashMap::new();
         let mut counted = HashSet::new();
-        for r in st.reactions.get(key).map(Vec::as_slice).unwrap_or_default() {
+        for r in &reactions_raw {
             if !counted.insert((&r.target, &r.key, &r.sender)) {
                 continue;
             }
@@ -2359,9 +2377,10 @@ impl Ctl {
         }
         // Each reader goes on the message they read up to, or (if that one
         // isn't shown, e.g. a hidden room event) the last one before it.
+        let index: HashMap<&OwnedEventId, usize> = msgs.iter().enumerate().map(|(i, m)| (&m.event_id, i)).collect();
         let mut readers: HashMap<usize, Vec<(String, String, Option<OwnedMxcUri>)>> = HashMap::new();
         for mark in &marks {
-            let at = msgs.iter().position(|m| m.event_id == mark.event_id).or_else(|| {
+            let at = index.get(&mark.event_id).copied().or_else(|| {
                 let ts = mark.ts?;
                 msgs.iter().rposition(|m| m.ts <= ts)
             });
@@ -2370,9 +2389,18 @@ impl Ctl {
                 readers.entry(i).or_default().push((mark.user.to_string(), name, mark.avatar.clone()));
             }
         }
-        msgs.iter()
-            .enumerate()
-            .map(|(i, m)| {
+        let range = match sel {
+            Rows::All => 0..msgs.len(),
+            Rows::Tail(n) => msgs.len().saturating_sub(n)..msgs.len(),
+            Rows::One(id) => match index.get(id) {
+                Some(&i) => i..i + 1,
+                None => return Vec::new(),
+            },
+        };
+        let st = self.st.lock().unwrap();
+        range
+            .map(|i| {
+                let m = &msgs[i];
                 let prev = i.checked_sub(1).map(|p| &msgs[p]);
                 let day = match prev {
                     Some(p) if local(p.ts).map(|t| t.date_naive()) == local(m.ts).map(|t| t.date_naive()) => String::new(),
@@ -2381,16 +2409,16 @@ impl Ctl {
                 let first = !day.is_empty()
                     || m.reply_to.is_some()
                     || prev.is_none_or(|p| p.notice || p.sender != m.sender || i64::from(m.ts.get()) - i64::from(p.ts.get()) > 5 * 60 * 1000);
-                // Loaded but not shown here (in a thread, say) still says what
-                // it was; a hidden event only when those are shown.
-                let found = |r: &OwnedEventId| by_id.get(r).copied().or_else(|| all.get(r).copied());
-                let reply = m.reply_to.as_ref().map(|r| match found(r) {
-                    Some(o) => (o.sender_label().to_owned(), o.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_owned()),
+                let reply = m.reply_to.as_ref().map(|r| match replied.get(r) {
+                    Some((name, text)) => (name.clone(), text.clone()),
                     None => match st.reply_cache.get(r) {
-                        Some(Some((name, text))) => (name.clone(), text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_owned()),
+                        Some(Some((name, text))) => (name.clone(), first_line(text).to_owned()),
                         _ => ("↪".to_owned(), "an earlier message".to_owned()),
                     },
                 });
+                let mut item = m.clone();
+                // Attachments hidden in Settings → Filters show as a line instead.
+                filters::screen(&mut item);
                 MsgRow {
                     picture: st.pictures.get(&m.event_id).cloned().flatten(),
                     picture_failed: matches!(st.pictures.get(&m.event_id), Some(None)),
@@ -2419,7 +2447,7 @@ impl Ctl {
                     }),
                     thread: if thread.is_none() { threads.remove(&m.event_id) } else { None },
                     trust: st.trust.get(&(key.0, m.sender.clone())).copied().unwrap_or_default(),
-                    item: m.clone(),
+                    item,
                 }
             })
             .collect()
@@ -2433,11 +2461,16 @@ impl Ctl {
     /// Shows the rest of the open room's rows a few at a time, older ones
     /// going in above the ones already there.
     async fn grow_messages(&self, key: &RoomKey) {
+        // Built once for all the steps (each step used to build the whole
+        // room again); what changes meanwhile is drawn as it comes, and
+        // once more at the end.
+        let rows = self.rows(key).await;
+        let mut stepped = false;
         loop {
             if self.current().as_ref() != Some(key) {
                 return;
             }
-            let total = self.show_messages_counted().await;
+            let total = self.show_rows(key, rows.clone()).await;
             let more = {
                 let mut st = self.st.lock().unwrap();
                 match st.row_limit {
@@ -2452,8 +2485,13 @@ impl Ctl {
                 }
             };
             if !more {
+                // Anything that changed while opening.
+                if stepped {
+                    self.show_messages().await;
+                }
                 return;
             }
+            stepped = true;
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
@@ -2467,7 +2505,13 @@ impl Ctl {
             });
             return 0;
         };
-        let mut rows = self.rows(&key).await;
+        let rows = self.rows(&key).await;
+        self.show_rows(&key, rows).await
+    }
+
+    /// Draws `rows` (the open room's, as built) as [`show_messages_counted`].
+    async fn show_rows(&self, key: &RoomKey, mut rows: Vec<MsgRow>) -> usize {
+        let key = key.clone();
         // Only the window's rows (see `Win`).
         let (above, below) = {
             let mut st = self.st.lock().unwrap();
@@ -2863,13 +2907,12 @@ impl Ctl {
             self.ui(|u| u.set_has_newer(true));
             return;
         }
-        let rows = self.rows(key).await;
-        let Some(last) = rows.last().cloned() else { return };
-        self.fetch_avatars(key.0, last.item.sender_avatar.clone());
-        self.fetch_pictures(key, std::slice::from_ref(&last.item));
         // The newest few, in the server's order: a message that came in
         // just after one sent here, but was said before it, goes above it.
-        let tail: Vec<MsgRow> = rows[rows.len().saturating_sub(ORDER_TAIL)..].to_vec();
+        let tail = self.rows_sel(key, None, Rows::Tail(ORDER_TAIL)).await;
+        let Some(last) = tail.last().cloned() else { return };
+        self.fetch_avatars(key.0, last.item.sender_avatar.clone());
+        self.fetch_pictures(key, std::slice::from_ref(&last.item));
         let px = self.avatars.clone();
         self.ui(move |_| {
             ui::with(|m| {
@@ -2914,8 +2957,7 @@ impl Ctl {
                 return;
             }
             c.show_thread().await;
-            let rows = c.rows(&key).await;
-            let Some(row) = rows.into_iter().find(|r| r.item.event_id == id) else { return };
+            let Some(row) = c.rows_sel(&key, None, Rows::One(&id)).await.pop() else { return };
             // Its picture too: a message that came undecryptable (a file sent
             // from another of our devices, before its key had come) is only
             // now a picture or video, and nothing else would fetch it until
@@ -2945,9 +2987,16 @@ impl Ctl {
             return;
         }
         let gone: Vec<OwnedEventId> = list.drain(..list.len() - KEEP_PER_ROOM).map(|m| m.event_id).collect();
-        // Older history now starts after a gap: fetched afresh when the room opens.
+        Self::forget_shown(&mut st, key, &gone);
+    }
+
+    /// Messages dropped from a room's cache take their pictures,
+    /// animations and link cards with them (trimmed without them, those
+    /// stayed in memory until lock), and older history starts after a gap:
+    /// fetched afresh when the room opens.
+    fn forget_shown(st: &mut State, key: &RoomKey, gone: &[OwnedEventId]) {
         st.older.remove(key);
-        for id in &gone {
+        for id in gone {
             st.pictures.remove(id);
             st.animations.remove(id);
             st.link_cards.remove(id);
@@ -2990,26 +3039,32 @@ impl Ctl {
         let open = st.account == Some(key.0) && st.room.as_ref() == Some(&key.1);
         let keep = if open { KEEP_OPEN_ROOM } else { KEEP_PER_ROOM };
         let list = st.messages.entry(key.clone()).or_default();
-        let known: HashSet<_> = list.iter().map(|m| m.event_id.clone()).collect();
-        // A message already here (one this device sent, shown at once with
-        // this device's time) takes the server's time when its copy comes:
-        // the order is the server's, not who saw what first.
-        for new in items.iter().filter(|m| known.contains(&m.event_id)) {
-            if let Some(m) = list.iter_mut().find(|m| m.event_id == new.event_id) {
-                m.ts = new.ts;
-            }
-        }
         let before = list.len();
-        list.extend(items.into_iter().filter(|m| !known.contains(&m.event_id)));
-        let added = list.len() - before;
-        list.sort_by_key(|m| m.ts);
-        let trimmed = list.len() > keep;
-        if trimmed {
-            list.drain(..list.len() - keep);
+        if let [one] = items.as_slice()
+            && list.last().is_none_or(|l| l.ts <= one.ts)
+            && !list.iter().rev().take(ORDER_TAIL * 4).any(|m| m.event_id == one.event_id)
+        {
+            // The usual case, one new message, the newest: added at the end,
+            // without indexing and sorting the whole room. (A copy of one
+            // sent here is near the end, among the newest.)
+            list.extend(items);
+        } else {
+            let known: HashSet<OwnedEventId> = list.iter().map(|m| m.event_id.clone()).collect();
+            // A message already here (one this device sent, shown at once
+            // with this device's time) takes the server's time when its copy
+            // comes: the order is the server's, not who saw what first.
+            for new in items.iter().filter(|m| known.contains(&m.event_id)) {
+                if let Some(m) = list.iter_mut().rev().find(|m| m.event_id == new.event_id) {
+                    m.ts = new.ts;
+                }
+            }
+            list.extend(items.into_iter().filter(|m| !known.contains(&m.event_id)));
+            list.sort_by_key(|m| m.ts);
         }
-        // Older history now starts after a gap: fetched afresh when the room opens.
-        if trimmed {
-            st.older.remove(key);
+        let added = list.len() - before;
+        if list.len() > keep {
+            let gone: Vec<OwnedEventId> = list.drain(..list.len() - keep).map(|m| m.event_id).collect();
+            Self::forget_shown(&mut st, key, &gone);
         }
         added
     }
@@ -10540,6 +10595,16 @@ impl Ctl {
 /// Leaves out "X joined" lines for people already in the room. Some servers
 /// don't say what a member event replaced, so every name or picture change
 /// would otherwise read as another join.
+/// Which of a room's rows to build (see `Ctl::rows_sel`).
+#[derive(Clone, Copy)]
+enum Rows<'a> {
+    All,
+    /// The newest n.
+    Tail(usize),
+    /// Only this message's.
+    One(&'a OwnedEventId),
+}
+
 fn drop_repeat_joins(msgs: &mut Vec<HistoryItem>) {
     let mut joined: HashMap<OwnedUserId, bool> = HashMap::new();
     msgs.retain(|m| match &m.member {

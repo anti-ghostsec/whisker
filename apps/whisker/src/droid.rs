@@ -34,10 +34,20 @@ pub fn allow_screenshots(allowed: bool) {
     // set) is always seen, so it can be checked from screenshots. Never set
     // for a release.
     let allowed = allowed || option_env!("WHISKER_ALLOW_SCREENSHOTS").is_some();
-    if let Some(app) = app() {
+    // Only when it changes (settings are applied whole on every change).
+    // 0: not set yet, 1: allowed, 2: hidden.
+    static SET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    if SET.swap(if allowed { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed) == if allowed { 1 } else { 2 } {
+        return;
+    }
+    let Some(app) = app() else { return };
+    // From a thread of its own: setting the flags waits for a lock the
+    // window's thread holds while it runs what was queued for it, and
+    // settings are applied from there, so it would wait for itself.
+    std::thread::spawn(move || {
         let secure = WindowManagerFlags::SECURE;
         if allowed { app.set_window_flags(WindowManagerFlags::empty(), secure) } else { app.set_window_flags(secure, WindowManagerFlags::empty()) }
-    }
+    });
 }
 
 /// Remembers the running app, for the calls below.

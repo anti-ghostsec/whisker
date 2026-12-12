@@ -6762,6 +6762,18 @@ impl Ctl {
         }
     }
 
+    /// The signed-in accounts for Forward's and Share's account choice,
+    /// with their pictures on the way.
+    async fn picker_accounts(&self) -> (Vec<AccountSummary>, PixelCache) {
+        let accounts = self.mgr.accounts().await;
+        for a in &accounts {
+            if let Some(m) = &a.avatar {
+                self.fetch_avatars(a.id, [m.clone()]);
+            }
+        }
+        (accounts, self.avatars.clone())
+    }
+
     /// Opens "Forward to…" for a message, listing the account's rooms.
     async fn open_forward(&self, key: RoomKey, event_id: OwnedEventId) {
         let account = key.0;
@@ -6770,13 +6782,7 @@ impl Ctl {
             st.forwarding = Some((key, event_id));
             st.forward_account = Some(account);
         }
-        let accounts = self.mgr.accounts().await;
-        for a in &accounts {
-            if let Some(m) = &a.avatar {
-                self.fetch_avatars(a.id, [m.clone()]);
-            }
-        }
-        let px = self.avatars.clone();
+        let (accounts, px) = self.picker_accounts().await;
         self.ui(move |u| {
             u.set_forward_accounts(ModelRc::new(VecModel::from(account_items(&accounts, &px))));
             u.set_forward_account(s(account.to_string()));
@@ -7080,14 +7086,8 @@ impl Ctl {
 
     /// The Share dialog: which account sends it (skipped when there's only one).
     async fn open_share(&self) {
-        let accounts = self.mgr.accounts().await;
-        for a in &accounts {
-            if let Some(m) = &a.avatar {
-                self.fetch_avatars(a.id, [m.clone()]);
-            }
-        }
+        let (accounts, px) = self.picker_accounts().await;
         let only = (accounts.len() == 1).then(|| accounts[0].id);
-        let px = self.avatars.clone();
         self.ui(move |u| {
             let items = account_items(&accounts, &px);
             u.set_share_accounts(ModelRc::new(VecModel::from(items)));

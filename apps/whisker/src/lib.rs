@@ -8792,7 +8792,13 @@ impl Ctl {
                 out.push((e.to_owned(), format!(":{}:", emoji::name_of(e)), e.to_owned(), 1));
             }
         }
+        // Made for this text: the box may have moved on (sent, emptied,
+        // another room) while they were looked up, and they'd stay open.
+        let made_for = text.clone();
         self.ui(move |u| {
+            if u.get_draft().as_str() != made_for {
+                return;
+            }
             let rows: Vec<Suggestion> = out
                 .iter()
                 .map(|(label, detail, insert, kind)| Suggestion {

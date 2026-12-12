@@ -2751,6 +2751,8 @@ export component AppWindow inherits Window {
     property <bool> show-mic: Prefs.voice-messages && root.voice-available && root.draft == "" && root.pending-files.length == 0 && root.editing == "" && root.current-room != "";
     // The spell check looks again once typing pauses.
     changed draft => {
+        // The @ and : suggestions close when the box empties (sent).
+        if root.draft == "" && root.suggestions.length > 0 { root.suggestions = []; }
         root.spell-refresh();
         if NativeBox.on { NativeBox.set-text(root.draft, -1); }
     }
@@ -2832,7 +2834,7 @@ export component AppWindow inherits Window {
     // "Bob is typing…" for the open room, or "".
     in property <string> typing-text;
     // Offered while typing @name or :emoji (kind 0 person, 1 emoji).
-    in property <[Suggestion]> suggestions;
+    in-out property <[Suggestion]> suggestions;
     callback draft-edited(string);
     callback pick-suggestion(string, string);
     // Bumping `cursor-request` puts the composer's cursor at byte
@@ -2845,7 +2847,7 @@ export component AppWindow inherits Window {
     changed editing => { root.focus-request += 1; }
     // On a phone the keyboard only comes up when you tap the message box:
     // opening a chat, scrolling and looking at pictures or videos put it away.
-    changed current-room => { root.pin-id = ""; root.find-open = false; root.find-query = ""; root.files-query = ""; if Prefs.touch { root.blur-request += 1; } else { root.focus-request += 1; } }
+    changed current-room => { root.suggestions = []; root.pin-id = ""; root.find-open = false; root.find-query = ""; root.files-query = ""; if Prefs.touch { root.blur-request += 1; } else { root.focus-request += 1; } }
     in-out property <int> blur-request;
     changed blur-request => { if Prefs.touch { back-keys.focus(); } if NativeBox.on { NativeBox.focus(false); } }
     changed viewer-open => { if root.viewer-open { root.blur-request += 1; } root.viewer-menu = false; }
@@ -3196,6 +3198,7 @@ export component AppWindow inherits Window {
     callback to-background();
     // Closes what's on top (Back on Android); false when nothing is.
     function go-back() -> bool {
+        if root.suggestions.length > 0 { root.suggestions = []; return true; }
         if root.sheet-open { root.sheet-open = false; return true; }
         if root.attach-open { root.attach-open = false; return true; }
         if root.recording { root.voice-cancel(); return true; }
@@ -4083,8 +4086,11 @@ export component AppWindow inherits Window {
                             border-radius: 10px;
                             border-width: 1px;
                             border-color: Theme.border;
+                            HorizontalLayout {
+                            padding: 4px;
+                            spacing: 2px;
                             VerticalLayout {
-                                padding: 4px;
+                                horizontal-stretch: 1;
                                 for g[i] in root.suggestions: Rectangle {
                                     height: 30px;
                                     border-radius: 6px;
@@ -4100,6 +4106,9 @@ export component AppWindow inherits Window {
                                     }
                                     sg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-suggestion(g.insert, g.kind == 0 ? g.detail : ""); } }
                                 }
+                            }
+                            // Closes the list without picking (Back and Escape do too).
+                            VerticalLayout { alignment: start; IconBtn { icon: "✕"; size: Prefs.touch ? 36px : 24px; clicked => { root.suggestions = []; } } }
                             }
                         }
                     }
@@ -4395,6 +4404,10 @@ export component AppWindow inherits Window {
                                             // Copied files or a picture: queued to send.
                                             if ((e.modifiers.control || e.modifiers.meta) && (e.text == "v" || e.text == "V")) || (e.modifiers.shift && e.text == Key.Insert) {
                                                 if root.paste-files() { return accept; }
+                                            }
+                                            if e.text == Key.Escape && root.suggestions.length > 0 {
+                                                root.suggestions = [];
+                                                return accept;
                                             }
                                             if e.text == Key.Escape {
                                                 if root.reply-to != "" { root.cancel-reply(); }

@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod card;
+pub mod humanize;
 pub mod config;
 pub mod llm;
 pub mod memory;

@@ -81,6 +81,14 @@ pub struct AgentConfig {
     /// told, and a longer reply is cut at the last sentence that fits.
     #[serde(default)]
     pub reply_chars: usize,
+    /// Whisker's Humanizer (see [`crate::humanize`]): tell the model how not
+    /// to sound like a chatbot, and optionally tidy its replies too.
+    #[serde(default)]
+    pub humanizer: crate::humanize::Humanizer,
+    /// Hard rules the persona never bends on, one per line with its reason,
+    /// added after the persona or card.
+    #[serde(default)]
+    pub never_bends: String,
     /// Venice only: also use Venice's own system prompt (off by default).
     #[serde(default)]
     pub venice_system_prompt: bool,

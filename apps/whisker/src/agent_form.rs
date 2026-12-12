@@ -7,6 +7,7 @@ use slint::SharedString;
 use std::collections::BTreeSet;
 use whisker_agent::card::Card;
 use whisker_agent::config::default_prompt;
+use whisker_agent::humanize::Humanizer;
 use whisker_agent::{AgentConfig, ApiConfig, Detected, Permission, Trigger};
 use whisker_core::AccountId;
 
@@ -87,6 +88,12 @@ pub fn to_form(account: AccountId, name: &str, cfg: Option<&AgentConfig>) -> Age
         web: c.web,
         web_sites: c.web_sites.join(", ").into(),
         reply_chars: c.reply_chars.min(20_000) as i32,
+        humanizer: match c.humanizer {
+            Humanizer::Off => 0,
+            Humanizer::Prompt => 1,
+            Humanizer::Clean => 2,
+        },
+        never_bends: c.never_bends.as_str().into(),
         cooldown: c.cooldown_secs.min(3600) as i32,
         max_steps: c.max_steps.min(20) as i32,
         g_reply: has(Permission::Reply),
@@ -233,6 +240,12 @@ pub fn from_form(account: AccountId, f: &AgentForm, old: Option<&AgentConfig>, d
     cfg.web = f.web;
     cfg.web_sites = f.web_sites.split([',', ' ', '\n']).map(|s| s.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
     cfg.reply_chars = f.reply_chars.max(0) as usize;
+    cfg.humanizer = match f.humanizer {
+        1 => Humanizer::Prompt,
+        2 => Humanizer::Clean,
+        _ => Humanizer::Off,
+    };
+    cfg.never_bends = f.never_bends.trim().to_owned();
     cfg.cooldown_secs = f.cooldown.max(0) as u64;
     cfg.max_steps = f.max_steps.max(1) as usize;
     cfg.card = card_from_form(f, card)?;

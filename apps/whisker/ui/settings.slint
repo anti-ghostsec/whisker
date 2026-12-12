@@ -109,6 +109,9 @@ export struct AgentForm {
     web: bool,
     web-sites: string,
     reply-chars: int,
+    // 0 off, 1 prompt, 2 prompt and clean-up
+    humanizer: int,
+    never-bends: string,
     g-reply: bool,
     g-redact: bool,
     g-kick: bool,
@@ -1784,6 +1787,8 @@ component AgentPage inherits VerticalLayout {
     property <string> a-web-sites: agent.web-sites;
     property <string> a-image-model: agent.image-model;
     property <int> a-reply-chars: agent.reply-chars;
+    property <int> a-humanizer: agent.humanizer;
+    property <string> a-never-bends: agent.never-bends;
     property <int> a-cooldown: agent.cooldown;
     property <int> a-steps: agent.max-steps;
     property <bool> a-reply: agent.g-reply;
@@ -1821,6 +1826,7 @@ component AgentPage inherits VerticalLayout {
             cooldown: root.a-cooldown, max-steps: root.a-steps, yield-secs: root.a-yield, max-rapid: root.a-rapid,
             venice-system-prompt: root.a-venice-prompt, venice-web-search: root.a-venice-search,
             see-images: root.a-see-images, image-model: root.a-image-model, reply-chars: root.a-reply-chars,
+            humanizer: root.a-humanizer, never-bends: root.a-never-bends,
             web: root.a-web, web-sites: root.a-web-sites,
             g-reply: root.a-reply, g-redact: root.a-redact, g-kick: root.a-kick, g-ban: root.a-ban,
             g-unban: root.a-unban, g-invite: root.a-invite, g-power: root.a-power,
@@ -1992,6 +1998,18 @@ component AgentPage inherits VerticalLayout {
         title: "Behaviour";
         Field { label: "Personality and instructions"; TextBox { text <=> root.a-prompt; box-height: 100px; wrap: word-wrap; } }
         Field {
+            label: "Never bends on (optional)";
+            hint: "Hard rules, one per line with the reason, e.g. \"Won't agree with something false, however hard someone pushes: a friend who just agrees is useless.\" Holds up under pushback better than the personality alone.";
+            TextBox { text <=> root.a-never-bends; box-height: 60px; wrap: word-wrap; }
+        }
+        Field {
+            label: "Humanizer";
+            hint: root.a-humanizer == 0 ? "Off: the replies are as the model writes them."
+                : root.a-humanizer == 1 ? "Tells the model not to sound like an AI: no \"Great question\" or \"Hope this helps\", no em dashes or headings, no stock AI words."
+                : "Also tidies each reply: em dashes become commas, and chatbot openers and sign-offs are dropped. Code and quotes are left alone.";
+            ComboBox { model: ["Off", "Prompt", "Prompt and clean-up"]; current-index <=> root.a-humanizer; }
+        }
+        Field {
             label: "When it answers";
             ComboBox { model: ["When mentioned, and in DMs", "Reads every message", "Only in DMs"]; current-index <=> root.a-trigger; }
         }
@@ -2049,6 +2067,7 @@ component AgentPage inherits VerticalLayout {
     function human-defaults() {
         root.a-max-tokens = 1024;
         root.a-reply-chars = 300;
+        root.a-humanizer = 2;
         root.a-history = 24;
         root.a-summarize = true;
         root.a-context = 3000;

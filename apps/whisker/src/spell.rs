@@ -34,6 +34,9 @@ pub fn clear_custom() {
 }
 
 /// Most suggestions offered for a word.
+// Suggestions are offered on a right click: desktops only (phones'
+// keyboards suggest their own).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 const MAX_SUGGESTIONS: usize = 6;
 
 /// Whether `word` (letters, maybe with an apostrophe) is spelled right.
@@ -85,6 +88,7 @@ pub fn misspelled(text: &str, cursor: Option<usize>) -> Vec<(usize, usize)> {
 }
 
 /// The misspelled word at byte `offset` in `text`, as its range.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn misspelled_at(text: &str, offset: usize) -> Option<(usize, usize)> {
     words_in(text)
         .into_iter()
@@ -170,6 +174,7 @@ fn skip_piece(p: &str) -> bool {
 
 /// The nearest words to a misspelling, likeliest first, with the typed
 /// word's capital kept.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn suggestions(typed: &str) -> Vec<String> {
     let lower = typed.to_lowercase();
     let words = autocorrect::words();
@@ -225,6 +230,7 @@ pub fn suggestions(typed: &str) -> Vec<String> {
 /// Every string one slip from `w`, likeliest slips first: two letters
 /// swapped, a neighbouring key, a letter missing, one extra, any other
 /// wrong letter.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn edits(w: &str) -> Vec<String> {
     let c: Vec<char> = w.chars().collect();
     let n = c.len();

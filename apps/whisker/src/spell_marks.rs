@@ -149,6 +149,7 @@ fn check(ui: &AppWindow) {
 
 /// Before the message box's menu opens: the misspelled word under the
 /// mouse (window point `p`), and its suggestions.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn right_click(ui: &AppWindow, p: LogicalPoint) {
     let mut picked = None;
     if ON.load(Ordering::Relaxed)

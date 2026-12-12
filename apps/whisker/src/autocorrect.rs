@@ -24,6 +24,7 @@ pub fn warm() {
 }
 
 /// Keys next to `c` on a QWERTY keyboard.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn neighbours(c: u8) -> &'static [u8] {
     match c {
         b'q' => b"wa",
@@ -57,6 +58,7 @@ pub(crate) fn neighbours(c: u8) -> &'static [u8] {
 }
 
 /// The fix listed for a common misspelling (lowercase).
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub(crate) fn listed_fix(word: &str) -> Option<&'static str> {
     FIXES
         .binary_search_by(|(w, _)| w.cmp(&word))

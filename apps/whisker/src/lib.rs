@@ -1055,6 +1055,19 @@ impl Ctl {
         self.rt.spawn(f);
     }
 
+    /// Changes settings with `f`, saves them, and shows and applies the
+    /// result (see [`apply_prefs`]).
+    fn change(&self, f: impl FnOnce(&mut AppSettings)) {
+        let prefs = {
+            let mut prefs = self.settings.lock().unwrap();
+            f(&mut prefs);
+            prefs.clone()
+        };
+        self.save_settings();
+        apply_prefs_core(&self.mgr, &prefs);
+        self.ui(move |u| apply_prefs(&u, &prefs));
+    }
+
     /// Writes settings.json, off the window's thread and without holding
     /// the settings while the disk is written. Saves asked for while one is
     /// under way (a slider being dragged) become one more save after it.
@@ -2076,23 +2089,7 @@ impl Ctl {
         let px = self.avatars.clone();
         self.ui(move |u| {
             ui::with(|m| {
-                let items: Vec<AccountItem> = rows
-                    .iter()
-                    .map(|r| {
-                        let (initial, hue) = initial_hue(&r.a.display_name);
-                        AccountItem {
-                            id: s(r.a.id.to_string()),
-                            name: s(&r.a.display_name),
-                            user_id: s(&r.a.user_id),
-                            tags: s(r.a.tags.iter().cloned().collect::<Vec<_>>().join(", ")),
-                            is_agent: r.a.kind == AccountKind::Agent,
-                            initial,
-                            hue,
-                            avatar: m.avatar(&r.a.avatar, &px),
-                            unread: r.unread.min(999) as i32,
-                        }
-                    })
-                    .collect();
+                let items: Vec<AccountItem> = rows.iter().map(|r| account_item(m, &r.a, &px, true, r.unread)).collect();
                 ui::sync_rows(&m.accounts, items, |a, b| a.id == b.id);
             });
             u.set_tags(ModelRc::new(VecModel::from(tags)));
@@ -5654,25 +5651,39 @@ impl Ctl {
         let Some(vault) = self.spell_vault().await else {
             return self.ui(|u| u.set_sticker_error(s("Unlock an account first.")));
         };
-        let mut list: Vec<Sticker> = self.mgr.extra(&vault, stickers::VAULT_KEY).await.unwrap_or_default();
-        list.retain(|x| x.name != sticker.name);
-        list.push(sticker.clone());
-        list.sort_by(|a, b| a.name.cmp(&b.name));
-        if let Err(e) = self.mgr.set_extra(&vault, stickers::VAULT_KEY, &list).await {
+        if let Err(e) = self.keep_sticker(vault, false, sticker.clone()).await {
             let m = format!("Couldn't save it: {e:#}");
             return self.ui(move |u| u.set_sticker_error(s(m)));
         }
+        self.status(format!("Saved as :{}: (type it to send it)", sticker.name));
+    }
+
+    /// Adds `item` to the vault's stickers (or, `emoji`, its custom emoji),
+    /// in place of one of the same name, and closes the save dialog.
+    async fn keep_sticker(&self, vault: VaultId, emoji: bool, item: Sticker) -> anyhow::Result<()> {
+        let key = if emoji { stickers::EMOJI_KEY } else { stickers::VAULT_KEY };
+        let mut list: Vec<Sticker> = self.mgr.extra(&vault, key).await.unwrap_or_default();
+        list.retain(|x| x.name != item.name);
+        list.push(item.clone());
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        self.mgr.set_extra(&vault, key, &list).await?;
         // A new file under this name: the old one kept isn't it.
-        let _ = self.mgr.set_extra(&vault, &stickers::file_key(&sticker.name), &serde_json::Value::Null).await;
+        let pic = if emoji { format!("emoji:{}", item.name) } else { item.name.clone() };
+        let _ = self.mgr.set_extra(&vault, &stickers::file_key(&pic), &serde_json::Value::Null).await;
         {
             let mut st = self.st.lock().unwrap();
-            st.vault_stickers.entry(vault).or_default().0 = list;
-            st.sticker_pics.remove(&sticker.name);
+            let kept = st.vault_stickers.entry(vault).or_default();
+            if emoji {
+                kept.1 = list;
+            } else {
+                kept.0 = list;
+            }
+            st.sticker_pics.remove(&pic);
             st.sticker_from = None;
         }
         self.ui(|u| u.set_sticker_save_open(false));
-        self.status(format!("Saved as :{}: (type it to send it)", sticker.name));
         self.sticker_vault_changed(true);
+        Ok(())
     }
 
     /// Saves `media` as a custom emoji called `name`: a plain file (an
@@ -5709,23 +5720,10 @@ impl Ctl {
             Ok(x) => x,
             Err(e) => return fail(format!("{e:#}")),
         };
-        let mut list: Vec<Sticker> = self.mgr.extra(&vault, stickers::EMOJI_KEY).await.unwrap_or_default();
-        list.retain(|x| x.name != emoji.name);
-        list.push(emoji.clone());
-        list.sort_by(|a, b| a.name.cmp(&b.name));
-        if let Err(e) = self.mgr.set_extra(&vault, stickers::EMOJI_KEY, &list).await {
+        if let Err(e) = self.keep_sticker(vault, true, emoji.clone()).await {
             return fail(format!("Couldn't save it: {e:#}"));
         }
-        let _ = self.mgr.set_extra(&vault, &stickers::file_key(&format!("emoji:{}", emoji.name)), &serde_json::Value::Null).await;
-        {
-            let mut st = self.st.lock().unwrap();
-            st.vault_stickers.entry(vault).or_default().1 = list;
-            st.sticker_pics.remove(&format!("emoji:{}", emoji.name));
-            st.sticker_from = None;
-        }
-        self.ui(|u| u.set_sticker_save_open(false));
         self.status(format!("Saved as the emoji :{}: (type it in a message, or react with it)", emoji.name));
-        self.sticker_vault_changed(true);
     }
 
     /// Notes which vault each signed-in account is kept in.
@@ -6804,28 +6802,89 @@ impl Ctl {
     }
 }
 
+/// What settings show in the window, set from `prefs`: at start, and
+/// after each change made through `Ctl::change` (one place, so a setting
+/// can't be shown one way at start and another once changed).
+fn apply_prefs(ui: &AppWindow, prefs: &AppSettings) {
+    let p = ui.global::<Prefs>();
+    p.set_show_events(prefs.show_events);
+    p.set_show_hidden(prefs.show_hidden);
+    p.set_collapse_notices(prefs.collapse_notices);
+    p.set_boxes_on_tap(prefs.boxes_on_tap);
+    p.set_quiet_counts(prefs.quiet_counts);
+    p.set_allow_screenshots(prefs.allow_screenshots);
+    #[cfg(target_os = "android")]
+    droid::allow_screenshots(prefs.allow_screenshots);
+    p.set_utc_times(prefs.utc_times);
+    p.set_typst(prefs.typst);
+    p.set_forward_as_is(prefs.forward_as_is);
+    p.set_forward_confirm(prefs.forward_confirm);
+    p.set_twin_keys(prefs.twin_keys);
+    p.set_auto_update(prefs.auto_update);
+    p.set_dev_mode(prefs.developer_mode);
+    p.set_notify_level(prefs.notify_level);
+    p.set_key_sharing(prefs.key_sharing.clamp(0, 2));
+    p.set_link_previews(prefs.link_previews.clamp(0, 2));
+    ui.set_rooms_hidden(prefs.rooms_hidden);
+    p.set_media_cache_mb(prefs.media_cache_mb.clamp(20, 4000));
+    p.set_media_in_vault(prefs.media_in_vault);
+    p.set_send_typing(prefs.send_typing);
+    p.set_send_reads(prefs.send_reads);
+    #[cfg(target_os = "android")]
+    picker::set_choice(prefs.picker_grid);
+    p.set_voice_messages(prefs.voice_messages);
+    p.set_voice_calls(prefs.voice_calls && voice::available());
+    p.set_change_voice(prefs.change_voice);
+    p.set_large_videos(prefs.large_videos);
+    // Only when it changes: turning it on checks the draft.
+    if p.get_spell_check() != prefs.spell_check {
+        p.set_spell_check(prefs.spell_check);
+        spell_marks::set_on(ui, prefs.spell_check);
+    }
+    p.set_light_fixes(prefs.light_fixes);
+    p.set_unify_writing(prefs.unify_writing);
+    p.set_link_posters(prefs.link_posters);
+    p.set_security_notes(prefs.security_notes);
+    p.set_ask_file_servers(prefs.ask_file_servers);
+    p.set_ask_room_servers(prefs.ask_room_servers);
+    show_upload_prefs(&p, &prefs.upload);
+    p.set_youtube_here(!prefs.invidious.trim().is_empty() && whisker_core::link_preview::invidious_base(&prefs.invidious).is_ok());
+}
+
+/// What settings change in how the app works, beyond the window (see
+/// [`apply_prefs`]).
+fn apply_prefs_core(mgr: &AccountManager, prefs: &AppSettings) {
+    use std::sync::atomic::Ordering::Relaxed;
+    UTC_TIMES.store(prefs.utc_times, Relaxed);
+    ui::LARGE_VIDEOS.store(prefs.large_videos, Relaxed);
+    mgr.set_key_sharing(prefs.key_sharing.clamp(0, 2) as u8);
+    mgr.set_media_cache_limit(prefs.media_cache_mb.clamp(20, 4000) as u64 * 1024 * 1024);
+    mgr.set_media_in_vault(prefs.media_in_vault);
+    mgr.set_reads_to_everyone(prefs.send_reads);
+    whisker_core::media_fetch::set_ask_file_servers(prefs.ask_file_servers);
+    whisker_core::media_fetch::set_ask_room_servers(prefs.ask_room_servers);
+}
+
 /// Accounts as rows for picking one (UI thread only).
 fn account_items(accounts: &[AccountSummary], px: &ui::PixelCache) -> Vec<AccountItem> {
-    ui::with(|m| {
-        accounts
-            .iter()
-            .map(|a| {
-                let (initial, hue) = initial_hue(&a.display_name);
-                AccountItem {
-                    id: s(a.id.to_string()),
-                    name: s(&a.display_name),
-                    user_id: s(&a.user_id),
-                    tags: s(""),
-                    is_agent: a.kind == AccountKind::Agent,
-                    initial,
-                    hue,
-                    avatar: m.avatar(&a.avatar, px),
-                    unread: 0,
-                }
-            })
-            .collect()
-    })
-    .unwrap_or_default()
+    ui::with(|m| accounts.iter().map(|a| account_item(m, a, px, false, 0)).collect()).unwrap_or_default()
+}
+
+/// One account's row: with its tags and unread count for the account
+/// list, without for pickers.
+fn account_item(m: &mut ui::Models, a: &AccountSummary, px: &ui::PixelCache, tags: bool, unread: u64) -> AccountItem {
+    let (initial, hue) = initial_hue(&a.display_name);
+    AccountItem {
+        id: s(a.id.to_string()),
+        name: s(&a.display_name),
+        user_id: s(&a.user_id),
+        tags: s(if tags { a.tags.iter().cloned().collect::<Vec<_>>().join(", ") } else { String::new() }),
+        is_agent: a.kind == AccountKind::Agent,
+        initial,
+        hue,
+        avatar: m.avatar(&a.avatar, px),
+        unread: unread.min(999) as i32,
+    }
 }
 
 impl Ctl {
@@ -7027,26 +7086,7 @@ impl Ctl {
         let only = (accounts.len() == 1).then(|| accounts[0].id);
         let px = self.avatars.clone();
         self.ui(move |u| {
-            let items: Vec<AccountItem> = ui::with(|m| {
-                accounts
-                    .iter()
-                    .map(|a| {
-                        let (initial, hue) = initial_hue(&a.display_name);
-                        AccountItem {
-                            id: s(a.id.to_string()),
-                            name: s(&a.display_name),
-                            user_id: s(&a.user_id),
-                            tags: s(""),
-                            is_agent: a.kind == AccountKind::Agent,
-                            initial,
-                            hue,
-                            avatar: m.avatar(&a.avatar, &px),
-                            unread: 0,
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+            let items = account_items(&accounts, &px);
             u.set_share_accounts(ModelRc::new(VecModel::from(items)));
             u.set_share_step(0);
             u.set_share_query(s(""));
@@ -8607,41 +8647,19 @@ impl Ctl {
     }
 
     fn set_ask_room_servers(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.ask_room_servers = on;
-        self.save_settings();
-        whisker_core::media_fetch::set_ask_room_servers(on);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_ask_room_servers(on);
-        }
+        self.change(|p| p.ask_room_servers = on);
     }
 
     fn set_ask_file_servers(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.ask_file_servers = on;
-        self.save_settings();
-        whisker_core::media_fetch::set_ask_file_servers(on);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_ask_file_servers(on);
-        }
+        self.change(|p| p.ask_file_servers = on);
     }
 
     fn set_security_notes(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.security_notes = on;
-        self.save_settings();
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_security_notes(on);
-        }
+        self.change(|p| p.security_notes = on);
     }
 
     fn set_link_posters(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.link_posters = on;
-        self.save_settings();
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_link_posters(on);
-        }
+        self.change(|p| p.link_posters = on);
     }
 
     /// Settings → Writing: light fixes ("fix") or unified wording ("unify").
@@ -8662,13 +8680,7 @@ impl Ctl {
     }
 
     fn set_spell_check(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.spell_check = on;
-        self.save_settings();
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_spell_check(on);
-            spell_marks::set_on(&u, on);
-        }
+        self.change(|p| p.spell_check = on);
     }
 
     /// Keeps a word added to the dictionary, in the open account's vault.
@@ -8712,13 +8724,7 @@ impl Ctl {
     }
 
     fn set_voice_calls(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.voice_calls = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_voice_calls(on);
-        }
+        self.change(|p| p.voice_calls = on);
         // Turned off in the middle of a call: it's hung up.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if !on {
@@ -8728,22 +8734,11 @@ impl Ctl {
     }
 
     fn set_change_voice(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.change_voice = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_change_voice(on);
-        }
+        self.change(|p| p.change_voice = on);
     }
 
     fn set_voice_messages(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.voice_messages = on;
-        self.save_settings();
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_voice_messages(on);
-        }
+        self.change(|p| p.voice_messages = on);
     }
 
     // ---- voice messages ----
@@ -8804,22 +8799,11 @@ impl Ctl {
     }
 
     fn set_send_reads(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.send_reads = on;
-        self.save_settings();
-        self.mgr.set_reads_to_everyone(on);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_send_reads(on);
-        }
+        self.change(|p| p.send_reads = on);
     }
 
     fn set_send_typing(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.send_typing = on;
-        self.save_settings();
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_send_typing(on);
-        }
+        self.change(|p| p.send_typing = on);
     }
 
     /// Shows a desktop notification for a new message when it should:
@@ -9069,69 +9053,32 @@ impl Ctl {
     }
 
     fn set_dev_mode(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.developer_mode = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_dev_mode(on);
-        }
+        self.change(|p| p.developer_mode = on);
         let c = self.clone();
         self.spawn(async move { c.show_messages().await });
     }
 
     fn set_collapse_notices(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.collapse_notices = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_collapse_notices(on);
-        }
+        self.change(|p| p.collapse_notices = on);
     }
 
     fn set_quiet_counts(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.quiet_counts = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_quiet_counts(on);
-        }
+        self.change(|p| p.quiet_counts = on);
     }
 
     fn set_boxes_on_tap(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.boxes_on_tap = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_boxes_on_tap(on);
-        }
+        self.change(|p| p.boxes_on_tap = on);
     }
 
     fn set_utc_times(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.utc_times = on;
-        self.save_settings();
-        drop(prefs);
-        UTC_TIMES.store(on, std::sync::atomic::Ordering::Relaxed);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_utc_times(on);
-        }
+        self.change(|p| p.utc_times = on);
         self.schedule_rooms();
         let c = self.clone();
         self.spawn(async move { c.show_messages().await });
     }
 
     fn set_show_hidden(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.show_hidden = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_show_hidden(on);
-        }
+        self.change(|p| p.show_hidden = on);
         let c = self.clone();
         self.spawn(async move { c.show_messages().await });
     }
@@ -9175,13 +9122,7 @@ impl Ctl {
     }
 
     fn set_twin_keys(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.twin_keys = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_twin_keys(on);
-        }
+        self.change(|p| p.twin_keys = on);
         // Turned on: everything they share, both ways.
         if on {
             let c = self.clone();
@@ -9195,33 +9136,15 @@ impl Ctl {
     }
 
     fn set_forward_as_is(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.forward_as_is = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_forward_as_is(on);
-        }
+        self.change(|p| p.forward_as_is = on);
     }
 
     fn set_forward_confirm(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.forward_confirm = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_forward_confirm(on);
-        }
+        self.change(|p| p.forward_confirm = on);
     }
 
     fn set_auto_update(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.auto_update = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_auto_update(on);
-        }
+        self.change(|p| p.auto_update = on);
         if on {
             let c = self.clone();
             self.spawn(async move { c.look_for_update(false).await });
@@ -9372,13 +9295,7 @@ impl Ctl {
     }
 
     fn set_typst(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.typst = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_typst(on);
-        }
+        self.change(|p| p.typst = on);
         // Messages with Typst in them show it typeset now (or plain again).
         if !on {
             self.st.lock().unwrap().link_cards.retain(|_, c| c.site != TYPST_CARD);
@@ -9388,25 +9305,11 @@ impl Ctl {
     }
 
     fn set_allow_screenshots(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.allow_screenshots = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_allow_screenshots(on);
-        }
-        #[cfg(target_os = "android")]
-        droid::allow_screenshots(on);
+        self.change(|p| p.allow_screenshots = on);
     }
 
     fn set_show_events(&self, on: bool) {
-        let mut prefs = self.settings.lock().unwrap();
-        prefs.show_events = on;
-        self.save_settings();
-        drop(prefs);
-        if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_show_events(on);
-        }
+        self.change(|p| p.show_events = on);
         let c = self.clone();
         self.spawn(async move { c.show_messages().await });
     }
@@ -10272,27 +10175,16 @@ impl Ctl {
     /// Narrows the AI page's model list to names containing `q`.
     async fn filter_models(&self, q: String) {
         let Some(id) = self.settings_account() else { return };
-        let q = q.trim().to_lowercase();
         // Nothing listed yet: leave whatever the page shows.
         let Some(all) = self.st.lock().unwrap().detected.get(&id).map(|d| d.models.clone()) else { return };
-        // The exact name picked: show the whole list again.
-        let models: Vec<SharedString> = if q.is_empty() || all.iter().any(|m| m.to_lowercase() == q) {
-            all.iter().map(s).collect()
-        } else {
-            all.iter().filter(|m| m.to_lowercase().contains(&q)).map(s).collect()
-        };
+        let models = matching(&all, &q);
         self.ui(move |u| u.set_models(ModelRc::new(VecModel::from(models))));
     }
 
     async fn filter_image_models(&self, q: String) {
         let Some(id) = self.settings_account() else { return };
-        let q = q.trim().to_lowercase();
         let Some(all) = self.st.lock().unwrap().detected.get(&id).map(|d| d.vision.clone()) else { return };
-        let models: Vec<SharedString> = if q.is_empty() || all.iter().any(|m| m.to_lowercase() == q) {
-            all.iter().map(s).collect()
-        } else {
-            all.iter().filter(|m| m.to_lowercase().contains(&q)).map(s).collect()
-        };
+        let models = matching(&all, &q);
         self.ui(move |u| u.set_image_models(ModelRc::new(VecModel::from(models))));
     }
 
@@ -10694,6 +10586,17 @@ enum Rows<'a> {
     One(&'a OwnedEventId),
 }
 
+/// The models whose names contain what's typed (`q`); all of them when
+/// nothing is, or when the exact name of one was picked.
+fn matching(all: &[String], q: &str) -> Vec<SharedString> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() || all.iter().any(|m| m.to_lowercase() == q) {
+        all.iter().map(s).collect()
+    } else {
+        all.iter().filter(|m| m.to_lowercase().contains(&q)).map(s).collect()
+    }
+}
+
 fn drop_repeat_joins(msgs: &mut Vec<HistoryItem>) {
     let mut joined: HashMap<OwnedUserId, bool> = HashMap::new();
     msgs.retain(|m| match &m.member {
@@ -11011,65 +10914,20 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     ui.global::<Prefs>().set_touch(true);
     #[cfg(target_os = "android")]
     ui.on_to_background(droid::to_background);
-    ui.global::<Prefs>().set_show_events(prefs.show_events);
-    ui.global::<Prefs>().set_show_hidden(prefs.show_hidden);
-    ui.global::<Prefs>().set_collapse_notices(prefs.collapse_notices);
-    ui.global::<Prefs>().set_boxes_on_tap(prefs.boxes_on_tap);
-    ui.global::<Prefs>().set_quiet_counts(prefs.quiet_counts);
-    ui.global::<Prefs>().set_allow_screenshots(prefs.allow_screenshots);
-    ui.global::<Prefs>().set_utc_times(prefs.utc_times);
-    UTC_TIMES.store(prefs.utc_times, std::sync::atomic::Ordering::Relaxed);
-    ui.global::<Prefs>().set_typst(prefs.typst);
-    ui.global::<Prefs>().set_forward_as_is(prefs.forward_as_is);
-    ui.global::<Prefs>().set_forward_confirm(prefs.forward_confirm);
-    ui.global::<Prefs>().set_twin_keys(prefs.twin_keys);
-    ui.global::<Prefs>().set_auto_update(prefs.auto_update);
     ui.global::<Prefs>().set_app_version(s(whisker_core::update::current()));
     // Whisker's own picture, for the screen that asks for the passphrase.
     if let Some(logo) = decode(include_bytes!("../assets/icon.png"), 192, 192, false) {
         ui.global::<Prefs>().set_logo(Image::from_rgba8(logo));
     }
-    #[cfg(target_os = "android")]
-    droid::allow_screenshots(prefs.allow_screenshots);
-    ui.global::<Prefs>().set_dev_mode(prefs.developer_mode);
-    ui.global::<Prefs>().set_notify_level(prefs.notify_level);
-    ui.global::<Prefs>().set_key_sharing(prefs.key_sharing.clamp(0, 2));
-    ui.global::<Prefs>().set_link_previews(prefs.link_previews.clamp(0, 2));
-    ui.global::<Player>().set_volume(prefs.volume.clamp(1, 100));
-    ui.set_rooms_hidden(prefs.rooms_hidden);
-    ui::VOLUME.store(prefs.volume.clamp(1, 100) as u32, std::sync::atomic::Ordering::Relaxed);
-    mgr.set_key_sharing(prefs.key_sharing.clamp(0, 2) as u8);
-    ui.global::<Prefs>().set_media_cache_mb(prefs.media_cache_mb.clamp(20, 4000));
-    mgr.set_media_cache_limit(prefs.media_cache_mb.clamp(20, 4000) as u64 * 1024 * 1024);
-    ui.global::<Prefs>().set_media_in_vault(prefs.media_in_vault);
-    mgr.set_media_in_vault(prefs.media_in_vault);
-    ui.global::<Prefs>().set_send_typing(prefs.send_typing);
-    ui.global::<Prefs>().set_send_reads(prefs.send_reads);
-    #[cfg(target_os = "android")]
-    picker::set_choice(prefs.picker_grid);
-    mgr.set_reads_to_everyone(prefs.send_reads);
-    ui.global::<Prefs>().set_voice_messages(prefs.voice_messages);
-    ui.global::<Prefs>().set_voice_calls(prefs.voice_calls && voice::available());
-    ui.global::<Prefs>().set_change_voice(prefs.change_voice);
-    ui.global::<Prefs>().set_large_videos(prefs.large_videos);
-    ui::LARGE_VIDEOS.store(prefs.large_videos, std::sync::atomic::Ordering::Relaxed);
     ui.set_voice_available(voice::available());
-    ui.global::<Prefs>().set_spell_check(prefs.spell_check);
-    ui.global::<Prefs>().set_light_fixes(prefs.light_fixes);
-    ui.global::<Prefs>().set_unify_writing(prefs.unify_writing);
-    spell_marks::set_on(&ui, prefs.spell_check);
-    ui.global::<Prefs>().set_link_posters(prefs.link_posters);
-    ui.global::<Prefs>().set_security_notes(prefs.security_notes);
-    ui.global::<Prefs>()
-        .set_ask_file_servers(prefs.ask_file_servers);
-    show_upload_prefs(&ui.global::<Prefs>(), &prefs.upload);
-    whisker_core::media_fetch::set_ask_file_servers(prefs.ask_file_servers);
-    ui.global::<Prefs>().set_ask_room_servers(prefs.ask_room_servers);
-    whisker_core::media_fetch::set_ask_room_servers(prefs.ask_room_servers);
-    ui.global::<Prefs>()
-        .set_clear_command(s(&prefs.clear_command));
+    apply_prefs(&ui, &prefs);
+    apply_prefs_core(&mgr, &prefs);
+    // Typed and dragged values: set once here (set again as they change,
+    // they'd move the cursor or fight the slider).
+    ui.global::<Player>().set_volume(prefs.volume.clamp(1, 100));
+    ui::VOLUME.store(prefs.volume.clamp(1, 100) as u32, std::sync::atomic::Ordering::Relaxed);
+    ui.global::<Prefs>().set_clear_command(s(&prefs.clear_command));
     ui.global::<Prefs>().set_invidious(s(&prefs.invidious));
-    ui.global::<Prefs>().set_youtube_here(!prefs.invidious.trim().is_empty() && whisker_core::link_preview::invidious_base(&prefs.invidious).is_ok());
     autocorrect::warm();
     ui.global::<ModelInfo>().on_sees(|model, _| {
         let model = model.trim();

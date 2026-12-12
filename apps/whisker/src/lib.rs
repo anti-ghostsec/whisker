@@ -8919,7 +8919,10 @@ impl Ctl {
                     out.push((name.clone(), user.to_string(), name, 0));
                 }
             }
-        } else if let Some(q) = word.strip_prefix(':').filter(|q| !q.is_empty() && !q.contains(':')) {
+        // `:name` suggestions only on desktops. On phones the list was in
+        // the way over the box, and isn't needed: the keyboard has emoji,
+        // and a typed `:name:` sends your custom emoji or sticker anyway.
+        } else if let Some(q) = word.strip_prefix(':').filter(|q| !cfg!(target_os = "android") && !q.is_empty() && !q.contains(':')) {
             let found: Vec<Sticker> = {
                 let st = self.st.lock().unwrap();
                 let list: Vec<Sticker> = st.stickers.iter().map(|(_, x)| x.clone()).collect();

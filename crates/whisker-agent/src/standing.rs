@@ -239,7 +239,10 @@ pub fn pick_want(answer: &str, wants: &[String], raised: &VecDeque<String>) -> O
 
 /// Words that say what a want is about: longer ones, not filler.
 fn topic_words(text: &str) -> Vec<String> {
-    const FILLER: [&str; 36] = [
+    // People in the chat are named in a want ("the owner") but not what
+    // it's about, and replies call them "you" anyway.
+    const FILLER: [&str; 41] = [
+        "owner", "user", "users", "people", "everyone",
         "about", "their", "there", "they", "them", "that", "this", "with", "what", "when", "where", "which", "would",
         "could", "should", "have", "your", "from", "into", "just", "really", "being", "wants", "want", "asking",
         "worries", "worried", "worry", "wonders", "thinks", "likes", "loves", "hopes", "talking", "keeps", "person",
@@ -355,6 +358,8 @@ mod tests {
         let want = "Worries the owner has no backups";
         assert_eq!(drop_topic("Done. Now, about that backup... Anyway.", want), "Done. Anyway.");
         assert_eq!(drop_topic("Done. Sounds fun.", want), "Done. Sounds fun.");
+        assert_eq!(drop_topic("The owner is out. You never back things up!", want), "The owner is out. You never back things up!");
+        assert_eq!(drop_topic("Hi. Did you make a backup?", want), "Hi.");
         // All about it: kept whole.
         assert_eq!(drop_topic("Your backups worry me.", want), "Your backups worry me.");
     }

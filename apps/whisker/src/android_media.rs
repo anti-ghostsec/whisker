@@ -24,7 +24,7 @@ fn poster(path: &std::ffi::OsStr) -> Option<whisker_core::timeline::Poster> {
     let path = Path::new(path);
     let info = probe(&Src::File(path.to_owned()))?;
     info.video?;
-    let size = frame_size(info, POSTER_PX);
+    let size = common::frame_size(info.width, info.height, info.rotation, POSTER_PX);
     let last = (info.duration - 0.1).max(0.0);
     let rgba = [1.0f64.min(last), 0.0].into_iter().find_map(|at| still(path, info, at, size))?;
     let rgb = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(size.0, size.1, rgba)?).to_rgb8();

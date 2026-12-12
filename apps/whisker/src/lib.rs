@@ -919,7 +919,10 @@ fn open_file(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let r: std::io::Result<()> = Ok(());
+    let r: std::io::Result<()> = {
+        let _ = path;
+        Ok(())
+    };
     if let Err(e) = r {
         tracing::warn!("couldn't open the file: {e}");
     }

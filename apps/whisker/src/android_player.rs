@@ -45,9 +45,11 @@ fn frames_done(r: Result<u32, ndk::audio::AudioError>) -> Result<u32, ndk::audio
 
 /// Most frames a second shown (the decoder may make more; they're skipped).
 const FPS: f64 = 30.0;
-/// Widest and tallest frame drawn, in the message and in the large view.
-const MAX_PX: (u32, u32) = (960, 720);
-const MAX_LARGE_PX: (u32, u32) = (1600, 900);
+/// What this and the desktops' player share.
+#[path = "player_common.rs"]
+mod common;
+use common::{MAX_LARGE_PX, MAX_PX};
+pub use common::toggle_loop;
 /// The codec flag for the last piece of a stream.
 const END_OF_STREAM: u32 = 4;
 
@@ -79,7 +81,7 @@ impl Playing {
         // ([`CLOCK`], [`PICTURE`], [`VIDEO_GONE`]…) outlives a video, and
         // the next one, counting from 1 again, took the last one's "the
         // picture is up" for its own and started its sound at once.
-        self.generation = STARTS.fetch_add(1, Ordering::Relaxed) + 1;
+        self.generation = common::next_start();
         self.live = false;
         self.paused = false;
         self.sounding = false;
@@ -106,12 +108,6 @@ enum Src {
 }
 
 static NOW: Mutex<Option<Playing>> = Mutex::new(None);
-/// How many starts there have been, of every video (see `end_decoders`).
-static STARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The last start (`Playing::generation`) that showed a picture or played sound.
-static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Videos start over when they end.
-static LOOP: AtomicBool = AtomicBool::new(false);
 /// The sound is off: what's decoded is played at no level.
 static MUTED: AtomicBool = AtomicBool::new(true);
 /// When the picture's first frame (of a start, or of each time round when
@@ -162,12 +158,6 @@ fn instant_of_monotonic(nanos: i64) -> Option<Instant> {
 
 /// The last start whose picture stopped (the sound needn't wait for it).
 static VIDEO_GONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Turns playing videos over and over on or off.
-pub fn toggle_loop(ui: &Weak<AppWindow>) {
-    let on = !LOOP.fetch_xor(true, Ordering::Relaxed);
-    let _ = ui.upgrade_in_event_loop(move |u| u.global::<Player>().set_looping(on));
-}
 
 /// Phones always have decoders.
 pub fn available() -> bool {
@@ -374,7 +364,7 @@ fn resume(ui: &Weak<AppWindow>) {
         }
         (p.src.clone(), p.at, p.info, p.muted, p.large, p.generation)
     };
-    crate::ui::video_starting(ui, move || current(generation) && SHOWN.load(Ordering::Relaxed) != generation);
+    crate::ui::video_starting(ui, move || current(generation) && common::not_shown(generation));
     let start = Instant::now() + Duration::from_millis(150);
     let max = if large { MAX_LARGE_PX } else { MAX_PX };
     if info.audio.is_some() && (!muted || info.video.is_none()) {
@@ -441,7 +431,7 @@ fn finished(ui: &Weak<AppWindow>, generation: u64, played: u64) {
             _ => false,
         }
     };
-    if done && played > 0 && LOOP.load(Ordering::Relaxed) {
+    if done && played > 0 && common::looping() {
         return resume(ui);
     }
     if done {
@@ -898,7 +888,7 @@ fn decode_picture(ui: &Weak<AppWindow>, path: &Src, info: Info, mut at: f64, mut
     ex.select(track);
     let mut at_us = (at * 1e6) as i64;
     ex.seek(at_us);
-    let size = frame_size(info, max);
+    let size = common::frame_size(info.width, info.height, info.rotation, max);
     let mut layout = Layout::of(&mut format, info.width, info.height);
     let mut buf = Vec::new();
     let mut more = true;
@@ -1029,7 +1019,7 @@ fn decode_picture(ui: &Weak<AppWindow>, path: &Src, info: Info, mut at: f64, mut
                 }
                 let first = shown == 1;
                 if first {
-                    SHOWN.store(generation, Ordering::Relaxed);
+                    common::shown(generation);
                 }
                 let _ = ui.upgrade_in_event_loop(move |u| {
                     let p = u.global::<Player>();
@@ -1047,7 +1037,7 @@ fn decode_picture(ui: &Weak<AppWindow>, path: &Src, info: Info, mut at: f64, mut
         if end {
             // Looping: straight back to the start in the same decoder, so
             // it goes round without stopping to load.
-            if shown > 0 && LOOP.load(Ordering::Relaxed) && current(generation) && codec.flush().is_ok() {
+            if shown > 0 && common::looping() && current(generation) && codec.flush().is_ok() {
                 ex.seek(0);
                 (at, at_us, more, first_due, last_drawn) = (0.0, 0, true, true, f64::NEG_INFINITY);
                 loops += 1;
@@ -1077,16 +1067,6 @@ fn latest(reader: &ImageReader) -> Option<Image> {
         std::thread::sleep(Duration::from_millis(3));
     }
     None
-}
-
-/// Frame size: the picture's (turned as it's meant to be seen), fitted in
-/// `max`, in even numbers.
-fn frame_size(info: Info, max: (u32, u32)) -> (u32, u32) {
-    let (w, h) = if info.rotation == 90 || info.rotation == 270 { (info.height, info.width) } else { (info.width, info.height) };
-    let (w, h) = (f64::from(w.max(2)), f64::from(h.max(2)));
-    let scale = (f64::from(max.0) / w).min(f64::from(max.1) / h).min(1.0);
-    let even = |v: f64| ((v * scale) as u32).max(2) & !1;
-    (even(w), even(h))
 }
 
 /// A decoded YUV picture as RGBA at `size`, turned by `rotation` degrees.
@@ -1191,7 +1171,7 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
     let mut caught_up = !joins;
     // Turned on while the picture is still loading: it waits for the
     // picture like a fresh start does, rather than playing ahead of it.
-    let loading = joins && follows && SHOWN.load(Ordering::Relaxed) != generation;
+    let loading = joins && follows && common::not_shown(generation);
     if (!joins || loading) && !wait_turn(follows, start, generation, loops) {
         return 0;
     }
@@ -1320,7 +1300,7 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
                 }
                 let first = played == 1;
                 if first {
-                    SHOWN.store(generation, Ordering::Relaxed);
+                    common::shown(generation);
                 }
                 let _ = ui.upgrade_in_event_loop(move |u| {
                     let p = u.global::<Player>();
@@ -1336,7 +1316,7 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
         }
         let _ = codec.release_output_buffer(out, false);
         if end {
-            if played > 0 && LOOP.load(Ordering::Relaxed) && current(generation) && codec.flush().is_ok() {
+            if played > 0 && common::looping() && current(generation) && codec.flush().is_ok() {
                 ex.seek(0);
                 more = true;
                 loops += 1;
@@ -1354,18 +1334,6 @@ fn play_sound(path: &Src, info: Info, at: f64, start: Instant, generation: u64, 
     }
     let _ = codec.stop();
     played
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frames_fit_and_stay_even() {
-        let info = |w, h, rotation| Info { duration: 0.0, video: Some(0), audio: None, width: w, height: h, rotation };
-        assert_eq!(frame_size(info(1920, 1080, 0), MAX_PX), (960, 540));
-        assert_eq!(frame_size(info(1920, 1080, 90), MAX_PX), (404, 720));
-    }
 }
 
 /// Posters and metadata removal for videos being sent (see that file).

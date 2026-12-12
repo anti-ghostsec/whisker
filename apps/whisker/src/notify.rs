@@ -37,14 +37,13 @@ pub fn content(detail: Detail, sender: &str, room: &str, direct: bool, text: &st
     }
 }
 
-/// Escapes text for notification servers that read a little markup.
-use whisker_core::html::escape;
-
 /// Shows (or, with the id a previous call returned, replaces) a notification.
 /// A `transient` one isn't kept in the desktop's notification history.
 #[cfg(target_os = "linux")]
 pub fn show(summary: &str, body: &str, replaces: u32, transient: bool) -> Option<u32> {
     use std::collections::HashMap;
+    // Notification servers read a little markup.
+    use whisker_core::html::escape;
     use zbus::zvariant::Value;
     let conn = zbus::blocking::Connection::session().ok()?;
     let mut hints: HashMap<&str, Value> = HashMap::from([("category", Value::from("im.received")), ("desktop-entry", Value::from("whisker"))]);
@@ -80,6 +79,5 @@ mod tests {
         assert_eq!(content(Detail::Sender, "Bob", "Cats", false, "secret").unwrap(), ("Cats".into(), "New message from Bob".into()));
         assert_eq!(content(Detail::Sender, "Bob", "Bob", true, "secret").unwrap(), ("Bob".into(), "New message".into()));
         assert_eq!(content(Detail::Text, "Bob", "Cats", false, "\nhello\nmore").unwrap().1, "Bob: hello");
-        assert_eq!(escape("<b>&"), "&lt;b&gt;&amp;");
     }
 }

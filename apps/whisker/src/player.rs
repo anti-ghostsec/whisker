@@ -21,9 +21,11 @@ use whisker_core::timeline::{SubtitleTrack, Subtitles, VideoInfo, probe_media_tr
 
 /// Frames a second shown.
 const FPS: u32 = 30;
-/// Widest and tallest frame decoded, in the message and in the large view.
-const MAX_PX: (u32, u32) = (960, 720);
-const MAX_LARGE_PX: (u32, u32) = (1600, 900);
+/// What this and the phone's player share.
+#[path = "player_common.rs"]
+mod common;
+use common::{MAX_LARGE_PX, MAX_PX};
+pub use common::toggle_loop;
 
 struct Playing {
     id: String,
@@ -60,20 +62,6 @@ struct Playing {
 }
 
 static NOW: Mutex<Option<Playing>> = Mutex::new(None);
-/// How many starts there have been, of every video: each gets a number of
-/// its own (what's kept by number outlives a video).
-static STARTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The last start (`Playing::generation`) that showed a picture.
-static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Videos start over when they end.
-static LOOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Turns playing videos over and over on or off.
-pub fn toggle_loop(ui: &Weak<AppWindow>) {
-    let on = !LOOP.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = ui.upgrade_in_event_loop(move |u| u.global::<Player>().set_looping(on));
-}
-
 /// Whether this system can play videos in the window.
 pub fn available() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -369,7 +357,7 @@ fn pause(ui: &Weak<AppWindow>) {
 }
 
 fn kill(p: &mut Playing) {
-    p.generation = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    p.generation = common::next_start();
     p.frozen = false;
     p.frozen_at = None;
     p.sounding = false;
@@ -379,14 +367,6 @@ fn kill(p: &mut Playing) {
         let _ = c.kill();
         let _ = c.wait();
     }
-}
-
-/// Frame size: the video's, fitted in `max`, in even numbers.
-fn frame_size(info: &VideoInfo, max: (u32, u32)) -> (u32, u32) {
-    let (w, h) = (f64::from(info.width.max(2)), f64::from(info.height.max(2)));
-    let scale = (f64::from(max.0) / w).min(f64::from(max.1) / h).min(1.0);
-    let even = |v: f64| ((v * scale) as u32).max(2) & !1;
-    (even(w), even(h))
 }
 
 /// How to send the sound: the first of PulseAudio (PipeWire speaks it) or
@@ -540,7 +520,7 @@ fn resume(ui: &Weak<AppWindow>) {
         (p.input.clone(), p.at, p.info, p.muted, subtitles, p.large, p.generation)
     };
     crate::ui::video_starting(ui, move || {
-        NOW.lock().unwrap().as_ref().is_some_and(|p| p.generation == generation) && SHOWN.load(std::sync::atomic::Ordering::Relaxed) != generation
+        NOW.lock().unwrap().as_ref().is_some_and(|p| p.generation == generation) && common::not_shown(generation)
     });
     let ui = ui.clone();
     let max = if large { MAX_LARGE_PX } else { MAX_PX };
@@ -554,7 +534,7 @@ fn run(ui: Weak<AppWindow>, input: OsString, at: f64, info: VideoInfo, muted: bo
         let played = play_sound(&ui, &input, at, muted, generation);
         return ended(&ui, generation, played);
     }
-    let size = frame_size(&info, max);
+    let size = common::frame_size(info.width, info.height, 0, max);
     let sound = if info.audio && !muted { sound_output() } else { None };
     let current = || NOW.lock().unwrap().as_ref().is_some_and(|p| p.generation == generation);
     if !current() {
@@ -604,7 +584,7 @@ fn ended(ui: &Weak<AppWindow>, generation: u64, shown: u64) {
         }
     };
     // Looping: from the top again (not when nothing could be shown).
-    if finished && shown > 0 && LOOP.load(std::sync::atomic::Ordering::Relaxed) {
+    if finished && shown > 0 && common::looping() {
         return resume(&ui);
     }
     if finished {
@@ -670,7 +650,7 @@ fn play_sound(ui: &Weak<AppWindow>, input: &OsStr, at: f64, muted: bool, generat
         ticks += 1;
         let first = ticks == 1;
         if first {
-            SHOWN.store(generation, std::sync::atomic::Ordering::Relaxed);
+            common::shown(generation);
         }
         let _ = ui.upgrade_in_event_loop(move |u| {
             let p = u.global::<Player>();
@@ -704,7 +684,7 @@ fn show_frames(ui: &Weak<AppWindow>, out: &mut impl Read, size: (u32, u32), at: 
         shown += 1;
         let first = shown == 1;
         if first {
-            SHOWN.store(generation, std::sync::atomic::Ordering::Relaxed);
+            common::shown(generation);
         }
         let _ = ui.upgrade_in_event_loop(move |u| {
             let p = u.global::<Player>();
@@ -720,15 +700,6 @@ fn show_frames(ui: &Weak<AppWindow>, out: &mut impl Read, size: (u32, u32), at: 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frames_fit_and_stay_even() {
-        let info = |w, h| VideoInfo { width: w, height: h, duration: None, audio: false, subtitles: None };
-        assert_eq!(frame_size(&info(1920, 1080), MAX_PX), (960, 540));
-        assert_eq!(frame_size(&info(641, 361), MAX_PX), (640, 360));
-        assert_eq!(frame_size(&info(1080, 1920), MAX_PX), (404, 720));
-        assert_eq!(frame_size(&info(1920, 1080), MAX_LARGE_PX), (1600, 900));
-    }
 
     #[test]
     fn escapes_paths_for_filters() {

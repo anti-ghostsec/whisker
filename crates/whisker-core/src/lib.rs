@@ -41,6 +41,21 @@ pub mod vault;
 pub mod verify;
 pub mod voice_mask;
 
+/// An id, address or text cut short for a log line (`@nul…`), so a log
+/// pasted into a bug report doesn't carry who, where or what in full.
+pub fn short(s: impl std::fmt::Display) -> String {
+    let s = s.to_string();
+    match s.char_indices().nth(6) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s,
+    }
+}
+
+/// What Whisker's web and Matrix requests say they come from: a common
+/// browser (Firefox's long-term release on Windows), nothing about this app.
+/// One place, so it can be kept current.
+pub const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+
 /// What the process remembers about rooms, people and keys outside the
 /// accounts themselves, forgotten: called when the last vault is locked,
 /// so nothing a locked (or hidden) vault's accounts did stays in memory.

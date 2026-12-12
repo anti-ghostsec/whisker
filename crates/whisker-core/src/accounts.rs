@@ -1002,7 +1002,9 @@ impl AccountManager {
     /// [`resolve_homeserver`]): the SDK's own discovery is network round
     /// trips on every unlock, and gives up on servers it needn't.
     async fn build_client(&self, id: AccountId, homeserver: &str, store_pass: &str, proxy: Option<&str>) -> Result<Client> {
-        let mut b = Client::builder();
+        // The homeserver sees a common browser, as with Element on the web,
+        // not which app this is.
+        let mut b = Client::builder().user_agent(crate::BROWSER_AGENT);
         // See `crate::tls`: the system's check doesn't work on Android.
         #[cfg(target_os = "android")]
         {
@@ -1503,6 +1505,20 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // This device's post-quantum key, published in the profile so
             // senders include it in rooms it hasn't opened (or while it's off).
             let _published = AbortOnDrop(tokio::spawn(crate::secure::keep_published(sync_client.clone())));
+            // Whose identity changed, so the verified marks on their
+            // messages are looked up again rather than kept for the run.
+            let (ids_client, ids_tx) = (sync_client.clone(), tx.clone());
+            let _identities = AbortOnDrop(tokio::spawn(async move {
+                use futures_util::StreamExt;
+                let Ok(stream) = ids_client.encryption().user_identities_stream().await else { return };
+                let mut stream = std::pin::pin!(stream);
+                while let Some(u) = stream.next().await {
+                    let users: Vec<OwnedUserId> = u.new.into_keys().chain(u.changed.into_keys()).collect();
+                    if !users.is_empty() {
+                        let _ = ids_tx.send(ClientEvent::Identities { account, users });
+                    }
+                }
+            }));
             // Hidden names that couldn't be opened when they synced: tried
             // again soon after starting, then now and then (keys come from
             // the backup or other devices later).

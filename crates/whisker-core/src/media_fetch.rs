@@ -397,10 +397,10 @@ impl WithFallback {
         {
             match get(client, at(&base, cached.clone())?, None).await {
                 Ok(d) => {
-                    tracing::debug!("{uri}: fetched from its own server, as the account's server couldn't ({first})");
+                    tracing::debug!("{}: fetched from its own server, as the account's server couldn't ({first})", crate::short(&uri));
                     return Ok(d);
                 }
-                Err(again) => tracing::debug!("{uri}: its own server didn't give it either: {again}"),
+                Err(again) => tracing::debug!("{}: its own server didn't give it either: {again}", crate::short(&uri)),
             }
         }
         if !self.asks_room_servers() {
@@ -419,10 +419,10 @@ impl WithFallback {
             // dead one shouldn't hold up the rest.
             match get_once(client, &at(&base, cached.clone())?, None).await {
                 Ok(d) => {
-                    tracing::debug!("{uri}: fetched a copy from {other}, as the account's server couldn't ({first})");
+                    tracing::debug!("{}: fetched a copy from {other}, as the account's server couldn't ({first})", crate::short(&uri));
                     return Ok(d);
                 }
-                Err(e) => tracing::debug!("{uri}: {other} had no copy: {e}"),
+                Err(e) => tracing::debug!("{}: {other} had no copy: {e}", crate::short(&uri)),
             }
         }
         let mut no_copy = self.no_copy.lock().unwrap();
@@ -450,7 +450,7 @@ impl WithFallback {
         let url = base.join(&format!("_matrix/media/v3/{tail}?allow_remote=false")).map_err(|x| Failed::Refused(x.to_string()))?;
         match get(client, url, None).await {
             Ok(d) => {
-                tracing::debug!("{uri}: fetched from its own server, as the account's server won't pass on files this big");
+                tracing::debug!("{}: fetched from its own server, as the account's server won't pass on files this big", crate::short(&uri));
                 Ok(d)
             }
             Err(again) => Err(Failed::Refused(format!("{e} (your server won't pass on files this big, and {server} didn't give it either: {again})"))),
@@ -557,11 +557,11 @@ async fn get(client: &Client, url: reqwest::Url, token: Option<&str>) -> Result<
                 // A file someone is waiting on (a big one, often) gives a
                 // struggling server half a minute first; a preview, a moment.
                 let wait = if PROGRESS.try_with(|_| ()).is_ok() { AGAIN_ASKED } else { Duration::from_secs(2) };
-                tracing::debug!("{}: {e}; trying again in {wait:?}", url.path());
+                tracing::debug!("{}: {e}; trying again in {wait:?}", crate::short(url.path()));
                 tokio::time::sleep(wait).await;
             }
             Err(Failed::Busy(e, wait)) if tries < 4 => {
-                tracing::debug!("{}: {e}; trying again in {wait:?}", url.path());
+                tracing::debug!("{}: {e}; trying again in {wait:?}", crate::short(url.path()));
                 tokio::time::sleep(wait.min(MAX_WAIT)).await;
             }
             Err(Failed::Busy(e, _)) => return Err(Failed::Unreachable(e)),
@@ -679,7 +679,7 @@ async fn get_once(
         }
         resumed += 1;
         resumed_at = out.len();
-        tracing::debug!("{}: {broke} after {} bytes; carrying on", url.path(), out.len());
+        tracing::debug!("{}: {broke} after {} bytes; carrying on", crate::short(url.path()), out.len());
         let mut again = client.http_client().get(url.clone()).timeout(WHOLE).header(reqwest::header::RANGE, format!("bytes={}-", out.len()));
         if let Some(t) = token {
             again = again.bearer_auth(t);

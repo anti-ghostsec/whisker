@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// anoncat's address list key: 32 raw Ed25519 public key bytes, standard
-/// base64. Empty: the feature is off.
+/// base64. Empty: the feature is off. Before turning it on: the GitHub copy
+/// in [`STARTING`] tells GitHub this IP uses anoncat (only accounts on an
+/// anoncat server fetch, through their proxy when they have one), and the
+/// privacy text in Settings should say the list is fetched.
 pub const KEY: &str = "";
 
 /// Where to look before any copy has been seen (the newest copy's own
@@ -231,7 +234,7 @@ pub async fn fetch(store: &tokio::sync::Mutex<Store>, proxy: Option<&str>) -> bo
         sources(st.list.as_ref(), proxy.is_some())
     };
     // Nothing about who's asking: a common browser's name, nothing else.
-    const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
+    const AGENT: &str = crate::BROWSER_AGENT;
     let mut changed = false;
     for u in urls {
         let Ok(url) = reqwest::Url::parse(&u) else { continue };

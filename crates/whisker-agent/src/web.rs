@@ -42,7 +42,7 @@ const MAX_LINKS: usize = 40;
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Sent instead of anything that could tell who's asking.
 /// A common browser's: naming Whisker would tell sites which app is asking.
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0";
+const USER_AGENT: &str = whisker_core::BROWSER_AGENT;
 
 /// Sites the model may read anything from when the owner hasn't listed any.
 pub const DEFAULT_SITES: &[&str] = &["github.com", "api.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com"];

@@ -10503,6 +10503,17 @@ impl Ctl {
                         None => self.remove_message(&key, &target),
                     }
                 }
+                ClientEvent::Identities { account, users } => {
+                    // Looked up again as their messages are next drawn.
+                    let had = {
+                        let mut st = self.st.lock().unwrap();
+                        users.iter().fold(false, |had, u| st.trust.remove(&(account, u.clone())).is_some() || had)
+                    };
+                    if had && self.current().is_some_and(|k| k.0 == account) {
+                        let c = self.clone();
+                        self.spawn(async move { c.show_messages().await });
+                    }
+                }
                 ClientEvent::Verification { account, user, flow_id, state } => {
                     let c = self.clone();
                     self.spawn(async move { c.on_verification(account, user, flow_id, state).await });

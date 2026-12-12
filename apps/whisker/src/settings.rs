@@ -1,6 +1,7 @@
 //! App preferences that are needed before any vault is unlocked (theme,
-//! auto-lock). Stored in plain JSON because they say nothing about who you
-//! are or which accounts you have; everything else lives in the vault.
+//! auto-lock) or are about this device. Stored in plain JSON, so nothing here
+//! may say who you are, which accounts you have, or who you talk to or hide
+//! (filters live in the vault); everything else lives in the vault.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -264,25 +265,39 @@ impl AppSettings {
 /// Shown on the settings page. Kept honest: say what is *not* protected too.
 pub const ENCRYPTION_SUMMARY: &str = "\
 On this device
-• Encrypted: the vault (logins, access tokens, tags, nicknames, proxies, AI settings and API keys), \
+• Encrypted: the vault (logins, access tokens, tags, nicknames, proxies, filters, stickers, AI settings and API keys), \
 using Argon2id and XChaCha20-Poly1305. Each account's message store and encryption keys are also \
 encrypted, with a random key kept in the vault.
-• Not encrypted: settings.json (theme, auto-lock and other display and privacy choices). The data folder also shows how many vault \
-files and account folders exist, so a hidden vault hides who your alts are, not that you have some.
-• While unlocked, messages are in memory in readable form.
+• Not encrypted: settings.json (theme, auto-lock, the Invidious server, which apps get shared files, and other display \
+and privacy choices). The data folder also shows how many vault files and account folders exist, so a hidden vault \
+hides who your alts are, not that you have some.
+• While unlocked, messages are in memory in readable form. On Linux the running stores and played videos and sounds are \
+kept in memory; on Android and Windows they're in Whisker's own folder on disk until you lock (the stores encrypted, \
+played media not). Locking wipes them and forgets the rooms' keys.
 
 Between you and the server
-• Every connection uses TLS. With a proxy (e.g. Tor) the server doesn't see your IP address.
+• Connections use TLS, except to a server on this device (localhost) or a .onion address, which Tor already encrypts. \
+With a proxy (e.g. Tor) the server doesn't see your IP address.
 • Rooms that have encryption turned on are end-to-end encrypted, so the server can't read them. \
 Rooms without it (most public rooms) can be read by every server in them.
 • Servers always see metadata: which rooms you're in, who you talk to and when, display names \
 and avatars.
-• Files come through your own server. Only if you turn on “Ask a file's own server” does Whisker \
-contact other servers directly, and then they see your IP address unless you use a proxy.
 • Whisker doesn't send public read receipts (unless you turn on “Let others see what I've read”, or turn them on for someone on their profile, and then only in chats with nobody else), and sends typing notifications only if you turn them on.
 • Verify your Whisker login from another session (or with emoji) so other people see it as verified; until then it shows as unverified.
+
+Other things Whisker contacts
+• Files come through your own server. Only with “Ask a file's own server” on does Whisker ask other servers directly \
+(for a file, or for a room list your server can't get), and with “Ask other servers in the room for copies” on, a few \
+servers in the room. They then see your IP address unless the account uses a proxy.
+• Link previews: each site linked (or your proxy) gets a request from you, when you tap a preview or, if set to load all, \
+for every link. YouTube is only asked through your Invidious server, never directly.
+• Updates: once a day (unless turned off) Whisker asks GitHub whether there's a newer version, through an account's \
+proxy when one has one; otherwise GitHub sees your IP address.
+• Calls go through your server's relay, so the relay sees your IP address (the other person doesn't). An account that \
+uses a proxy doesn't call, since call sound can't go through it.
 
 AI accounts
 • An AI account reads messages like any member, including in encrypted rooms it's been invited to, \
 and sends the recent conversation to whatever AI API you connected it to (over TLS if the address is \
-https). Use a local server (Ollama, llama.cpp, LM Studio) to keep it on your own machine.";
+https). Use a local server (Ollama, llama.cpp, LM Studio) to keep it on your own machine. It shows it's typing while it \
+writes, whatever your typing setting.";

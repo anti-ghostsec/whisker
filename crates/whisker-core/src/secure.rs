@@ -553,7 +553,7 @@ async fn trusted_owner(client: &Client, ring: &Ring, user: &UserId) -> bool {
     if ok {
         ring.persist();
     } else {
-        tracing::warn!("{user}'s cross-signing identity changed and wasn't verified: their devices don't get secure rooms' secrets");
+        tracing::warn!("{}'s cross-signing identity changed and wasn't verified: their devices don't get secure rooms' secrets", crate::short(&user));
     }
     ok
 }
@@ -801,7 +801,7 @@ fn keep_copy(room: &Room, ring: &Ring, sender: &str, epoch: &str, copies: &Value
                 (ring.unlocked)(room.room_id());
             }
         }
-        Err(e) => tracing::warn!("a room secret from {sender} in {room_id} didn't open: {e:#}"),
+        Err(e) => tracing::warn!("a room secret from {} in {} didn't open: {e:#}", crate::short(&sender), crate::short(&room_id)),
     }
 }
 
@@ -846,20 +846,20 @@ pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events:
                 None => return,
             }
             if !sender_trusted(&room, &sender).await {
-                tracing::warn!("a room secret from {sender}, whose identity changed unverified; not used");
+                tracing::warn!("a room secret from {}, whose identity changed unverified; not used", crate::short(&sender));
                 return;
             }
             let Ok(uid) = UserId::parse(&sender) else { return };
             let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
             if !member {
-                tracing::warn!("a room secret from {sender}, who isn't in that room; not used");
+                tracing::warn!("a room secret from {}, who isn't in that room; not used", crate::short(&sender));
                 return;
             }
             let Ok(ring) = ring(&room.client()) else { return };
             keep_copy(&room, &ring, &sender, &epoch, &copies);
             return;
         }
-        tracing::info!("a room secret from {sender}'s {from_device}, never known as signed by them; not used");
+        tracing::info!("a room secret from {}'s {from_device}, never known as signed by them; not used", crate::short(&sender));
     };
     tokio::spawn(task);
 }
@@ -900,7 +900,7 @@ fn ask_for(room: &Room, sender: &str, device: Option<String>, epoch: &str) {
             return;
         }
         if let Err(e) = ask(&room, &sender, device.as_deref(), &epoch).await {
-            tracing::info!("couldn't ask {sender} for a post-quantum room secret: {e:#}");
+            tracing::info!("couldn't ask {} for a post-quantum room secret: {e:#}", crate::short(&sender));
         }
     });
 }
@@ -937,7 +937,7 @@ async fn ask(room: &Room, sender: &str, device: Option<&str>, epoch: &str) -> Re
     }
     let raw = Raw::new(&content)?.cast_unchecked();
     enc.encrypt_and_send_raw_to_device(targets.iter().collect(), pq::REQUEST_TYPE, raw, matrix_sdk_base::crypto::CollectStrategy::AllDevices).await?;
-    tracing::info!("asked {sender} for a post-quantum room secret this device never got");
+    tracing::info!("asked {} for a post-quantum room secret this device never got", crate::short(&sender));
     Ok(())
 }
 
@@ -1164,7 +1164,7 @@ async fn sending_epoch(room: &Room) -> Result<(String, pq::Secret)> {
         k.start_sending(room_id, &epoch);
     }
     ring.persist();
-    tracing::info!("new post-quantum room secret in {room_id} for {} devices", readers.len());
+    tracing::info!("new post-quantum room secret in {} for {} devices", crate::short(&room_id), readers.len());
     Ok((epoch, secret))
 }
 
@@ -1315,7 +1315,7 @@ async fn hand_earlier_now(room: &Room, user: &str, device: &str) -> Result<usize
         ring.persist();
         n += 1;
     }
-    tracing::info!("handed {n} earlier post-quantum room secrets in {room_id} to a device that turned up");
+    tracing::info!("handed {n} earlier post-quantum room secrets in {} to a device that turned up", crate::short(&room_id));
     Ok(n)
 }
 
@@ -1436,14 +1436,14 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             }
             if !vouched(room, info, sender, device).await {
                 retry_later(room, raw, info, sender, device);
-                tracing::debug!("a post-quantum key in {room_id} said to be {sender}'s {device} isn't vouched for; not used");
+                tracing::debug!("a post-quantum key in {} said to be {}'s {device} isn't vouched for; not used", crate::short(&room_id), crate::short(&sender));
                 return Taken::Used;
             }
             if Some(sender) == room.client().user_id().map(|u| u.as_str()) && Some(device) == room.client().device_id().map(|d| d.as_str()) {
                 return Taken::Used;
             }
             if !sender_trusted(room, sender).await {
-                tracing::warn!("a post-quantum key in {room_id} from {sender}, whose identity changed unverified; not used");
+                tracing::warn!("a post-quantum key in {} from {}, whose identity changed unverified; not used", crate::short(&room_id), crate::short(&sender));
                 return Taken::Used;
             }
             // Someone whose post-quantum identity is pinned: a key said in a
@@ -1456,7 +1456,7 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
                     _ => false,
                 };
                 if !pq::device_trusted(true, signed, ring.keys.lock().unwrap().knows_device(&pq::device_name(sender, device), key)) {
-                    tracing::info!("a post-quantum key in {room_id} said to be {sender}'s {device} isn't signed by their post-quantum identity; not used");
+                    tracing::info!("a post-quantum key in {} said to be {}'s {device} isn't signed by their post-quantum identity; not used", crate::short(&room_id), crate::short(&sender));
                     return Taken::Used;
                 }
             }
@@ -1474,7 +1474,7 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
                     let (user, device) = (sender.to_owned(), device.to_owned());
                     tokio::spawn(hand_earlier_soon(room, user, device));
                 }
-                Err(e) => tracing::info!("a post-quantum key from {sender} not used: {e:#}"),
+                Err(e) => tracing::info!("a post-quantum key from {} not used: {e:#}", crate::short(&sender)),
             }
             Taken::Used
         }
@@ -1482,11 +1482,11 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             let (Some(epoch), Some(from_device_id)) = (content["epoch"].as_str(), content["sender_device"].as_str()) else { return Taken::Used };
             if !vouched(room, info, sender, from_device_id).await {
                 retry_later(room, raw, info, sender, from_device_id);
-                tracing::debug!("a room secret in {room_id} said to be from {sender}'s {from_device_id} isn't vouched for; not used");
+                tracing::debug!("a room secret in {} said to be from {}'s {from_device_id} isn't vouched for; not used", crate::short(&room_id), crate::short(&sender));
                 return Taken::Used;
             }
             if !sender_trusted(room, sender).await {
-                tracing::warn!("a room secret in {room_id} from {sender}, whose identity changed unverified; not used");
+                tracing::warn!("a room secret in {} from {}, whose identity changed unverified; not used", crate::short(&room_id), crate::short(&sender));
                 return Taken::Used;
             }
             keep_copy(room, &ring, sender, epoch, &content["to"]);
@@ -1496,14 +1496,14 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             // Megolm must say who sent it: a server can't put a sealed
             // message in someone else's name, nor a member replay another's.
             if !from_user(info, sender) {
-                tracing::warn!("a sealed message in {room_id} said to be from {sender} doesn't come from them; not shown");
+                tracing::warn!("a sealed message in {} said to be from {} doesn't come from them; not shown", crate::short(&room_id), crate::short(&sender));
                 return Taken::Unsealed;
             }
             // Megolm's lax check passes a device of a new identity nobody
             // verified (a server can make one): the identity first seen,
             // or one verified since, is required, as for handing secrets out.
             if !sender_trusted(room, sender).await {
-                tracing::warn!("a sealed message in {room_id} from {sender}, whose identity changed unverified; not shown as theirs");
+                tracing::warn!("a sealed message in {} from {}, whose identity changed unverified; not shown as theirs", crate::short(&room_id), crate::short(&sender));
                 return Taken::Untrusted;
             }
             let Ok(sealed) = serde_json::from_value::<pq::Sealed>(content.clone()) else { return Taken::Waiting };
@@ -1514,7 +1514,7 @@ pub async fn take(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&En
             let inner = match pq::open(room_id, sender, &secret, &sealed) {
                 Ok(i) => i,
                 Err(e) => {
-                    tracing::warn!("a sealed message from {sender} in {room_id} didn't open: {e:#}");
+                    tracing::warn!("a sealed message from {} in {} didn't open: {e:#}", crate::short(&sender), crate::short(&room_id));
                     return Taken::Waiting;
                 }
             };
@@ -1862,7 +1862,7 @@ fn checked_entry(user: &UserId, device: &str, entry: &Value, devices: &matrix_sd
     let sig = matrix_sdk::encryption::vodozemac::Ed25519Signature::from_base64(sig).ok()?;
     let message = signing_json(entry).ok()?;
     if signing.verify(message.as_bytes(), &sig).is_err() {
-        tracing::warn!("{user}'s post-quantum key for {device} isn't signed by that device; not used");
+        tracing::warn!("{}'s post-quantum key for {device} isn't signed by that device; not used", crate::short(&user));
         return None;
     }
     let pq_sig = entry["unsigned"]["pq_signature"].as_str().map(str::to_owned);
@@ -1878,7 +1878,7 @@ async fn learn_offered(room: &Room, ring: &Ring, user: &UserId, device: &str, en
     let Some(checked) = checked_entry(user, device, entry, &devices) else { return false };
     for (d, key, ts) in with_identity(&client, user, identity.map(str::to_owned), true, vec![checked]).await {
         match ring.keys.lock().unwrap().learn_key(room.room_id().as_str(), user.as_str(), &d, &key, ts) {
-            Ok(_) => tracing::info!("learned {user}'s post-quantum key for {d} from its request"),
+            Ok(_) => tracing::info!("learned {}'s post-quantum key for {d} from its request", crate::short(&user)),
             Err(e) => tracing::info!("a post-quantum key sent with a request not used: {e:#}"),
         }
     }
@@ -2022,7 +2022,7 @@ async fn with_identity(client: &Client, user: &UserId, identity: Option<String>,
         if ok {
             good_identity = Some(id);
         } else {
-            tracing::warn!("{user}'s post-quantum identity changed: their devices under the new one aren't trusted with secrets until it's accepted");
+            tracing::warn!("{}'s post-quantum identity changed: their devices under the new one aren't trusted with secrets until it's accepted", crate::short(&user));
         }
     }
     let pinned = ring.keys.lock().unwrap().has_identity_pin(user.as_str());
@@ -2035,7 +2035,7 @@ async fn with_identity(client: &Client, user: &UserId, identity: Option<String>,
         if pq::device_trusted(pinned, signed, ring.keys.lock().unwrap().knows_device(&pq::device_name(user.as_str(), &device), &key)) {
             out.push((device, key, ts));
         } else {
-            tracing::info!("{user}'s {device} isn't signed by their post-quantum identity (it needs the recovery key entered there); not used");
+            tracing::info!("{}'s {device} isn't signed by their post-quantum identity (it needs the recovery key entered there); not used", crate::short(&user));
         }
     }
     out
@@ -2182,7 +2182,7 @@ async fn take_key(client: &Client, v: &Value, info: Option<&EncryptionInfo>, req
     }
     let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
     if !member || olm_vouched(client, info, user, device).await != Some(true) || !trusted_owner(client, &ring, &uid).await {
-        tracing::info!("a post-quantum key sent by {user}'s {device} not used (not vouched for, or not in the room)");
+        tracing::info!("a post-quantum key sent by {}'s {device} not used (not vouched for, or not in the room)", crate::short(&user));
         return;
     }
     let name = pq::device_name(user, device);

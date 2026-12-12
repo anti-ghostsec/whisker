@@ -397,7 +397,7 @@ impl AgentRunner {
                 addressed = self.replies_to_me(&room, &room_id, root, &me).await;
             }
             if addressed {
-                tracing::info!("agent {me} in {room_id}: {sender} is talking to it");
+                tracing::info!("agent {} in {}: {} is talking to it", whisker_core::short(&me), whisker_core::short(&room_id), whisker_core::short(&sender));
             } else if !self.triggered(&room, &names, &body).await {
                 continue;
             }
@@ -783,7 +783,7 @@ impl AgentRunner {
                     let r = match &self.web {
                         Some(w) if can_reply => {
                             read_web = true;
-                            tracing::info!("agent {me}: {} {}", call.name, call.input);
+                            tracing::info!("agent {}: {} ({} bytes of input)", whisker_core::short(&me), call.name, call.input.to_string().len());
                             w.execute(call, &mut web_session).await
                         }
                         _ => Err(anyhow!("web reading is off")),

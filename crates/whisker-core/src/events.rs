@@ -68,6 +68,9 @@ pub enum ClientEvent {
     Verification { account: AccountId, user: OwnedUserId, flow_id: String, state: crate::verify::VerifyState },
     /// A sync response arrived: rooms, names or unread counts may have changed.
     Synced { account: AccountId },
+    /// These people's identities were first seen or changed (a new login
+    /// reset, verified, or broken): marks on their messages may be stale.
+    Identities { account: AccountId, users: Vec<OwnedUserId> },
     AccountError {
         account: AccountId,
         message: String,

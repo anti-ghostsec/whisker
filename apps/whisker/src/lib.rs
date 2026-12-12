@@ -2000,10 +2000,7 @@ impl Ctl {
         self.sticker_vault_changed(false);
         let mut rows = Vec::new();
         for a in &list {
-            let unread = match self.mgr.client(a.id).await {
-                Some(c) => c.joined_rooms().iter().map(|r| r.unread_notification_counts().notification_count).sum(),
-                None => 0,
-            };
+            let unread = self.account_unread(a.id).await;
             if let Some(m) = &a.avatar {
                 self.fetch_avatars(a.id, [m.clone()]);
             }
@@ -2060,6 +2057,49 @@ impl Ctl {
         });
     }
 
+    /// The count by an account's picture: its rooms' unread, counted as
+    /// the room list counts them (without the lock's hidden events, and
+    /// rooms read here before the server says so, or open, as read). It
+    /// counted the server's raw numbers, so hidden events kept it up after
+    /// every room's dot had gone.
+    async fn account_unread(&self, account: AccountId) -> u64 {
+        let Some(c) = self.mgr.client(account).await else { return 0 };
+        let (cleared, open) = {
+            let st = self.st.lock().unwrap();
+            let cleared: HashMap<OwnedRoomId, u64> = st.cleared.iter().filter(|((a, _), _)| *a == account).map(|((_, r), n)| (r.clone(), *n)).collect();
+            (cleared, st.room.clone().filter(|_| st.account == Some(account)))
+        };
+        c.joined_rooms()
+            .iter()
+            .map(|r| {
+                let n = whisker_core::secure::unread(r);
+                let read = open.as_deref() == Some(r.room_id()) || cleared.get(r.room_id()).is_some_and(|c| *c == n);
+                if read { 0 } else { n }
+            })
+            .sum()
+    }
+
+    /// The counts by the accounts' pictures, recounted (with the room list,
+    /// as messages come and rooms are read).
+    async fn refresh_account_counts(&self) {
+        let ids: Vec<AccountId> = self.mgr.accounts_tagged(None).await.iter().map(|a| a.id).collect();
+        let mut counts = HashMap::new();
+        for id in ids {
+            counts.insert(id.to_string(), self.account_unread(id).await.min(999) as i32);
+        }
+        self.ui(move |_| {
+            ui::with(|m| {
+                for i in 0..m.accounts.row_count() {
+                    let Some(mut row) = m.accounts.row_data(i) else { continue };
+                    if let Some(n) = counts.get(row.id.as_str()).copied().filter(|n| *n != row.unread) {
+                        row.unread = n;
+                        m.accounts.set_row_data(i, row);
+                    }
+                }
+            });
+        });
+    }
+
     async fn refresh_rooms(&self) {
         let (account, room, search, synced) = {
             let st = self.st.lock().unwrap();
@@ -2074,6 +2114,8 @@ impl Ctl {
         };
         let rooms = self.mgr.rooms(account).await;
         self.fetch_avatars(account, rooms.iter().filter_map(|r| r.avatar.clone()));
+        let c = self.clone();
+        self.spawn(async move { c.refresh_account_counts().await });
 
         let current = room.as_ref().and_then(|id| rooms.iter().find(|r| &r.room_id == id)).cloned();
         // A room being previewed isn't in the list.

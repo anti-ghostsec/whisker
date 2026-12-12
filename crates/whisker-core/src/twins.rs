@@ -51,15 +51,14 @@ pub async fn copy_keys(mgr: &AccountManager, from: AccountId, to: AccountId, roo
     if wanted.is_empty() {
         return Ok((0, Vec::new()));
     }
-    // The SDK moves keys through a passphrase-locked file: one in this
-    // app's own folder, locked with a random passphrase that never leaves
-    // memory, and removed as soon as it's read.
+    // The SDK moves keys through a passphrase-locked file: one in a
+    // private scratch folder (in memory on Linux, wiped when done), locked
+    // with a random passphrase that never leaves memory.
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
     let pass = zeroize::Zeroizing::new(secret.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let mut name = [0u8; 8];
-    let _ = getrandom::fill(&mut name);
-    let path = mgr.data_dir().join(format!("twin-keys-{}.tmp", name.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    let scratch = crate::stores::scratch().context("no private folder for the keys")?;
+    let path = scratch.path().join("k");
     let result = async {
         let mut found = HashSet::new();
         src.encryption()
@@ -79,7 +78,7 @@ pub async fn copy_keys(mgr: &AccountManager, from: AccountId, to: AccountId, roo
         Ok((got.imported_count, found.into_iter().collect()))
     }
     .await;
-    let _ = std::fs::remove_file(&path);
+    drop(scratch);
     result
 }
 

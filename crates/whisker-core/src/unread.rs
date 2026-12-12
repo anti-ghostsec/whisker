@@ -14,6 +14,11 @@ use std::sync::{LazyLock, Mutex};
 const MOST: usize = 1000;
 
 /// Each account's unread messages in each room, oldest first.
+/// Forgotten (the last vault was locked).
+pub fn forget_all() {
+    UNREAD.lock().unwrap().clear();
+}
+
 static UNREAD: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), Vec<OwnedEventId>>>> = LazyLock::new(Default::default);
 
 /// Whether an event of this type, sent by someone else, is a message to read.

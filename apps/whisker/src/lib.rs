@@ -311,6 +311,8 @@ struct State {
     emoji: Vec<(VaultId, Sticker)>,
     /// Every unlocked vault's stickers and emoji.
     vault_stickers: HashMap<VaultId, (Vec<Sticker>, Vec<Sticker>)>,
+    /// Each open vault's Filters rules (see `filters`).
+    vault_rules: HashMap<VaultId, Vec<filters::MediaRule>>,
     /// The vault each signed-in account is kept in.
     account_vaults: HashMap<AccountId, VaultId>,
     /// Keyfiles picked for each passphrase box ("unlock", "hidden", "old",
@@ -1658,6 +1660,24 @@ impl Ctl {
             }
             let own: String = self.mgr.extra(v, writing::WORDS_KEY).await.unwrap_or_default();
             self.st.lock().unwrap().own_words.insert(v.clone(), own);
+            let mut rules: Vec<filters::MediaRule> = self.mgr.extra(v, filters::VAULT_KEY).await.unwrap_or_default();
+            // Rules older versions kept in settings.json go into the first
+            // vault opened, and out of that file.
+            let legacy = std::mem::take(&mut self.settings.lock().unwrap().media_rules);
+            if !legacy.is_empty() {
+                rules = filters::merged([&rules, &legacy]);
+                match self.mgr.set_extra(v, filters::VAULT_KEY, &rules).await {
+                    Ok(()) => {
+                        let st = self.settings.lock().unwrap();
+                        let _ = st.save(self.mgr.data_dir());
+                    }
+                    Err(e) => {
+                        tracing::warn!("couldn't move the Filters rules into the vault: {e:#}");
+                        self.settings.lock().unwrap().media_rules = legacy;
+                    }
+                }
+            }
+            self.st.lock().unwrap().vault_rules.insert(v.clone(), rules);
             let kept = self.mgr.extra::<Vec<Sticker>>(v, stickers::VAULT_KEY).await.unwrap_or_default();
             let emoji = self.mgr.extra::<Vec<Sticker>>(v, stickers::EMOJI_KEY).await.unwrap_or_default();
             self.st.lock().unwrap().vault_stickers.insert(v.clone(), (kept, emoji));
@@ -1665,6 +1685,7 @@ impl Ctl {
         }
         self.note_account_vaults().await;
         self.sticker_vault_changed(true);
+        self.vault_rules_changed();
         {
             let mut st = self.st.lock().unwrap();
             for (account, h) in handles {
@@ -1856,9 +1877,11 @@ impl Ctl {
                 st.active_vault = st.main_vault.clone();
             }
             st.vault_stickers.retain(|v, _| !hidden.contains(v));
+            st.vault_rules.retain(|v, _| !hidden.contains(v));
         }
         self.note_account_vaults().await;
         self.sticker_vault_changed(true);
+        self.vault_rules_changed();
         self.refresh_accounts().await;
         self.refresh_rooms().await;
         self.show_messages().await;
@@ -4008,23 +4031,19 @@ impl Ctl {
                 };
                 self.settings_msg("Importing keys…");
                 // Picked from another app (only in memory): the import reads a
-                // file, so it gets a copy in Whisker's own folder for that
-                // long. The file is encrypted with its passphrase anyway.
-                let copy = match whisker_core::memfiles::get(&path) {
-                    Some(d) => {
-                        let tmp = self.mgr.data_dir().join(format!("keys-{}.txt", &whisker_core::vault::random_secret()[..12]));
-                        if let Err(e) = std::fs::write(&tmp, &*d) {
-                            return self.settings_msg(format!("Couldn't read the key file: {e}"));
-                        }
-                        Some(tmp)
-                    }
-                    None => None,
+                // file, so it gets a copy in a private scratch folder (in
+                // memory on Linux) for that long, wiped after.
+                let scratch = whisker_core::stores::scratch();
+                let path = match (whisker_core::memfiles::get(&path), &scratch) {
+                    (Some(d), Some(sc)) => match sc.write("keys.txt", &d) {
+                        Ok(p) => p,
+                        Err(e) => return self.settings_msg(format!("Couldn't read the key file: {e}")),
+                    },
+                    (Some(_), None) => return self.settings_msg("Couldn't read the key file: no private folder for it"),
+                    (None, _) => path,
                 };
-                let path = copy.clone().unwrap_or(path);
                 let r = client.encryption().import_room_keys(path, &value).await;
-                if let Some(tmp) = copy {
-                    let _ = std::fs::remove_file(tmp);
-                }
+                drop(scratch);
                 self.settings_msg(match r {
                     Ok(r) => format!("Imported {} of {} keys. Older encrypted messages will show when you reopen a room.", r.imported_count, r.total_count),
                     Err(e) => format!("Couldn't import keys (is the passphrase right?): {e}"),
@@ -8225,33 +8244,73 @@ impl Ctl {
         }
     }
 
-    /// Adds or changes a Filters rule (all kinds off takes it away).
-    fn set_media_rule(&self, who: String, pictures: bool, videos: bool, files: bool) {
+    /// The vault a new Filters rule goes into: the one of the account
+    /// being looked at, else the first vault opened.
+    fn rules_vault(&self) -> Option<VaultId> {
+        let st = self.st.lock().unwrap();
+        st.account.and_then(|a| st.account_vaults.get(&a).cloned()).or_else(|| st.main_vault.clone()).filter(|v| st.vault_rules.contains_key(v))
+    }
+
+    /// Each open vault's rules, as changed, saved into it.
+    async fn save_vault_rules(&self, changed: Vec<(VaultId, Vec<filters::MediaRule>)>) {
+        for (v, rules) in changed {
+            if let Err(e) = self.mgr.set_extra(&v, filters::VAULT_KEY, &rules).await {
+                self.settings_msg(format!("Couldn't save the filter: {e:#}"));
+            }
+            self.st.lock().unwrap().vault_rules.insert(v, rules);
+        }
+        self.vault_rules_changed();
+    }
+
+    /// Adds or changes a Filters rule (all kinds off takes it away). It's
+    /// kept in the vault of the account being looked at; changing kinds
+    /// changes it in every open vault that has it.
+    async fn set_media_rule(&self, who: String, pictures: bool, videos: bool, files: bool) {
         let Some(who) = filters::tidy(&who) else {
             self.settings_msg(format!("“{}” isn't a server (x.org) or a person (@name:x.org).", who.trim()));
             return;
         };
-        let mut st = self.settings.lock().unwrap();
+        let Some(home) = self.rules_vault() else {
+            return self.settings_msg("Unlock a vault first: filters are kept in it.");
+        };
         let rule = filters::MediaRule { who: who.clone(), pictures, videos, files };
         let on = pictures || videos || files;
-        match st.media_rules.iter().position(|r| r.who == who) {
-            Some(i) if on => st.media_rules[i] = rule,
-            Some(i) => drop(st.media_rules.remove(i)),
-            None if on => st.media_rules.push(rule),
-            None => {}
-        }
-        let _ = st.save(self.mgr.data_dir());
-        let rules = st.media_rules.clone();
-        drop(st);
-        self.rules_changed(rules);
+        let changed: Vec<(VaultId, Vec<filters::MediaRule>)> = {
+            let st = self.st.lock().unwrap();
+            st.vault_rules
+                .iter()
+                .filter_map(|(v, rules)| {
+                    let mut rules = rules.clone();
+                    let had = rules.iter().position(|r| r.who == who);
+                    match had {
+                        Some(i) if on => rules[i] = rule.clone(),
+                        Some(i) => drop(rules.remove(i)),
+                        None if on && *v == home => rules.push(rule.clone()),
+                        None => return None,
+                    }
+                    Some((v.clone(), rules))
+                })
+                .collect()
+        };
+        self.save_vault_rules(changed).await;
     }
 
-    fn remove_media_rule(&self, who: String) {
-        let mut st = self.settings.lock().unwrap();
-        st.media_rules.retain(|r| r.who != who);
-        let _ = st.save(self.mgr.data_dir());
-        let rules = st.media_rules.clone();
-        drop(st);
+    /// Takes a Filters rule away, from every open vault.
+    async fn remove_media_rule(&self, who: String) {
+        let changed: Vec<(VaultId, Vec<filters::MediaRule>)> = {
+            let st = self.st.lock().unwrap();
+            st.vault_rules
+                .iter()
+                .filter(|(_, rules)| rules.iter().any(|r| r.who == who))
+                .map(|(v, rules)| (v.clone(), rules.iter().filter(|r| r.who != who).cloned().collect()))
+                .collect()
+        };
+        self.save_vault_rules(changed).await;
+    }
+
+    /// The rules of every open vault, in force and listed in Settings.
+    fn vault_rules_changed(&self) {
+        let rules = filters::merged(self.st.lock().unwrap().vault_rules.values());
         self.rules_changed(rules);
     }
 
@@ -10863,8 +10922,6 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         text.get(from..to).map(s).unwrap_or_default()
     });
     apply_menu(&ui, &prefs.menu_hidden);
-    filters::set_rules(&prefs.media_rules);
-    apply_rules(&ui, &prefs.media_rules);
     let servers: Vec<SharedString> = SUGGESTED_SERVERS.iter().map(s).chain([s("Other server…")]).collect();
     ui.set_login_servers(slint::ModelRc::new(slint::VecModel::from(servers)));
 
@@ -11407,9 +11464,15 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_set_menu_entry(move |k, b| c.set_menu_entry(k.to_string(), b));
         let f = ui.global::<Filters>();
         let c = ctl.clone();
-        f.on_set_rule(move |w, p, v, x| c.set_media_rule(w.to_string(), p, v, x));
+        f.on_set_rule(move |w, p, v, x| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.set_media_rule(w.to_string(), p, v, x).await });
+        });
         let c = ctl.clone();
-        f.on_remove_rule(move |w| c.remove_media_rule(w.to_string()));
+        f.on_remove_rule(move |w| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.remove_media_rule(w.to_string()).await });
+        });
         let c = ctl.clone();
         f.on_load_blocked(move || {
             let c2 = c.clone();

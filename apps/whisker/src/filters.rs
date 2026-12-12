@@ -1,7 +1,7 @@
 //! Hiding pictures, videos and files from chosen servers or people: their
 //! messages still show, the attachments are left out (with a line saying
-//! so) and never downloaded. Set in Settings → General → Filters, kept on
-//! this device only.
+//! so) and never downloaded. Set in Settings → General → Filters, kept in
+//! the vault (each vault its own; the rules of every open vault apply).
 
 use matrix_sdk::ruma::UserId;
 use matrix_sdk::ruma::events::room::MediaSource;
@@ -23,7 +23,28 @@ pub struct MediaRule {
     pub files: bool,
 }
 
-/// The rules in force (a copy of the settings', read while drawing).
+/// Where a vault keeps its rules.
+pub const VAULT_KEY: &str = "media-rules";
+
+/// Every open vault's rules as one list: a person or server in more than
+/// one is hidden in every way any of them hides it.
+pub fn merged<'a>(lists: impl IntoIterator<Item = &'a Vec<MediaRule>>) -> Vec<MediaRule> {
+    let mut out: Vec<MediaRule> = Vec::new();
+    for r in lists.into_iter().flatten() {
+        match out.iter_mut().find(|o| o.who == r.who) {
+            Some(o) => {
+                o.pictures |= r.pictures;
+                o.videos |= r.videos;
+                o.files |= r.files;
+            }
+            None => out.push(r.clone()),
+        }
+    }
+    out.sort_by(|a, b| a.who.cmp(&b.who));
+    out
+}
+
+/// The rules in force (every open vault's, read while drawing).
 pub static RULES: RwLock<Vec<MediaRule>> = RwLock::new(Vec::new());
 
 pub fn set_rules(rules: &[MediaRule]) {
@@ -96,6 +117,14 @@ pub fn screen(item: &mut HistoryItem) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vaults_rules_merge() {
+        let r = |who: &str, p: bool, v: bool| MediaRule { who: who.into(), pictures: p, videos: v, files: false };
+        let a = vec![r("spam.org", true, false), r("@x:y.org", true, false)];
+        let b = vec![r("spam.org", false, true)];
+        assert_eq!(merged([&a, &b]), vec![r("@x:y.org", true, false), r("spam.org", true, true)]);
+    }
 
     fn media(kind: MediaKind, mxc: &str) -> Media {
         Media {

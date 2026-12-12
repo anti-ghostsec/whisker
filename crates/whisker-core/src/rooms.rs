@@ -28,8 +28,9 @@ pub fn normalize_server(input: &str) -> Option<String> {
 
 /// Searches a room directory. Asks our own homeserver first (it fetches
 /// other servers' directories over federation). Many servers refuse that,
-/// so for another server we then ask that server directly; that request
-/// is anonymous but does reveal our IP to it (unless a proxy is set).
+/// so for another server we then ask that server directly, but only with
+/// "Ask a file's own server" on: that request is anonymous but shows it
+/// our IP (unless a proxy is set).
 pub async fn public_rooms(client: &Client, server: &str, search: &str, since: Option<String>) -> Result<(Vec<PublicRoom>, Option<String>)> {
     let server = normalize_server(server);
     let own = client.homeserver().host_str().map(str::to_lowercase);
@@ -37,6 +38,9 @@ pub async fn public_rooms(client: &Client, server: &str, search: &str, since: Op
     match (via_own, server) {
         (Ok(r), _) => Ok(r),
         (Err(e), Some(s)) if Some(&s) != own.as_ref() && client.user_id().is_none_or(|u| u.server_name().as_str() != s) => {
+            if !crate::media_fetch::asks_other_servers() {
+                return Err(anyhow!("your server couldn't list {s}'s rooms ({e:#}). Turning on \"Ask a file's own server\" in Settings → Privacy lets Whisker ask {s} itself (it then sees your IP address, unless the account uses a proxy)"));
+            }
             directly(client, &s, search, since)
                 .await
                 .map_err(|e2| anyhow!("your server couldn't list {s}'s rooms ({e:#}), and {s} didn't answer directly either ({e2:#})"))

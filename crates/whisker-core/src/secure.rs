@@ -105,7 +105,29 @@ pub fn install(client: &Client, saved: Option<&str>, save: impl Fn(&str) + Send 
     RINGS.lock().unwrap().insert(pq::device_name(&user, &device), ring);
 }
 
-/// Lets go of an account's keys (signed out).
+/// Everything this module remembers about rooms, people and events,
+/// forgotten (the last vault was locked): keys, which rooms have the lock,
+/// whose published keys were checked, what was asked and answered.
+pub fn forget_all() {
+    RINGS.lock().unwrap().clear();
+    KINDS.lock().unwrap().clear();
+    LOCK_OFF.lock().unwrap().clear();
+    SEALED.lock().unwrap().clear();
+    RETRYING.lock().unwrap().clear();
+    CONTROL_SENT.lock().unwrap().clear();
+    HIDDEN_UNREAD.lock().unwrap().clear();
+    ASKED.lock().unwrap().clear();
+    ANSWERED.lock().unwrap().clear();
+    HANDING.lock().unwrap().clear();
+    UNREAD.lock().unwrap().clear();
+    PUBLISHED.lock().unwrap().clear();
+    PUBLISHED_HERE.lock().unwrap().clear();
+    KEYS_ASKED.lock().unwrap().clear();
+    KEYS_OFFERED.lock().unwrap().clear();
+    MEMBERS_ASKED.lock().unwrap().clear();
+}
+
+/// Lets go of an account's keys (signed out, or its vault locked).
 pub fn forget(client: &Client) {
     if let Some((user, device)) = me(client) {
         RINGS.lock().unwrap().remove(&pq::device_name(&user, &device));
@@ -1730,11 +1752,12 @@ pub async fn publish(client: &Client) -> Result<bool> {
 
 /// This device's key is in its profile on the server (publishing it now if
 /// that hasn't been tried in this run): then nothing needs saying in rooms.
+static PUBLISHED_HERE: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+
 async fn published_here(client: &Client) -> bool {
-    static DONE: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
     let Some((user, device)) = me(client) else { return false };
     let who = format!("{user}|{device}");
-    if let Some(ok) = DONE.lock().unwrap().get(&who) {
+    if let Some(ok) = PUBLISHED_HERE.lock().unwrap().get(&who) {
         return *ok;
     }
     let ok = match publish(client).await {
@@ -1744,7 +1767,7 @@ async fn published_here(client: &Client) -> bool {
             false
         }
     };
-    DONE.lock().unwrap().insert(who, ok);
+    PUBLISHED_HERE.lock().unwrap().insert(who, ok);
     ok
 }
 
@@ -2207,12 +2230,14 @@ pub async fn published_devices(client: &Client, user: &UserId) -> Vec<String> {
 /// this device knows: right after a room is made, the invitations haven't
 /// synced yet, and its first secret left out everyone invited. Asked of the
 /// server at most once a minute per room.
+type MembersAsked = HashMap<OwnedRoomId, (std::time::Instant, BTreeSet<matrix_sdk::ruma::OwnedUserId>)>;
+static MEMBERS_ASKED: LazyLock<Mutex<MembersAsked>> = LazyLock::new(Default::default);
+
 async fn member_ids(room: &Room) -> Result<BTreeSet<matrix_sdk::ruma::OwnedUserId>> {
     use matrix_sdk::ruma::api::client::membership::get_member_events;
     use matrix_sdk::ruma::events::room::member::MembershipState;
-    static ASKED: LazyLock<Mutex<HashMap<OwnedRoomId, (std::time::Instant, BTreeSet<matrix_sdk::ruma::OwnedUserId>)>>> = LazyLock::new(Default::default);
     let mut out: BTreeSet<_> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.iter().map(|m| m.user_id().to_owned()).collect();
-    let cached = ASKED.lock().unwrap().get(room.room_id()).filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60)).map(|(_, s)| s.clone());
+    let cached = MEMBERS_ASKED.lock().unwrap().get(room.room_id()).filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60)).map(|(_, s)| s.clone());
     let server = match cached {
         Some(s) => s,
         None => {
@@ -2226,7 +2251,7 @@ async fn member_ids(room: &Room) -> Result<BTreeSet<matrix_sdk::ruma::OwnedUserI
                         .filter(|e| matches!(e.membership(), MembershipState::Join | MembershipState::Invite))
                         .filter_map(|e| matrix_sdk::ruma::OwnedUserId::try_from(e.state_key().as_str()).ok())
                         .collect();
-                    ASKED.lock().unwrap().insert(room.room_id().to_owned(), (std::time::Instant::now(), s.clone()));
+                    MEMBERS_ASKED.lock().unwrap().insert(room.room_id().to_owned(), (std::time::Instant::now(), s.clone()));
                     s
                 }
                 Err(e) => {

@@ -125,10 +125,14 @@ impl Sticker {
 /// With its file kept in the vault (`kept`), each one sent is a new upload
 /// of that file (encrypted in an encrypted room), whatever became of the
 /// saved file on the server.
+static PLAIN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, matrix_sdk::ruma::OwnedMxcUri>>> = std::sync::LazyLock::new(Default::default);
+
+/// Plain copies made this run, forgotten (the last vault was locked).
+pub fn forget_all() {
+    PLAIN.lock().unwrap().clear();
+}
+
 pub async fn for_room(room: &matrix_sdk::Room, sticker: &Sticker, always_encrypt: bool, kept: Option<Vec<u8>>) -> Result<Sticker> {
-    use std::collections::HashMap;
-    use std::sync::{LazyLock, Mutex};
-    static PLAIN: LazyLock<Mutex<HashMap<String, matrix_sdk::ruma::OwnedMxcUri>>> = LazyLock::new(Default::default);
     let source = sticker.source()?;
     let encrypted_room = room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(true);
     let client = room.client();

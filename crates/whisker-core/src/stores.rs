@@ -103,28 +103,12 @@ pub fn claim(root: &Path) -> Option<std::fs::File> {
 /// data for undelete tools; this leaves zeros. (An SSD may still keep old
 /// copies of blocks: full-disk encryption is the real answer there.)
 pub fn shred_dir(dir: &Path) {
-    use std::io::Write;
     fn walk(dir: &Path) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             match e.file_type() {
                 Ok(t) if t.is_dir() => walk(&p),
-                Ok(t) if t.is_file() => {
-                    if let Ok(len) = e.metadata().map(|m| m.len())
-                        && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&p)
-                    {
-                        let zeros = vec![0u8; 1 << 16];
-                        let mut left = len;
-                        while left > 0 {
-                            let n = left.min(zeros.len() as u64) as usize;
-                            if f.write_all(&zeros[..n]).is_err() {
-                                break;
-                            }
-                            left -= n as u64;
-                        }
-                        let _ = f.sync_all();
-                    }
-                }
+                Ok(t) if t.is_file() => zero(&p),
                 _ => {}
             }
         }
@@ -133,6 +117,33 @@ pub fn shred_dir(dir: &Path) {
         walk(dir);
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Overwrites a file with zeros (see [`shred_dir`]).
+fn zero(p: &Path) {
+    use std::io::Write;
+    if let Ok(len) = std::fs::metadata(p).map(|m| m.len())
+        && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(p)
+    {
+        let zeros = vec![0u8; 1 << 16];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            if f.write_all(&zeros[..n]).is_err() {
+                break;
+            }
+            left -= n as u64;
+        }
+        let _ = f.sync_all();
+    }
+}
+
+/// One file overwritten with zeros, then removed (see [`shred_dir`]).
+pub fn shred_file(p: &Path) {
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+        zero(p);
+    }
+    let _ = std::fs::remove_file(p);
 }
 
 /// Whether `dir` is a real folder (not a link to one) that belongs to this

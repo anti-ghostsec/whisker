@@ -220,6 +220,12 @@ pub fn set_ask_file_servers(on: bool) {
     ASK_FILE_SERVERS.store(on, Ordering::Relaxed);
 }
 
+/// Whether other servers may be asked directly at all (the same setting:
+/// a room directory your server can't list is asked of its server too).
+pub fn asks_other_servers() -> bool {
+    ASK_FILE_SERVERS.load(Ordering::Relaxed)
+}
+
 #[derive(Debug, Default)]
 pub struct WithFallback {
     /// For tests: overrides [`set_ask_file_servers`].

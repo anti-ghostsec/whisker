@@ -172,6 +172,11 @@ pub async fn files_of(room: &matrix_sdk::Room, ev: &matrix_sdk::deserialized_res
 /// Files never asked to be deleted: saved stickers and custom emoji. A sent
 /// sticker is its saved file, so deleting the message deleted the sticker
 /// for good (and every other message that sent it).
+/// Kept files forgotten (the last vault was locked).
+pub fn forget_all() {
+    KEPT.lock().unwrap().clear();
+}
+
 static KEPT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
 /// Sets the files [`delete_files`] leaves alone (saved stickers and emoji).

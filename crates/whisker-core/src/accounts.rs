@@ -205,6 +205,16 @@ impl AccountManager {
         let data_dir: PathBuf = data_dir.into();
         crate::stores::set_scratch_root(&data_dir);
         std::thread::spawn(crate::stores::wipe_old_temp_files);
+        // Key files older versions moved through this folder, left by a
+        // crash (passphrase-locked, but their names show twins are used).
+        if let Ok(dir) = std::fs::read_dir(&data_dir) {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if (name.starts_with("twin-keys-") && name.ends_with(".tmp")) || (name.starts_with("keys-") && name.ends_with(".txt")) {
+                    crate::stores::shred_file(&e.path());
+                }
+            }
+        }
         // Owner-only, including folders and files made by older versions.
         for d in [data_dir.clone(), data_dir.join("vaults"), data_dir.join("stores")] {
             if d.is_dir() {
@@ -771,7 +781,9 @@ impl AccountManager {
     }
 
     /// Stops the vault's accounts (all vaults for `None`), packs their
-    /// stores into their vaults, wipes the running copies and forgets the keys.
+    /// stores into their vaults, wipes the running copies, and forgets their
+    /// post-quantum keys and newest messages (and, when no vault is left
+    /// open, everything else remembered about rooms and people).
     async fn lock(&self, only: Option<&str>) {
         let vaults: Vec<VaultId> = self.open_vaults().await.into_iter().filter(|v| only.is_none_or(|o| o == v)).collect();
         // Stop the clients first, so the snapshot catches their last writes.
@@ -780,6 +792,15 @@ impl AccountManager {
             let ids: Vec<AccountId> = inner.live.iter().filter(|(_, a)| vaults.contains(&a.vault)).map(|(id, _)| *id).collect();
             ids.iter().filter_map(|id| inner.live.remove(id)).collect()
         };
+        // Their post-quantum keys and rooms' newest messages go with them.
+        {
+            let mut latest = self.latest.lock().unwrap();
+            for a in &stopped {
+                crate::secure::forget(&a.client);
+            }
+            let gone: std::collections::HashSet<AccountId> = stopped.iter().map(|a| a.record.id).collect();
+            latest.retain(|(id, _), _| !gone.contains(id));
+        }
         drop(stopped);
         // A vault whose save fails (a full disk, say) keeps its accounts'
         // running stores: wiped, the next unlock would go back to the copy
@@ -813,6 +834,11 @@ impl AccountManager {
             let ids = vaults.iter().filter(|v| !unsaved.contains(*v)).filter_map(|v| inner.vaults.get(v)).flat_map(|ov| ov.profile.accounts.iter().map(|a| a.id)).collect();
             for v in &vaults {
                 inner.vaults.remove(v);
+            }
+            if inner.vaults.is_empty() {
+                // Nothing open: nothing about any vault's rooms stays in memory.
+                crate::forget_run_state();
+                self.latest.lock().unwrap().clear();
             }
             ids
         };

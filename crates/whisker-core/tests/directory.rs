@@ -59,7 +59,7 @@ async fn joins_by_address() {
 }
 
 #[tokio::test]
-async fn falls_back_to_asking_the_other_server() {
+async fn falls_back_to_asking_the_other_server_only_when_allowed() {
     use whisker_core::rooms;
     let own = MatrixMockServer::new().await;
     let client = own.client_builder().build().await;
@@ -84,6 +84,14 @@ async fn falls_back_to_asking_the_other_server() {
         .await;
     let host = other.address().to_string(); // 127.0.0.1:port
 
+    // Off (the default): the other server isn't asked, and the error says
+    // which setting would.
+    whisker_core::media_fetch::set_ask_file_servers(false);
+    let e = rooms::public_rooms(&client, &format!("http://{host}/"), "cat", None).await.unwrap_err();
+    assert!(e.to_string().contains("Ask a file's own server"), "{e}");
+    assert!(other.received_requests().await.unwrap_or_default().is_empty(), "nothing was sent to it");
+
+    whisker_core::media_fetch::set_ask_file_servers(true);
     let (rooms, next) = rooms::public_rooms(&client, &format!("http://{host}/"), "cat", None).await.unwrap();
     assert_eq!(rooms.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["Cats"]);
     assert_eq!(next.as_deref(), Some("n2"));

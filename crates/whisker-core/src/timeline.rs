@@ -494,11 +494,21 @@ pub fn is_space(room: &Room) -> bool {
 
 /// Asks the server what kind of room this is, when the local store has no
 /// creation event for it (once per room). Spaces are remembered.
+static TYPE_ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>> = std::sync::LazyLock::new(Default::default);
+
+/// Rooms, spaces and custom emoji remembered this run, forgotten (the last
+/// vault was locked).
+pub fn forget_all() {
+    SPACES.lock().unwrap().clear();
+    CHILDREN.lock().unwrap().clear();
+    TYPE_ASKED.lock().unwrap().clear();
+    CUSTOM_EMOJI.write().unwrap().clear();
+}
+
 pub async fn check_room_type(room: &Room) {
     use matrix_sdk::ruma::api::client::state::get_state_event_for_key::v3::Request;
     use matrix_sdk::ruma::events::StateEventType;
-    static ASKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>> = std::sync::LazyLock::new(Default::default);
-    if room.is_space() || !ASKED.lock().unwrap().insert(room.room_id().to_owned()) {
+    if room.is_space() || !TYPE_ASKED.lock().unwrap().insert(room.room_id().to_owned()) {
         return;
     }
     let req = Request::new(room.room_id().to_owned(), StateEventType::RoomCreate, String::new());

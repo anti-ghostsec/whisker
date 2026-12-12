@@ -41,6 +41,17 @@ pub mod vault;
 pub mod verify;
 pub mod voice_mask;
 
+/// What the process remembers about rooms, people and keys outside the
+/// accounts themselves, forgotten: called when the last vault is locked,
+/// so nothing a locked (or hidden) vault's accounts did stays in memory.
+pub fn forget_run_state() {
+    secure::forget_all();
+    timeline::forget_all();
+    stickers::forget_all();
+    anoncat::forget_all();
+    unread::forget_all();
+}
+
 pub use accounts::{AccountManager, AccountSummary, LoginRequest, SignupAnswer, SignupAsk, SignupStep, VaultId};
 pub use events::ClientEvent;
 pub use matrix_sdk;

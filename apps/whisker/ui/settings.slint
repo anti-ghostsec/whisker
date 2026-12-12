@@ -448,7 +448,7 @@ component GeneralPage inherits VerticalLayout {
         in-out property <bool> videos: true;
         in-out property <bool> files: false;
         title: "Hide attachments";
-        subtitle: "From a server (x.org, its subdomains too) or one person (@name:x.org). Their messages still show, but the kinds chosen are left out with a line saying so, and never downloaded. Files kept on that server are hidden too, whoever sent them. Only on this device.";
+        subtitle: "From a server (x.org, its subdomains too) or one person (@name:x.org). Their messages still show, but the kinds chosen are left out with a line saying so, and never downloaded. Files kept on that server are hidden too, whoever sent them. Kept in the vault of the account you're looking at (the filters of every open vault apply), on this device only.";
         rule-who := Input { placeholder: "x.org or @name:x.org"; accepted => { add.clicked(); } }
         HorizontalLayout {
             spacing: 6px;
@@ -900,7 +900,7 @@ component GeneralPage inherits VerticalLayout {
                 alignment: center;
                 Text { text: "Ask a file's own server"; color: Theme.text; }
                 Text {
-                    text: "When your server can't get an image or file from another server, ask that server for it directly. Fixes some pictures that won't load, but that server then sees your IP address (unless the account uses a proxy) and which file you opened. Your login is never sent to it.";
+                    text: "When your server can't get an image or file from another server, ask that server for it directly. Fixes some pictures that won't load, but that server then sees your IP address (unless the account uses a proxy) and which file you opened. Your login is never sent to it. Also lets you browse a server's public rooms when your own server can't list them.";
                     font-size: 11px; color: Theme.muted; wrap: word-wrap;
                 }
             }

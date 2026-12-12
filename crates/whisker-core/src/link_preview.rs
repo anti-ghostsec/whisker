@@ -82,14 +82,23 @@ pub fn invidious_base(typed: &str) -> Result<Url> {
     Ok(u)
 }
 
-/// Fetches a preview of `url`; YouTube links through the Invidious server
-/// `invidious` when there is one.
+/// Fetches a preview of `url`; YouTube links only through the Invidious
+/// server `invidious` (without one, a card saying so, nothing fetched).
 pub async fn fetch(url: &str, proxy: Option<&str>, invidious: Option<&Url>) -> Result<LinkPreview> {
     let parsed = Url::parse(url)?;
     if let Some(id) = youtube_id(&parsed) {
         return match invidious {
             Some(base) => youtube_via(url, &id, base, proxy).await,
-            None => youtube(url, &id, proxy).await,
+            // Invidious only: YouTube itself is never asked. The card says
+            // what would show the video's title and picture.
+            None => Ok(LinkPreview {
+                url: url.into(),
+                site: "YouTube".into(),
+                title: "YouTube video".into(),
+                description: "Set an Invidious server in Settings to see its title and picture".into(),
+                image: None,
+                video: true,
+            }),
         };
     }
     let page = safe_web::get(parsed, proxy, &ask("text/html,application/xhtml+xml;q=0.9,*/*;q=0.1", PAGE_BYTES)).await?;
@@ -116,27 +125,6 @@ pub async fn fetch(url: &str, proxy: Option<&str>, invidious: Option<&Url>) -> R
         None => None,
     };
     Ok(LinkPreview { url: url.into(), site, title: clip(&title, 200), description: clip(&description, 300), image, video })
-}
-
-async fn youtube(url: &str, id: &str, proxy: Option<&str>) -> Result<LinkPreview> {
-    let mut oembed = Url::parse("https://www.youtube.com/oembed?format=json")?;
-    oembed.query_pairs_mut().append_pair("url", &format!("https://www.youtube.com/watch?v={id}"));
-    let (title, author) = match safe_web::get(oembed, proxy, &ask("application/json", 64 * 1024)).await {
-        Ok(got) => {
-            let v: serde_json::Value = serde_json::from_slice(&got.body).unwrap_or_default();
-            (v["title"].as_str().unwrap_or_default().to_owned(), v["author_name"].as_str().unwrap_or_default().to_owned())
-        }
-        // Private, removed or age-restricted: still show the thumbnail if there is one.
-        Err(e) => {
-            tracing::debug!("no oEmbed answer for a YouTube link: {e:#}");
-            Default::default()
-        }
-    };
-    let image = picture(Url::parse(&format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))?, proxy).await;
-    if title.is_empty() && image.is_none() {
-        bail!("YouTube had nothing for that video");
-    }
-    Ok(LinkPreview { url: url.into(), site: "YouTube".into(), title: clip(&title, 200), description: author, image, video: true })
 }
 
 async fn youtube_via(url: &str, id: &str, base: &Url, proxy: Option<&str>) -> Result<LinkPreview> {

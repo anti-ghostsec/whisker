@@ -153,8 +153,10 @@ pub struct AppSettings {
     /// Message menu entries turned off (see `Prefs.menu-*` in the UI).
     #[serde(default)]
     pub menu_hidden: std::collections::BTreeSet<String>,
-    /// Attachments hidden by server or person (Settings → Filters).
-    #[serde(default)]
+    /// Attachments hidden by server or person, as older versions kept
+    /// them here: moved into the first vault unlocked, then emptied (they
+    /// name people and servers, which this file mustn't).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_rules: Vec<crate::filters::MediaRule>,
     /// What to send to clear a room's messages (moderators): it opens the
     /// confirmation instead of being posted.
@@ -241,13 +243,17 @@ impl AppSettings {
             .unwrap_or_default()
     }
 
+    /// Written beside the old file and then moved over it, so a crash
+    /// mid-write leaves the old settings, not a broken file that would
+    /// load as all defaults (auto-update back on, filters gone).
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data_dir)?;
         let path = Self::path(data_dir);
-        std::fs::write(&path, serde_json::to_vec_pretty(self)?)?;
+        let tmp = data_dir.join("settings.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         // It names choices (auto-lock, proxies on or off) others needn't see.
-        whisker_core::vault::owner_only(&path, false);
-        Ok(())
+        whisker_core::vault::owner_only(&tmp, false);
+        std::fs::rename(&tmp, &path)
     }
 
     pub fn auto_lock_index(&self) -> i32 {

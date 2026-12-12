@@ -94,6 +94,8 @@ pub fn to_form(account: AccountId, name: &str, cfg: Option<&AgentConfig>) -> Age
             Humanizer::Clean => 2,
         },
         never_bends: c.never_bends.as_str().into(),
+        wants: c.wants.as_str().into(),
+        initiative: c.initiative,
         cooldown: c.cooldown_secs.min(3600) as i32,
         max_steps: c.max_steps.min(20) as i32,
         g_reply: has(Permission::Reply),
@@ -246,6 +248,8 @@ pub fn from_form(account: AccountId, f: &AgentForm, old: Option<&AgentConfig>, d
         _ => Humanizer::Off,
     };
     cfg.never_bends = f.never_bends.trim().to_owned();
+    cfg.wants = f.wants.trim().to_owned();
+    cfg.initiative = f.initiative;
     cfg.cooldown_secs = f.cooldown.max(0) as u64;
     cfg.max_steps = f.max_steps.max(1) as usize;
     cfg.card = card_from_form(f, card)?;

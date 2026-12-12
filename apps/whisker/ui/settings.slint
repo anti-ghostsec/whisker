@@ -112,6 +112,10 @@ export struct AgentForm {
     // 0 off, 1 prompt, 2 prompt and clean-up
     humanizer: int,
     never-bends: string,
+    wants: string,
+    initiative: bool,
+    // Standing instructions in force, one per line (shown, not edited).
+    standing: string,
     g-reply: bool,
     g-redact: bool,
     g-kick: bool,
@@ -1789,6 +1793,8 @@ component AgentPage inherits VerticalLayout {
     property <int> a-reply-chars: agent.reply-chars;
     property <int> a-humanizer: agent.humanizer;
     property <string> a-never-bends: agent.never-bends;
+    property <string> a-wants: agent.wants;
+    property <bool> a-initiative: agent.initiative;
     property <int> a-cooldown: agent.cooldown;
     property <int> a-steps: agent.max-steps;
     property <bool> a-reply: agent.g-reply;
@@ -1827,6 +1833,7 @@ component AgentPage inherits VerticalLayout {
             venice-system-prompt: root.a-venice-prompt, venice-web-search: root.a-venice-search,
             see-images: root.a-see-images, image-model: root.a-image-model, reply-chars: root.a-reply-chars,
             humanizer: root.a-humanizer, never-bends: root.a-never-bends,
+            wants: root.a-wants, initiative: root.a-initiative, standing: root.agent.standing,
             web: root.a-web, web-sites: root.a-web-sites,
             g-reply: root.a-reply, g-redact: root.a-redact, g-kick: root.a-kick, g-ban: root.a-ban,
             g-unban: root.a-unban, g-invite: root.a-invite, g-power: root.a-power,
@@ -2010,6 +2017,16 @@ component AgentPage inherits VerticalLayout {
             ComboBox { model: ["Off", "Prompt", "Prompt and clean-up"]; current-index <=> root.a-humanizer; }
         }
         Field {
+            label: "Wants and worries (optional)";
+            hint: "Its own: things it cares about, wants or worries over. It reacts to them when they come up.";
+            TextBox { text <=> root.a-wants; box-height: 50px; wrap: word-wrap; }
+        }
+        Toggle {
+            text: "Brings things up on its own (experimental)";
+            hint: "In DMs, now and then it raises one of its wants or worries unasked: at most once every 8 replies, never the same one twice in a row.";
+            checked <=> root.a-initiative;
+        }
+        Field {
             label: "When it answers";
             ComboBox { model: ["When mentioned, and in DMs", "Reads every message", "Only in DMs"]; current-index <=> root.a-trigger; }
         }
@@ -2025,6 +2042,20 @@ component AgentPage inherits VerticalLayout {
         Toggle { text: "Summarise older messages"; checked <=> root.a-summarize; }
         Field { label: "Model for summaries"; hint: "Same API. Leave empty to use the chat model; a cheaper one works well."; Input { text <=> root.a-summary-model; placeholder: "Same as the chat model"; } }
         Number { text: "Prompt budget (tokens)"; hint: "Roughly how much summary and transcript it sends each time; newest messages win."; minimum: 500; maximum: 200000; value <=> root.a-context; }
+        Text {
+            text: "Standing instructions";
+            color: Theme.text;
+        }
+        Text {
+            text: root.agent.standing == ""
+                ? "None. When a moderator or you tell it to do or not do something from now on (\"leave Sam alone today\"), it's kept here and held to, and it won't moderate anyone it was told to leave alone."
+                : root.agent.standing;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
+        }
+        if root.agent.standing != "": HorizontalLayout {
+            alignment: start;
+            Btn { text: "Clear standing instructions"; clicked => { root.card-action("clear-standing", root.form()); } }
+        }
     }
 
     Card {

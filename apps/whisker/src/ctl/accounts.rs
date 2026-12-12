@@ -236,6 +236,7 @@ impl Ctl {
             let cfg = cfgs.iter().find(|c| c.account == aid);
             *VISION.lock().unwrap() = None;
             agent = agent_form::to_form(aid, &a.display_name, cfg);
+            agent.standing = self.standing_list(&a.vault, aid).await.into();
             // Opening the page again drops an import that wasn't saved.
             self.st.lock().unwrap().pending_cards.remove(&aid);
             // The card's picture is decoded after the page shows (it can be big).
@@ -521,8 +522,18 @@ impl Ctl {
             self.settings_msg(msg);
         }
         let name = f.name.to_string();
-        let form = agent_form::to_form(id, &name, Some(&cfg));
+        let mut form = agent_form::to_form(id, &name, Some(&cfg));
+        if let Some(vault) = self.vault_of(id).await {
+            form.standing = self.standing_list(&vault, id).await.into();
+        }
         self.ui(move |u| u.set_agent_form(form));
+    }
+
+    /// `account`'s standing instructions in force, one per line, for its page.
+    pub(crate) async fn standing_list(&self, vault: &str, account: AccountId) -> String {
+        let memory: whisker_agent::memory::Memory = self.mgr.extra(vault, &whisker_agent::memory::vault_key(account)).await.unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        memory.all_standing(now).iter().map(|(_, s)| format!("• {}", s.describe(now))).collect::<Vec<_>>().join("\n")
     }
 
     /// The saved picture of `account`'s character card.
@@ -568,6 +579,30 @@ impl Ctl {
                 self.settings_msg(match r {
                     Ok(()) => "Memory cleared: the AI starts fresh in every room.".to_owned(),
                     Err(e) => format!("Couldn't clear the memory: {e:#}"),
+                });
+            }
+            "clear-standing" => {
+                let running = self.st.lock().unwrap().agents.remove(&id);
+                if let Some(h) = &running {
+                    h.abort();
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                let key = whisker_agent::memory::vault_key(id);
+                let mut memory: whisker_agent::memory::Memory = self.mgr.extra(&vault, &key).await.unwrap_or_default();
+                memory.clear_standing();
+                let r = self.mgr.set_extra(&vault, &key, &memory).await;
+                if running.is_some()
+                    && let Some(cfg) = saved.filter(|c| c.enabled)
+                    && let Ok(h) = whisker_agent::spawn(cfg, self.mgr.clone())
+                {
+                    self.st.lock().unwrap().agents.insert(id, h);
+                }
+                let mut form = f.clone();
+                form.standing = "".into();
+                self.ui(move |u| u.set_agent_form(form));
+                self.settings_msg(match r {
+                    Ok(()) => "Standing instructions cleared.".to_owned(),
+                    Err(e) => format!("Couldn't clear them: {e:#}"),
                 });
             }
             "import" => {

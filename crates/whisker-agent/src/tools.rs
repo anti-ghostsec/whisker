@@ -98,6 +98,9 @@ pub struct Gate<'a> {
     pub permissions: &'a Permissions,
     /// Your own accounts: never targeted.
     pub own_accounts: &'a BTreeSet<OwnedUserId>,
+    /// People a standing instruction says to leave alone: not targeted
+    /// while it stands.
+    pub leave_alone: &'a BTreeSet<OwnedUserId>,
 }
 
 /// Turns a tool call into a [`ModAction`], re-checking every gate.
@@ -153,7 +156,7 @@ pub fn check_target(action: &ModAction, t: &Target, cx: &Gate<'_>) -> Result<()>
     if own_message {
         return Ok(());
     }
-    if t.user == cx.me || cx.permissions.protected.contains(&t.user) || cx.own_accounts.contains(&t.user) || !t.member {
+    if t.user == cx.me || cx.permissions.protected.contains(&t.user) || cx.own_accounts.contains(&t.user) || cx.leave_alone.contains(&t.user) || !t.member {
         bail!(REFUSED);
     }
     if t.user != cx.requester && t.level >= cx.authority {
@@ -208,7 +211,7 @@ mod tests {
         let allowed: BTreeSet<Permission> = [Permission::Ban, Permission::SetPowerLevel].into();
         let own: BTreeSet<OwnedUserId> = [alt.clone()].into();
         let boss: OwnedUserId = "@boss:x.org".try_into().unwrap();
-        let g = Gate { me: &me, my_level: 75, requester: &boss, authority: 60, allowed: &allowed, permissions: &permissions, own_accounts: &own };
+        let g = Gate { me: &me, my_level: 75, requester: &boss, authority: 60, allowed: &allowed, permissions: &permissions, own_accounts: &own, leave_alone: &BTreeSet::new() };
 
         let ok = to_action(&call("ban", json!({"user": "@spam:x.org", "reason": ""})), &g).unwrap();
         assert_eq!(ok, ModAction::Ban { user: "@spam:x.org".try_into().unwrap(), reason: None });

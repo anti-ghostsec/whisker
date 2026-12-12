@@ -89,6 +89,13 @@ pub struct AgentConfig {
     /// added after the persona or card.
     #[serde(default)]
     pub never_bends: String,
+    /// Things the persona wants and worries about, added to it.
+    #[serde(default)]
+    pub wants: String,
+    /// Experimental: in DMs, now and then bring one of `wants` up unasked
+    /// (the app decides when, see [`crate::standing`]). Off by default.
+    #[serde(default)]
+    pub initiative: bool,
     /// Venice only: also use Venice's own system prompt (off by default).
     #[serde(default)]
     pub venice_system_prompt: bool,

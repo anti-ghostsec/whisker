@@ -11,6 +11,7 @@ pub mod memory;
 pub mod permissions;
 pub mod reply;
 pub mod runner;
+pub mod standing;
 pub mod tools;
 pub mod web;
 

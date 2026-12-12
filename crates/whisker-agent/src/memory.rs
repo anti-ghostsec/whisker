@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
+use crate::standing::{Asked, Standing};
 use whisker_core::AccountId;
 
 /// Longest message kept, in bytes; longer ones are cut.
@@ -60,6 +61,23 @@ pub struct RoomMemory {
     /// Messages already folded into `summary` (newest last, capped).
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pub folded: VecDeque<OwnedEventId>,
+    /// Standing instructions from moderators or the owner (see [`crate::standing`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standing: Vec<Standing>,
+    /// The agent's replies here, counted.
+    #[serde(default)]
+    pub replies: u32,
+    /// Questions it asked lately, for the re-ask gate.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub asked: VecDeque<Asked>,
+    /// Own interests: what it brought up lately, when (by `replies`), and
+    /// the one waiting for its next reply.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub raised: VecDeque<String>,
+    #[serde(default)]
+    pub last_raised: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_want: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -111,8 +129,11 @@ impl Memory {
         r.lines.retain(|l| &l.event_id != event);
         let in_lines = r.lines.len() != before;
         let in_summary = r.folded.contains(event);
+        // An instruction goes with the message that gave it.
+        let standing = r.standing.len();
+        r.standing.retain(|s| &s.event_id != event);
         if !in_lines && !in_summary {
-            return false;
+            return r.standing.len() != standing;
         }
         r.state.clear();
         if in_summary || r.lines.is_empty() {
@@ -146,6 +167,25 @@ impl Memory {
             while r.lines.len() > keep.max(1) {
                 r.lines.pop_front();
             }
+        }
+    }
+
+    /// The standing instructions still in force in `room` (lapsed ones are dropped).
+    pub fn standing(&mut self, room: &OwnedRoomId, now: u64) -> Vec<Standing> {
+        let Some(r) = self.rooms.get_mut(room) else { return Vec::new() };
+        r.standing.retain(|s| s.active(now));
+        r.standing.clone()
+    }
+
+    /// Every room's standing instructions in force, for the settings page.
+    pub fn all_standing(&self, now: u64) -> Vec<(OwnedRoomId, Standing)> {
+        self.rooms.iter().flat_map(|(id, r)| r.standing.iter().filter(|s| s.active(now)).map(move |s| (id.clone(), s.clone()))).collect()
+    }
+
+    /// Forgets every standing instruction, in every room.
+    pub fn clear_standing(&mut self) {
+        for r in self.rooms.values_mut() {
+            r.standing.clear();
         }
     }
 

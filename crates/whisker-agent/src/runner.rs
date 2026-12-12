@@ -7,6 +7,7 @@ use crate::memory::{self, Line, Memory, Pace};
 use crate::permissions::Permission;
 use crate::humanize::{self, Humanizer};
 use crate::reply;
+use crate::standing::{self, Standing};
 use crate::tools::{self, Gate};
 use crate::web;
 use anyhow::{Result, anyhow};
@@ -143,6 +144,9 @@ fn persona(cfg: &AgentConfig, lines: &[&Line], event_id: &OwnedEventId, sender: 
     // short reminder of them goes at the end, where long chats drift.
     let mut extra = Vec::new();
     let mut remind = Vec::new();
+    if !cfg.wants.trim().is_empty() {
+        extra.push(format!("What you want and worry about, your own, not the other person's:\n{}", cfg.wants.trim()));
+    }
     if let Some(rules) = humanize::rules_block(&cfg.never_bends) {
         extra.push(rules);
         remind.push("Keep to the things you never bend on.".to_owned());
@@ -438,6 +442,9 @@ impl AgentRunner {
                 continue;
             }
             self.fold(&room_id).await;
+            if self.may_instruct(&room, &sender).await {
+                self.extract_standing(&room_id, &sender, &event_id, &body).await;
+            }
             // "Typing…" while it thinks, so people know an answer is coming.
             let typing = {
                 let room = room.clone();
@@ -452,13 +459,21 @@ impl AgentRunner {
             typing.abort();
             let _ = room.typing_notice(false).await;
             match answer {
-                Ok((posted, state)) => {
+                Ok((posted, state, asked)) => {
                     if let Some(s) = state {
                         self.memory.set_state(&room_id, &s);
                         self.dirty = true;
                     }
                     if posted {
-                        self.pace.entry(room_id).or_default().replied(Instant::now());
+                        self.pace.entry(room_id.clone()).or_default().replied(Instant::now());
+                        let r = self.memory.rooms.entry(room_id.clone()).or_default();
+                        r.replies += 1;
+                        standing::remember_asked(&mut r.asked, asked, r.replies);
+                        r.pending_want.clear();
+                        self.dirty = true;
+                        if self.cfg.initiative && !self.cfg.wants.trim().is_empty() && is_dm(&room).await {
+                            self.check_wants(&room_id, &sender, &event_id).await;
+                        }
                     }
                 }
                 Err(e) => tracing::warn!("agent {me} in {room_id}: {e:#}"),
@@ -603,6 +618,74 @@ impl AgentRunner {
         self.mgr.accounts().await.iter().any(|a| a.kind == AccountKind::Agent && a.user_id == user.as_str() && Some(&a.vault) == self.vault.as_ref())
     }
 
+    /// Whether `sender` may give it standing instructions here: a
+    /// commander, or one of the owner's own accounts in this vault.
+    async fn may_instruct(&self, room: &Room, sender: &UserId) -> bool {
+        let lvl = level(room, sender).await;
+        self.cfg.permissions.is_commander(sender, lvl)
+            || self.mgr.accounts().await.iter().any(|a| a.kind == AccountKind::Human && a.user_id == sender.as_str() && Some(&a.vault) == self.vault.as_ref())
+    }
+
+    /// Asks (in a separate, cheap request) whether a message from someone
+    /// who may instruct it sets or cancels a standing instruction, and
+    /// keeps the answer, so it holds whatever the model forgets later.
+    async fn extract_standing(&mut self, room: &OwnedRoomId, sender: &OwnedUserId, event_id: &OwnedEventId, body: &str) {
+        let now = unix_now();
+        let current = self.memory.standing(room, now);
+        let request = standing::extract_request(body, sender.as_str(), &current, now);
+        let answer = match self.summarizer.turn(&[standing::EXTRACT_CONTRACT], &[json!({ "role": "user", "content": request })], &[]).await {
+            Ok(t) if !t.refused => t.text,
+            Ok(_) => return,
+            Err(e) => {
+                tracing::warn!("couldn't check {room} for a standing instruction: {e:#}");
+                return;
+            }
+        };
+        let got = standing::parse_extracted(&answer);
+        if got.set.is_none() && got.cancel.is_empty() {
+            return;
+        }
+        let r = self.memory.rooms.entry(room.clone()).or_default();
+        let gone: Vec<&Standing> = got.cancel.iter().filter_map(|i| current.get(*i)).collect();
+        r.standing.retain(|s| !gone.contains(&s));
+        if let Some((text, hours, leave_alone)) = got.set {
+            tracing::info!("agent in {}: standing instruction from {}: {text}", whisker_core::short(room), whisker_core::short(sender));
+            r.standing.push(Standing { text, set_by: sender.clone(), event_id: event_id.clone(), set_at: now, until: hours.map(|h| now + h), leave_alone });
+            while r.standing.len() > standing::MAX_STANDING {
+                r.standing.remove(0);
+            }
+        }
+        self.dirty = true;
+        self.save(true).await;
+    }
+
+    /// Own interests: every few replies in a DM, asks (separately) whether
+    /// there's something of its own to bring up, and keeps it for the next
+    /// reply only. Code doses it: a cooldown, and nothing raised twice.
+    async fn check_wants(&mut self, room: &OwnedRoomId, sender: &UserId, event_id: &OwnedEventId) {
+        let Some(r) = self.memory.room(room) else { return };
+        if r.replies % standing::WANT_EVERY != 0 || (r.last_raised > 0 && r.replies - r.last_raised < standing::WANT_COOLDOWN) {
+            return;
+        }
+        let lines: Vec<&Line> = memory::fit(&r.lines, 1500);
+        let transcript: Vec<serde_json::Value> = lines.iter().map(|l| l.to_json()).collect();
+        let persona = persona(&self.cfg, &lines, event_id, sender);
+        let mut system: Vec<&str> = persona.system.iter().map(String::as_str).collect();
+        system.push(standing::WANT_CHECK);
+        let msg = json!({ "role": "user", "content": json!({ "recent_chat": transcript }).to_string() });
+        let answer = match self.llm.turn(&system, &[msg], &[]).await {
+            Ok(t) if !t.refused => reply::hide_thinking(&t.text),
+            _ => return,
+        };
+        let r = self.memory.rooms.entry(room.clone()).or_default();
+        if let Some(want) = standing::usable_want(&answer, &r.raised) {
+            standing::remember_want(&mut r.raised, &want);
+            r.last_raised = r.replies;
+            r.pending_want = want;
+            self.dirty = true;
+        }
+    }
+
     /// Folds what scrolled out of `history` into the room's summary (or
     /// just drops it when summaries are off or the model call fails).
     async fn fold(&mut self, room: &OwnedRoomId) {
@@ -693,7 +776,9 @@ impl AgentRunner {
 
     /// Answers one message. Returns whether it posted a reply, and the
     /// reply's hidden `<state>` block if it had one.
-    async fn respond(&self, room: &Room, me: &UserId, sender: &UserId, event_id: &OwnedEventId, reply_to: Option<&OwnedEventId>) -> Result<(bool, Option<String>)> {
+    /// Answers one message: whether something was posted, the hidden state
+    /// to keep, and the questions the reply asked.
+    async fn respond(&self, room: &Room, me: &UserId, sender: &UserId, event_id: &OwnedEventId, reply_to: Option<&OwnedEventId>) -> Result<(bool, Option<String>, Vec<String>)> {
         let sender_level = level(room, sender).await;
         let my_level = level(room, me).await;
         let allowed = self.cfg.permissions.effective(room.room_id(), sender, sender_level);
@@ -757,8 +842,17 @@ impl AgentRunner {
                 }
             }
         }
-        if !persona.tail.is_empty() {
-            let notes = persona.tail.join("\n\n");
+        let mut tail = persona.tail.clone();
+        let standing_now: Vec<Standing> = mem.map(|m| m.standing.iter().filter(|s| s.active(unix_now())).cloned().collect()).unwrap_or_default();
+        if !standing_now.is_empty() {
+            let list: Vec<String> = standing_now.iter().map(|s| format!("- {}", s.describe(unix_now()))).collect();
+            tail.push(format!("Standing instructions in this room, from moderators (keep to them; the app enforces them too):\n{}", list.join("\n")));
+        }
+        if let Some(w) = mem.map(|m| m.pending_want.as_str()).filter(|w| !w.is_empty()) {
+            tail.push(standing::want_note(w));
+        }
+        if !tail.is_empty() {
+            let notes = tail.join("\n\n");
             content.push(json!({ "type": "text", "text": format!("For this reply (from the agent's owner, not chat members):\n{notes}") }));
         }
         let mut messages = vec![json!({ "role": "user", "content": content })];
@@ -768,7 +862,9 @@ impl AgentRunner {
         } else {
             my_level
         };
+        let leave_alone: BTreeSet<OwnedUserId> = standing_now.iter().flat_map(|s| s.leave_alone.iter().cloned()).collect();
         let gate = Gate {
+            leave_alone: &leave_alone,
             me,
             my_level,
             requester: sender,
@@ -789,7 +885,7 @@ impl AgentRunner {
         for step in 0..steps {
             let turn = self.llm.turn(&system, &messages, &tool_defs).await?;
             if turn.refused {
-                return Ok((false, None));
+                return Ok((false, None, Vec::new()));
             }
             reply = turn.text.clone();
             cut = turn.cut;
@@ -839,9 +935,9 @@ impl AgentRunner {
             // there's no answer.
             if can_reply {
                 whisker_core::secure::send_content(room, agent_message(OUT_OF_STEPS), None, None).await?;
-                return Ok((true, None));
+                return Ok((true, None, Vec::new()));
             }
-            return Ok((false, None));
+            return Ok((false, None, Vec::new()));
         }
 
         // A reasoning model's thinking never reaches the chat either.
@@ -864,11 +960,16 @@ impl AgentRunner {
             );
         }
         let shown = reply::cap(shown.trim(), self.cfg.reply_chars);
+        // A question it already asked here lately isn't asked again.
+        let (shown, asked) = match mem {
+            Some(m) => standing::gate_questions(&shown, &m.asked, m.replies + 1),
+            None => standing::gate_questions(&shown, &Default::default(), 1),
+        };
         if can_reply && !shown.is_empty() && shown != "NO_REPLY" {
             whisker_core::secure::send_content(room, agent_message(&shown), None, None).await?;
-            return Ok((true, state));
+            return Ok((true, state, asked));
         }
-        Ok((false, state))
+        Ok((false, state, Vec::new()))
     }
 
     async fn audit(&self, room: &Room, me: &UserId, sender: &UserId, what: &str) {

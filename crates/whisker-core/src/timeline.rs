@@ -195,10 +195,85 @@ pub fn is_caption(body: &str) -> bool {
 }
 
 /// Readable text for a message, and whether it is real text (not a label).
+/// The body to show: as sent, unless only the formatted text has folds
+/// (`<details>`, as some apps and bots send), when it's that text made
+/// plain with the folds kept, so they can be drawn.
+fn with_details(body: &str, formatted: Option<&matrix_sdk::ruma::events::room::message::FormattedBody>) -> String {
+    match formatted {
+        Some(f) if f.body.to_ascii_lowercase().contains("<details") && !body.to_ascii_lowercase().contains("<details") => {
+            let text = details_text(&f.body);
+            if text.trim().is_empty() { body.to_owned() } else { text }
+        }
+        _ => body.to_owned(),
+    }
+}
+
+/// HTML as the Markdown-ish text bodies are: tags dropped but for
+/// `<details>` and `<summary>`, paragraphs and lines kept, bold, italic
+/// and code marked, list items as `- `.
+fn details_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    let mut pre = false;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let Some(j) = rest[i..].find('>') else {
+            rest = "";
+            break;
+        };
+        let raw = &rest[i..i + j + 1];
+        let closing = raw.starts_with("</");
+        let tag = raw.trim_start_matches('<').trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or_default().to_ascii_lowercase();
+        let line = |out: &mut String| {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+        };
+        match tag.as_str() {
+            "details" | "summary" => {
+                if !closing || tag == "details" {
+                    line(&mut out);
+                }
+                out.push_str(&if closing { format!("</{tag}>") } else { format!("<{tag}>") });
+                if closing {
+                    out.push('\n');
+                }
+            }
+            "br" => out.push('\n'),
+            "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "tr" | "blockquote" | "ul" | "ol" | "table" => {
+                line(&mut out);
+                if !closing && matches!(tag.as_str(), "h1" | "h2" | "h3") {
+                    out.push_str("### ");
+                }
+            }
+            "li" if !closing => {
+                line(&mut out);
+                out.push_str("- ");
+            }
+            "pre" => {
+                line(&mut out);
+                out.push_str("```\n");
+                pre = !closing;
+                if closing {
+                    out.push('\n');
+                }
+            }
+            "b" | "strong" => out.push_str("**"),
+            "i" | "em" => out.push('*'),
+            "del" | "s" | "strike" => out.push_str("~~"),
+            "code" if !pre => out.push('`'),
+            _ => {}
+        }
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&").trim().to_owned()
+}
+
 pub fn message_body(m: &MessageType) -> (String, bool) {
     match m {
-        MessageType::Text(t) => (t.body.clone(), true),
-        MessageType::Notice(t) => (t.body.clone(), true),
+        MessageType::Text(t) => (with_details(&t.body, t.formatted.as_ref()), true),
+        MessageType::Notice(t) => (with_details(&t.body, t.formatted.as_ref()), true),
         MessageType::Emote(t) => (format!("* {}", t.body), true),
         // A caption, when the file has one, shows under it.
         MessageType::Image(c) => (
@@ -2416,6 +2491,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn folds_only_in_formatted_text_are_kept() {
+        use matrix_sdk::ruma::events::room::message::FormattedBody;
+        let f = FormattedBody::html("<p>Hi</p><details><summary>More <b>info</b></summary><ul><li>one</li></ul></details>");
+        assert_eq!(with_details("Hi More info one", Some(&f)), "Hi\n<details>\n<summary>More **info**</summary>\n- one\n</details>");
+        // Folds already in the text: left as sent.
+        assert_eq!(with_details("<details>x</details>", Some(&f)), "<details>x</details>");
+    }
 
     #[test]
     fn custom_emoji_are_found_in_formatted_text() {

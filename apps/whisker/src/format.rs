@@ -10,6 +10,8 @@ pub enum Kind {
     Code = 2,
     Heading = 3,
     Blank = 4,
+    /// A fold's title (`<summary>`): a tap opens or closes it.
+    Summary = 5,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +91,91 @@ pub fn merged(body: &str) -> Vec<Line> {
             }
             _ => out.push(Line { kind: l.kind, source }),
         }
+    }
+    out
+}
+
+/// Where a block sits among folds (`<details>`): shown when fold `fold`
+/// and fold `outer` are open (0: not in one). A summary opens `opens`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Fold {
+    pub fold: u32,
+    pub outer: u32,
+    pub opens: u32,
+}
+
+/// [`merged`], with `<details>` / `<summary>` (as other apps send them,
+/// typed into the text) made folds: the summary a line of its own, what's
+/// inside hidden until it's tapped. Without them, every block is unfolded.
+pub fn folded(body: &str) -> Vec<(Line, Fold)> {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("<details") {
+        return merged(body).into_iter().map(|l| (l, Fold::default())).collect();
+    }
+    let mut out = Vec::new();
+    // Open folds, innermost last, and the last fold's number.
+    let mut open: Vec<u32> = Vec::new();
+    let mut next = 0;
+    // A fold just opened whose title hasn't come yet.
+    let mut untitled: Option<u32> = None;
+    let place = |open: &[u32]| Fold { fold: open.last().copied().unwrap_or(0), outer: open.first().copied().unwrap_or(0), opens: 0 };
+    let title = |out: &mut Vec<(Line, Fold)>, open: &[u32], id: u32, text: &str| {
+        let text = styled(&prepared(text.trim())).0;
+        let text = if text.trim().is_empty() { "Details".to_owned() } else { text };
+        let parent = &open[..open.len().saturating_sub(1)];
+        out.push((Line { kind: Kind::Summary, source: text }, Fold { opens: id, ..place(parent) }));
+    };
+    let mut at = 0;
+    while at < body.len() {
+        // The next tag of ours.
+        let rest = &lower[at..];
+        let found = ["<details", "</details>", "<summary"].iter().filter_map(|tag| rest.find(tag).map(|i| (i, *tag))).min();
+        let (i, tag) = found.unwrap_or((rest.len(), ""));
+        let text = &body[at..at + i];
+        if !text.trim().is_empty() {
+            if let Some(id) = untitled.take() {
+                title(&mut out, &open, id, "");
+            }
+            let here = place(&open);
+            out.extend(merged(text).into_iter().map(|l| (l, here)));
+        }
+        at += i;
+        if tag.is_empty() {
+            break;
+        }
+        let end = lower[at..].find('>').map_or(body.len(), |e| at + e + 1);
+        match tag {
+            "<details" => {
+                if let Some(id) = untitled.take() {
+                    title(&mut out, &open, id, "");
+                }
+                next += 1;
+                open.push(next);
+                untitled = Some(next);
+                at = end;
+            }
+            "</details>" => {
+                if let Some(id) = untitled.take() {
+                    title(&mut out, &open, id, "");
+                }
+                open.pop();
+                at = end;
+            }
+            _ => {
+                let close = lower[end..].find("</summary>").map_or(body.len(), |c| end + c);
+                let id = untitled.take().unwrap_or_else(|| {
+                    // A summary outside a fold's start: a fold of its own.
+                    next += 1;
+                    open.push(next);
+                    next
+                });
+                title(&mut out, &open, id, &body[end.min(close)..close]);
+                at = (close + "</summary>".len()).min(body.len());
+            }
+        }
+    }
+    if let Some(id) = untitled {
+        title(&mut out, &open, id, "");
     }
     out
 }
@@ -378,6 +465,29 @@ pub fn links(body: &str) -> Vec<String> {
 #[cfg(test)]
 mod merged_tests {
     use super::*;
+
+    #[test]
+    fn details_become_folds() {
+        let f = folded("Look:\n<details>\n<summary>Spoilers</summary>\n\nIt was **him**.\n</details>\nAfter");
+        let got: Vec<(Kind, &str, Fold)> = f.iter().map(|(l, f)| (l.kind, l.source.as_str(), *f)).collect();
+        assert_eq!(got[0], (Kind::Text, "Look:", Fold::default()));
+        assert_eq!(got[1], (Kind::Summary, "Spoilers", Fold { fold: 0, outer: 0, opens: 1 }));
+        assert_eq!(got[2], (Kind::Text, "It was **him**.", Fold { fold: 1, outer: 1, opens: 0 }));
+        assert_eq!(got[3], (Kind::Text, "After", Fold::default()));
+        // On one line, no summary, nested.
+        let f = folded("<details><summary>A</summary>x<details>y</details></details>");
+        let got: Vec<(Kind, &str, Fold)> = f.iter().map(|(l, f)| (l.kind, l.source.as_str(), *f)).collect();
+        assert_eq!(
+            got,
+            [
+                (Kind::Summary, "A", Fold { fold: 0, outer: 0, opens: 1 }),
+                (Kind::Text, "x", Fold { fold: 1, outer: 1, opens: 0 }),
+                (Kind::Summary, "Details", Fold { fold: 1, outer: 1, opens: 2 }),
+                (Kind::Text, "y", Fold { fold: 2, outer: 1, opens: 0 }),
+            ]
+        );
+        assert_eq!(folded("no folds").len(), 1);
+    }
 
     fn rich(t: &str) -> Option<String> {
         styled(t).1

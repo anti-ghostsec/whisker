@@ -321,9 +321,9 @@ pub fn blocks(body: &str) -> ModelRc<Block> {
 /// [`blocks`], with the people a message mentions (shown name, user id)
 /// made links where they're named (see [`format::styled_with`]).
 pub fn blocks_with(body: &str, people: &[(String, String)]) -> ModelRc<Block> {
-    let v: Vec<Block> = format::merged(body)
+    let v: Vec<Block> = format::folded(body)
         .into_iter()
-        .map(|l| {
+        .map(|(l, f)| {
             // Paragraphs and quotes: bold, italic, code and struck-out text
             // drawn so, and web links clickable.
             let (plain, rich) = match l.kind {
@@ -332,7 +332,7 @@ pub fn blocks_with(body: &str, people: &[(String, String)]) -> ModelRc<Block> {
                 _ => (l.source, None),
             };
             let rich = rich.and_then(|md| slint::StyledText::from_markdown(&md).ok());
-            Block { kind: l.kind as i32, plain: s(&plain), linked: rich.is_some(), rich: rich.unwrap_or_default() }
+            Block { kind: l.kind as i32, plain: s(&plain), linked: rich.is_some(), rich: rich.unwrap_or_default(), fold: f.fold as i32, outer: f.outer as i32, opens: f.opens as i32 }
         })
         .collect();
     ModelRc::new(VecModel::from(v))

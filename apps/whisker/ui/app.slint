@@ -101,6 +101,11 @@ export struct Block {
     // be selected then; Copy in the menu still copies it).
     linked: bool,
     rich: styled-text,
+    // In a fold (`<details>`): shown while fold `fold` and fold `outer`
+    // are open (0: in none). A summary (kind 5) opens fold `opens`.
+    fold: int,
+    outer: int,
+    opens: int,
 }
 
 // A folder or file in Whisker's own file list (Android, see picker.rs).
@@ -553,125 +558,163 @@ component Blocks inherits VerticalLayout {
     // The text selected in one of the blocks ("" when none is).
     callback selected(string);
     spacing: 2px;
+    // Folds opened, one bit each (fold n: bit n-1). Closed again when the
+    // row shows another message.
+    in-out property <int> open-folds;
+    changed key => { self.open-folds = 0; }
+    function is-open(n: int) -> bool {
+        return n == 0 || Math.mod(floor(root.open-folds / pow(2, n - 1)), 2) == 1;
+    }
     for b[i] in root.blocks: VerticalLayout {
-        // The block's text measured again by a plain Text, which the text
-        // inputs below are never shorter than: on phones a text input
-        // sometimes came out a line tall, and the rest of the message was
-        // cut off for good.
-        measure := Text {
-            visible: false;
-            height: 0px;
-            width: b.kind == 1 ? root.avail - 11px : b.kind == 2 ? root.avail - 16px : root.avail;
-            text: b.linked ? "" : b.plain;
-            wrap: word-wrap;
-            font-size: b.kind == 2 ? 13px : b.kind == 3 ? 17px : root.quiet && b.kind == 0 ? 12px : 14px;
-            font-weight: b.kind == 3 ? 700 : 400;
-            font-italic: b.kind == 0 && root.faint;
-            font-family: b.kind == 2 ? "monospace" : "";
-        }
-        if b.linked && (b.kind == 0 || b.kind == 1): HorizontalLayout {
-            spacing: 8px;
-            if b.kind == 1: Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
-            StyledText {
-                width: b.kind == 1 ? root.avail - 11px : root.avail;
-                text: b.rich;
-                default-color: b.kind == 1 || root.faint || root.quiet ? Theme.muted : Theme.text;
-                default-font-size: root.quiet ? 12px : 14px;
-                link-color: Theme.accent;
-                link-clicked(l) => { root.link(l); }
-                // Selectable with the mouse, like the rest of the text (a
-                // click that doesn't drag still follows a link).
-                selectable: !Prefs.touch;
-                selection-background-color: Theme.accent.transparentize(0.55);
-                property <int> copy-asked: TextTools.copy-styled;
-                changed copy-asked => { if self.has-selection { self.copy(); } }
-                changed has-selection => { root.styled(self.has-selection); }
-                if Prefs.touch: TouchArea {
-                    pointer-event(e) => { root.press(e); }
-                    clicked => { root.tapped(); }
+        if b.kind == 5 && root.is-open(b.fold) && root.is-open(b.outer): Rectangle {
+            height: max(28px, sl.preferred-height + 8px);
+            border-radius: 6px;
+            background: sta.has-hover ? Theme.hover : transparent;
+            sta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open-folds += root.is-open(b.opens) ? -pow(2, b.opens - 1) : pow(2, b.opens - 1);
                 }
             }
+            HorizontalLayout {
+                spacing: 6px;
+                // Drawn: ▸ and ▾ are missing from some phones' fonts.
+                VerticalLayout {
+                    alignment: center;
+                    Path {
+                        width: 14px;
+                        height: 14px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.accent;
+                        stroke-width: 2.2px;
+                        fill: transparent;
+                        commands: root.is-open(b.opens) ? "M 6 9 L 12 15 L 18 9" : "M 9 6 L 15 12 L 9 18";
+                    }
+                }
+                sl := Text { text: b.plain; color: Theme.text; font-weight: 600; font-size: root.quiet ? 12px : 14px; wrap: word-wrap; vertical-alignment: center; horizontal-alignment: left; width: root.avail - 20px; }
+            }
         }
-        if !b.linked && b.kind == 0: TextInput {
-            width: root.avail;
-            height: max(self.preferred-height, measure.preferred-height);
-            text: b.plain;
-            read-only: true;
-            // Touch screens: left to the row, so press-and-hold opens its menu.
-            enabled: !Prefs.touch;
-            accessible-description: "sel|" + root.key + "|" + (i + 1);
-            single-line: false;
-            wrap: word-wrap;
-            color: root.faint || root.quiet ? Theme.muted : Theme.text;
-            font-italic: root.faint;
-            font-size: root.quiet ? 12px : 14px;
-            selection-background-color: Theme.accent.transparentize(0.55);
-            changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
-            changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
-        }
-        if !b.linked && b.kind == 1: HorizontalLayout {
-            spacing: 8px;
-            Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
-            TextInput {
-                width: root.avail - 11px;
+        if b.kind != 5 && root.is-open(b.fold) && root.is-open(b.outer): VerticalLayout {
+            // The block's text measured again by a plain Text, which the text
+            // inputs below are never shorter than: on phones a text input
+            // sometimes came out a line tall, and the rest of the message was
+            // cut off for good.
+            measure := Text {
+                visible: false;
+                height: 0px;
+                width: b.kind == 1 ? root.avail - 11px : b.kind == 2 ? root.avail - 16px : root.avail;
+                text: b.linked ? "" : b.plain;
+                wrap: word-wrap;
+                font-size: b.kind == 2 ? 13px : b.kind == 3 ? 17px : root.quiet && b.kind == 0 ? 12px : 14px;
+                font-weight: b.kind == 3 ? 700 : 400;
+                font-italic: b.kind == 0 && root.faint;
+                font-family: b.kind == 2 ? "monospace" : "";
+            }
+            if b.linked && (b.kind == 0 || b.kind == 1): HorizontalLayout {
+                spacing: 8px;
+                if b.kind == 1: Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
+                StyledText {
+                    width: b.kind == 1 ? root.avail - 11px : root.avail;
+                    text: b.rich;
+                    default-color: b.kind == 1 || root.faint || root.quiet ? Theme.muted : Theme.text;
+                    default-font-size: root.quiet ? 12px : 14px;
+                    link-color: Theme.accent;
+                    link-clicked(l) => { root.link(l); }
+                    // Selectable with the mouse, like the rest of the text (a
+                    // click that doesn't drag still follows a link).
+                    selectable: !Prefs.touch;
+                    selection-background-color: Theme.accent.transparentize(0.55);
+                    property <int> copy-asked: TextTools.copy-styled;
+                    changed copy-asked => { if self.has-selection { self.copy(); } }
+                    changed has-selection => { root.styled(self.has-selection); }
+                    if Prefs.touch: TouchArea {
+                        pointer-event(e) => { root.press(e); }
+                        clicked => { root.tapped(); }
+                    }
+                }
+            }
+            if !b.linked && b.kind == 0: TextInput {
+                width: root.avail;
                 height: max(self.preferred-height, measure.preferred-height);
                 text: b.plain;
                 read-only: true;
                 // Touch screens: left to the row, so press-and-hold opens its menu.
                 enabled: !Prefs.touch;
-            accessible-description: "sel|" + root.key + "|" + (i + 1);
+                accessible-description: "sel|" + root.key + "|" + (i + 1);
                 single-line: false;
                 wrap: word-wrap;
-                color: Theme.muted;
+                color: root.faint || root.quiet ? Theme.muted : Theme.text;
+                font-italic: root.faint;
+                font-size: root.quiet ? 12px : 14px;
                 selection-background-color: Theme.accent.transparentize(0.55);
                 changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
                 changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
             }
-        }
-        if b.kind == 2: Rectangle {
-            background: Theme.raised;
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: Theme.border;
-            HorizontalLayout {
-                padding: 8px;
+            if !b.linked && b.kind == 1: HorizontalLayout {
+                spacing: 8px;
+                Rectangle { width: 3px; border-radius: 2px; background: Theme.accent.transparentize(0.4); }
                 TextInput {
-                    width: root.avail - 16px;
+                    width: root.avail - 11px;
                     height: max(self.preferred-height, measure.preferred-height);
                     text: b.plain;
                     read-only: true;
                     // Touch screens: left to the row, so press-and-hold opens its menu.
                     enabled: !Prefs.touch;
-            accessible-description: "sel|" + root.key + "|" + (i + 1);
+                accessible-description: "sel|" + root.key + "|" + (i + 1);
                     single-line: false;
                     wrap: word-wrap;
-                    font-family: "monospace";
-                    font-size: 13px;
-                    color: Theme.text;
+                    color: Theme.muted;
                     selection-background-color: Theme.accent.transparentize(0.55);
                     changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
                     changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
                 }
             }
+            if b.kind == 2: Rectangle {
+                background: Theme.raised;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.border;
+                HorizontalLayout {
+                    padding: 8px;
+                    TextInput {
+                        width: root.avail - 16px;
+                        height: max(self.preferred-height, measure.preferred-height);
+                        text: b.plain;
+                        read-only: true;
+                        // Touch screens: left to the row, so press-and-hold opens its menu.
+                        enabled: !Prefs.touch;
+                accessible-description: "sel|" + root.key + "|" + (i + 1);
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-family: "monospace";
+                        font-size: 13px;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent.transparentize(0.55);
+                        changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
+                        changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
+                    }
+                }
+            }
+            if b.kind == 3: TextInput {
+                width: root.avail;
+                height: max(self.preferred-height, measure.preferred-height);
+                text: b.plain;
+                read-only: true;
+                // Touch screens: left to the row, so press-and-hold opens its menu.
+                enabled: !Prefs.touch;
+                accessible-description: "sel|" + root.key + "|" + (i + 1);
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 17px;
+                font-weight: 700;
+                color: Theme.text;
+                selection-background-color: Theme.accent.transparentize(0.55);
+                changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
+                changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
+            }
+            if b.kind == 4: Rectangle { height: 6px; }
         }
-        if b.kind == 3: TextInput {
-            width: root.avail;
-            height: max(self.preferred-height, measure.preferred-height);
-            text: b.plain;
-            read-only: true;
-            // Touch screens: left to the row, so press-and-hold opens its menu.
-            enabled: !Prefs.touch;
-            accessible-description: "sel|" + root.key + "|" + (i + 1);
-            single-line: false;
-            wrap: word-wrap;
-            font-size: 17px;
-            font-weight: 700;
-            color: Theme.text;
-            selection-background-color: Theme.accent.transparentize(0.55);
-            changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
-            changed anchor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
-        }
-        if b.kind == 4: Rectangle { height: 6px; }
     }
 }
 

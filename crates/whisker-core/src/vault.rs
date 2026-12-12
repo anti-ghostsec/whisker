@@ -659,7 +659,7 @@ pub fn with_keyfiles(passphrase: &str, keyfiles: &[PathBuf]) -> std::io::Result<
     for h in &hashes {
         all.update(h);
     }
-    let mixed: String = all.finalize().iter().map(|x| format!("{x:02x}")).collect();
+    let mixed = crate::hex(&all.finalize());
     Ok(Zeroizing::new(format!("{passphrase}\0keyfiles:{mixed}")))
 }
 
@@ -674,7 +674,7 @@ pub fn make_keyfile(path: &Path) -> std::io::Result<()> {
 pub fn random_secret() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("OS RNG unavailable");
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    crate::hex(&b)
 }
 
 #[cfg(test)]

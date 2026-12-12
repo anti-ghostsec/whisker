@@ -912,11 +912,7 @@ fn hashed_name(data: &[u8], mime: &Mime, original: &str) -> String {
 
 /// The name [`hashed_name`] gives a file whose SHA-256 is `digest`.
 fn named_by(digest: &[u8], mime: &Mime, original: &str) -> String {
-    let hex: String = digest
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = crate::hex(&digest[..digest.len().min(16)]);
     let ext = match mime.essence_str() {
         "image/jpeg" => Some("jpg".to_owned()),
         "image/png" => Some("png".to_owned()),

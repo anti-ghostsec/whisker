@@ -368,37 +368,6 @@ fn listing(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn percent(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn decode_percent(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
-        {
-            out.push(v);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Cuts `s` to `max` characters.
 fn cut(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
@@ -532,6 +501,7 @@ fn push_text(text: &mut String, title: &mut String, in_title: bool, skipping: bo
 }
 
 use whisker_core::html::{attr, decode_entities};
+use whisker_core::url_text::{decode as decode_percent, encode as percent};
 
 #[cfg(test)]
 mod tests {

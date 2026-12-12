@@ -32,7 +32,7 @@ pub fn isolate(proxy: &str, seed: &str, purpose: &str) -> String {
     h.update(seed.as_bytes());
     h.update([0]);
     h.update(purpose.as_bytes());
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let hex = crate::hex(&h.finalize());
     format!("{scheme}://{}:{}@{rest}", &hex[..24], &hex[24..48])
 }
 

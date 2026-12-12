@@ -80,7 +80,7 @@ async fn directly(client: &Client, server: &str, search: &str, since: Option<Str
     // within each page here.
     let mut url = format!("{base}/_matrix/client/v3/publicRooms?limit=100");
     if let Some(s) = since {
-        url.push_str(&format!("&since={}", urlencode(&s)));
+        url.push_str(&format!("&since={}", crate::url_text::encode(&s)));
     }
     let resp = http.get(url).send().await.context("no answer")?;
     if !resp.status().is_success() {
@@ -105,15 +105,6 @@ async fn directly(client: &Client, server: &str, search: &str, since: Option<Str
         })
         .collect();
     Ok((rooms, page.next_batch))
-}
-
-fn urlencode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 pub struct NewRoom {

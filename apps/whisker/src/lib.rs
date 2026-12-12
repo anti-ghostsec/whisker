@@ -1340,7 +1340,7 @@ impl Ctl {
                                 tracing::warn!(
                                     "a preview of {id} ({}, thumbnail {thumb:?}, scaled) isn't a picture Whisker can read: {len} bytes, starting {}",
                                     media_address(&src),
-                                    head.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                                    whisker_core::hex(&head)
                                 );
                             }
                             // Too big for the server to preview: no
@@ -2014,8 +2014,6 @@ impl Ctl {
             *st = State { tag_filter, ..State::default() };
         }
         self.show_keyfiles();
-        {
-        }
         // Your emoji leave with the vault: from messages and the React menu.
         timeline::set_custom_emoji(Vec::new());
         self.show_quick_reactions();
@@ -2131,13 +2129,14 @@ impl Ctl {
     /// counted the server's raw numbers, so hidden events kept it up after
     /// every room's dot had gone.
     async fn account_unread(&self, account: AccountId) -> u64 {
-        let Some(c) = self.mgr.client(account).await else { return 0 };
+        let Some(client) = self.mgr.client(account).await else { return 0 };
         let (cleared, open) = {
             let st = self.st.lock().unwrap();
             let cleared: HashMap<OwnedRoomId, u64> = st.cleared.iter().filter(|((a, _), _)| *a == account).map(|((_, r), n)| (r.clone(), *n)).collect();
             (cleared, st.room.clone().filter(|_| st.account == Some(account)))
         };
-        c.joined_rooms()
+        client
+            .joined_rooms()
             .iter()
             .map(|r| {
                 let n = whisker_core::secure::unread(r);
@@ -2269,7 +2268,7 @@ impl Ctl {
                         if timeline::is_undecryptable(&l.body) {
                             "Encrypted message".to_owned()
                         } else {
-                            format!("{}: {}", l.sender_label(), l.body.lines().find(|x| !x.trim().is_empty()).unwrap_or_default())
+                            format!("{}: {}", l.sender_label(), first_line(&l.body))
                         }
                     })
                     .unwrap_or_else(|| if r.encrypted { "Encrypted room".into() } else { String::new() });
@@ -4646,7 +4645,6 @@ impl Ctl {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     async fn create_room(&self, name: String, topic: String, public: bool, alias: String, encrypted: bool, invite: String, hidden: bool, pq: bool, space: bool) {
         // A space is never encrypted (the options are hidden for one).
@@ -7826,7 +7824,7 @@ impl Ctl {
                 let pic = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| anyhow::anyhow!("the copied picture is damaged"))?;
                 let mut b = [0u8; 8];
                 getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("{e}"))?;
-                let folder = dir.join(format!("pasted-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+                let folder = dir.join(format!("pasted-{}", whisker_core::hex(&b)));
                 std::fs::create_dir_all(&folder)?;
                 let path = folder.join("image.png");
                 pic.save_with_format(&path, image::ImageFormat::Png)?;
@@ -8242,17 +8240,17 @@ impl Ctl {
     }
 
     fn set_notify_level(&self, level: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.notify_level = level.clamp(0, 3);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.notify_level = level.clamp(0, 3);
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_notify_level(st.notify_level);
+            u.global::<Prefs>().set_notify_level(prefs.notify_level);
         }
     }
 
     fn remember_volume(&self, level: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.volume = level.clamp(1, 100);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.volume = level.clamp(1, 100);
         self.save_settings();
     }
 
@@ -8266,8 +8264,8 @@ impl Ctl {
         let typed = typed.trim().to_owned();
         let ok = typed.is_empty() || whisker_core::link_preview::invidious_base(&typed).is_ok();
         {
-            let mut st = self.settings.lock().unwrap();
-            st.invidious = typed.clone();
+            let mut prefs = self.settings.lock().unwrap();
+            prefs.invidious = typed.clone();
             self.save_settings();
         }
         let here = ok && !typed.is_empty();
@@ -8337,35 +8335,35 @@ impl Ctl {
     }
 
     fn set_link_previews(&self, mode: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.link_previews = mode.clamp(0, 2);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.link_previews = mode.clamp(0, 2);
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_link_previews(st.link_previews);
+            u.global::<Prefs>().set_link_previews(prefs.link_previews);
         }
     }
 
     fn set_key_sharing(&self, mode: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.key_sharing = mode.clamp(0, 2);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.key_sharing = mode.clamp(0, 2);
         self.save_settings();
-        self.mgr.set_key_sharing(st.key_sharing as u8);
+        self.mgr.set_key_sharing(prefs.key_sharing as u8);
         if let Some(u) = self.ui.upgrade() {
-            u.global::<Prefs>().set_key_sharing(st.key_sharing);
+            u.global::<Prefs>().set_key_sharing(prefs.key_sharing);
         }
     }
 
     fn set_menu_entry(&self, key: String, on: bool) {
-        let mut st = self.settings.lock().unwrap();
+        let mut prefs = self.settings.lock().unwrap();
         let (mark, set) = if MENU_OFF_BY_DEFAULT.contains(&key.as_str()) { (format!("+{key}"), on) } else { (key, !on) };
         if set {
-            st.menu_hidden.insert(mark);
+            prefs.menu_hidden.insert(mark);
         } else {
-            st.menu_hidden.remove(&mark);
+            prefs.menu_hidden.remove(&mark);
         }
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
-            apply_menu(&u, &st.menu_hidden);
+            apply_menu(&u, &prefs.menu_hidden);
         }
     }
 
@@ -8486,8 +8484,8 @@ impl Ctl {
     }
 
     fn set_clear_command(&self, cmd: String) {
-        let mut st = self.settings.lock().unwrap();
-        st.clear_command = cmd.trim().to_owned();
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.clear_command = cmd.trim().to_owned();
         self.save_settings();
     }
 
@@ -8521,8 +8519,8 @@ impl Ctl {
     fn set_media_cache(&self, mb: i32) {
         let mb = mb.clamp(20, 4000);
         {
-            let mut st = self.settings.lock().unwrap();
-            st.media_cache_mb = mb;
+            let mut prefs = self.settings.lock().unwrap();
+            prefs.media_cache_mb = mb;
             self.save_settings();
         }
         self.mgr.set_media_cache_limit(mb as u64 * 1024 * 1024);
@@ -8550,8 +8548,8 @@ impl Ctl {
             "media-in-vault" => {
                 let on = v != 0;
                 {
-                    let mut st = self.settings.lock().unwrap();
-                    st.media_in_vault = on;
+                    let mut prefs = self.settings.lock().unwrap();
+                    prefs.media_in_vault = on;
                     self.save_settings();
                 }
                 self.mgr.set_media_in_vault(on);
@@ -8577,8 +8575,8 @@ impl Ctl {
             }
             _ => {}
         }
-        let mut st = self.settings.lock().unwrap();
-        let u = &mut st.upload;
+        let mut prefs = self.settings.lock().unwrap();
+        let u = &mut prefs.upload;
         let on = v != 0;
         match key {
             "strip" => u.strip_metadata = on,
@@ -8603,14 +8601,14 @@ impl Ctl {
             _ => return,
         }
         self.save_settings();
-        let u = st.upload.clone();
-        drop(st);
+        let u = prefs.upload.clone();
+        drop(prefs);
         self.ui(move |ui| show_upload_prefs(&ui.global::<Prefs>(), &u));
     }
 
     fn set_ask_room_servers(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.ask_room_servers = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.ask_room_servers = on;
         self.save_settings();
         whisker_core::media_fetch::set_ask_room_servers(on);
         if let Some(u) = self.ui.upgrade() {
@@ -8619,8 +8617,8 @@ impl Ctl {
     }
 
     fn set_ask_file_servers(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.ask_file_servers = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.ask_file_servers = on;
         self.save_settings();
         whisker_core::media_fetch::set_ask_file_servers(on);
         if let Some(u) = self.ui.upgrade() {
@@ -8629,8 +8627,8 @@ impl Ctl {
     }
 
     fn set_security_notes(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.security_notes = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.security_notes = on;
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_security_notes(on);
@@ -8638,8 +8636,8 @@ impl Ctl {
     }
 
     fn set_link_posters(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.link_posters = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.link_posters = on;
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_link_posters(on);
@@ -8648,10 +8646,10 @@ impl Ctl {
 
     /// Settings → Writing: light fixes ("fix") or unified wording ("unify").
     fn set_writing(&self, which: &str, on: bool) {
-        let mut st = self.settings.lock().unwrap();
+        let mut prefs = self.settings.lock().unwrap();
         match which {
-            "fix" => st.light_fixes = on,
-            "unify" => st.unify_writing = on,
+            "fix" => prefs.light_fixes = on,
+            "unify" => prefs.unify_writing = on,
             _ => return,
         }
         self.save_settings();
@@ -8664,8 +8662,8 @@ impl Ctl {
     }
 
     fn set_spell_check(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.spell_check = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.spell_check = on;
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_spell_check(on);
@@ -8697,10 +8695,10 @@ impl Ctl {
     }
 
     fn set_large_videos(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.large_videos = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.large_videos = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         ui::LARGE_VIDEOS.store(on, std::sync::atomic::Ordering::Relaxed);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_large_videos(on);
@@ -8714,10 +8712,10 @@ impl Ctl {
     }
 
     fn set_voice_calls(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.voice_calls = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.voice_calls = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_voice_calls(on);
         }
@@ -8730,18 +8728,18 @@ impl Ctl {
     }
 
     fn set_change_voice(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.change_voice = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.change_voice = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_change_voice(on);
         }
     }
 
     fn set_voice_messages(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.voice_messages = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.voice_messages = on;
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_voice_messages(on);
@@ -8806,8 +8804,8 @@ impl Ctl {
     }
 
     fn set_send_reads(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.send_reads = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.send_reads = on;
         self.save_settings();
         self.mgr.set_reads_to_everyone(on);
         if let Some(u) = self.ui.upgrade() {
@@ -8816,8 +8814,8 @@ impl Ctl {
     }
 
     fn set_send_typing(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.send_typing = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.send_typing = on;
         self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_send_typing(on);
@@ -9071,10 +9069,10 @@ impl Ctl {
     }
 
     fn set_dev_mode(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.developer_mode = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.developer_mode = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_dev_mode(on);
         }
@@ -9083,40 +9081,40 @@ impl Ctl {
     }
 
     fn set_collapse_notices(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.collapse_notices = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.collapse_notices = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_collapse_notices(on);
         }
     }
 
     fn set_quiet_counts(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.quiet_counts = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.quiet_counts = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_quiet_counts(on);
         }
     }
 
     fn set_boxes_on_tap(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.boxes_on_tap = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.boxes_on_tap = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_boxes_on_tap(on);
         }
     }
 
     fn set_utc_times(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.utc_times = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.utc_times = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         UTC_TIMES.store(on, std::sync::atomic::Ordering::Relaxed);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_utc_times(on);
@@ -9127,10 +9125,10 @@ impl Ctl {
     }
 
     fn set_show_hidden(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.show_hidden = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.show_hidden = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_show_hidden(on);
         }
@@ -9177,10 +9175,10 @@ impl Ctl {
     }
 
     fn set_twin_keys(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.twin_keys = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.twin_keys = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_twin_keys(on);
         }
@@ -9197,30 +9195,30 @@ impl Ctl {
     }
 
     fn set_forward_as_is(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.forward_as_is = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.forward_as_is = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_forward_as_is(on);
         }
     }
 
     fn set_forward_confirm(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.forward_confirm = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.forward_confirm = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_forward_confirm(on);
         }
     }
 
     fn set_auto_update(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.auto_update = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.auto_update = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_auto_update(on);
         }
@@ -9374,10 +9372,10 @@ impl Ctl {
     }
 
     fn set_typst(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.typst = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.typst = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_typst(on);
         }
@@ -9390,10 +9388,10 @@ impl Ctl {
     }
 
     fn set_allow_screenshots(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.allow_screenshots = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.allow_screenshots = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_allow_screenshots(on);
         }
@@ -9402,10 +9400,10 @@ impl Ctl {
     }
 
     fn set_show_events(&self, on: bool) {
-        let mut st = self.settings.lock().unwrap();
-        st.show_events = on;
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.show_events = on;
         self.save_settings();
-        drop(st);
+        drop(prefs);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_show_events(on);
         }
@@ -9750,14 +9748,14 @@ impl Ctl {
     // ---- settings ----
 
     fn set_theme(&self, i: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.theme = Theme::from_index(i);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.theme = Theme::from_index(i);
         self.save_settings();
     }
 
     fn set_auto_lock(&self, i: i32) {
-        let mut st = self.settings.lock().unwrap();
-        st.auto_lock_minutes = AUTO_LOCK_MINUTES.get(i as usize).copied().unwrap_or(0);
+        let mut prefs = self.settings.lock().unwrap();
+        prefs.auto_lock_minutes = AUTO_LOCK_MINUTES.get(i as usize).copied().unwrap_or(0);
         self.save_settings();
     }
 
@@ -11521,9 +11519,9 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     {
         let c = ctl.clone();
         ui.on_rooms_hidden_changed(move |on| {
-            let mut st = c.settings.lock().unwrap();
-            if st.rooms_hidden != on {
-                st.rooms_hidden = on;
+            let mut prefs = c.settings.lock().unwrap();
+            if prefs.rooms_hidden != on {
+                prefs.rooms_hidden = on;
                 c.save_settings();
             }
         });
@@ -11537,8 +11535,8 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui.on_picker_view_picked(move |grid| {
             #[cfg(target_os = "android")]
             picker::set_choice(Some(grid));
-            let mut st = c.settings.lock().unwrap();
-            st.picker_grid = Some(grid);
+            let mut prefs = c.settings.lock().unwrap();
+            prefs.picker_grid = Some(grid);
             c.save_settings();
         });
         let c = ctl.clone();

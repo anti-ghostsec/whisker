@@ -1017,32 +1017,13 @@ fn filename_of(header: &str) -> Option<String> {
         if let Some(v) = part.strip_prefix("filename*=") {
             // RFC 5987: charset'lang'percent-encoded.
             let v = v.rsplit('\'').next().unwrap_or(v);
-            return Some(percent_decode(v)).filter(|n| !n.is_empty());
+            return Some(crate::url_text::decode(v)).filter(|n| !n.is_empty());
         }
         if let Some(v) = part.strip_prefix("filename=") {
             plain = Some(v.trim_matches('"').to_owned());
         }
     }
     plain.filter(|n| !n.is_empty())
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match (b[i], b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())) {
-            (b'%', Some(v)) => {
-                out.push(v);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Fills in a linked file's kind, type, size and name from its server.

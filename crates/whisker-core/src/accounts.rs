@@ -285,14 +285,16 @@ impl AccountManager {
         self.media_cache.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Whether the media cache is kept in the vault: packed into it when the
-    /// vault locks, and back in place at the next unlock, so pictures show
-    /// at once. Off (the default), it lives in memory only and is gone on
-    /// lock. Turned off, the copy in the vault goes at its next save.
+    /// Whether public read receipts go to everyone ("Let others see what
+    /// I've read"), not only to people they're turned on for.
     pub fn set_reads_to_everyone(&self, on: bool) {
         self.reads_to_everyone.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether the media cache is kept in the vault: packed into it when the
+    /// vault locks, and back in place at the next unlock, so pictures show
+    /// at once. Off (the default), it lives in memory only and is gone on
+    /// lock. Turned off, the copy in the vault goes at its next save.
     pub fn set_media_in_vault(&self, on: bool) {
         self.media_in_vault.store(on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -2574,8 +2576,6 @@ impl AccountManager {
         Ok(())
     }
 
-    /// Remembers the newest message from a history fetch, so previews work
-    /// for rooms that were quiet since the last sync.
     /// Fetches the newest messages of rooms with no preview yet (right after
     /// an unlock nothing has arrived live), a few rooms at a time.
     pub async fn fill_previews(&self, account: AccountId) {
@@ -2594,6 +2594,8 @@ impl AccountManager {
             .await;
     }
 
+    /// Remembers the newest message from a history fetch, so previews work
+    /// for rooms that were quiet since the last sync.
     pub fn note_history(&self, account: AccountId, room: &OwnedRoomId, items: &[HistoryItem]) {
         if let Some(last) = items.iter().rev().find(|i| !i.notice) {
             let mut l = self.latest.lock().unwrap();

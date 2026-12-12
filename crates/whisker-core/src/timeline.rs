@@ -194,7 +194,6 @@ pub fn is_caption(body: &str) -> bool {
         && !is_undecryptable(body)
 }
 
-/// Readable text for a message, and whether it is real text (not a label).
 /// The body to show: as sent, unless only the formatted text has folds
 /// (`<details>`, as some apps and bots send), when it's that text made
 /// plain with the folds kept, so they can be drawn.
@@ -267,6 +266,7 @@ fn details_text(html: &str) -> String {
     out.trim().to_owned()
 }
 
+/// Readable text for a message, and whether it is real text (not a label).
 pub fn message_body(m: &MessageType) -> (String, bool) {
     match m {
         MessageType::Text(t) => (with_details(&t.body, t.formatted.as_ref()), true),
@@ -479,12 +479,12 @@ pub async fn rooms(client: &Client) -> Vec<RoomSummary> {
 /// right after joining, or when the server never sent the creation event.
 static SPACES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>> = std::sync::LazyLock::new(Default::default);
 
-/// Whether a room is a space (a folder of rooms) rather than a chat.
 /// Remembers that this room is a space (one just made here).
 pub fn mark_space(id: &matrix_sdk::ruma::RoomId) {
     SPACES.lock().unwrap().insert(id.to_owned());
 }
 
+/// Whether a room is a space (a folder of rooms) rather than a chat.
 pub fn is_space(room: &Room) -> bool {
     room.is_space() || SPACES.lock().unwrap().contains(room.room_id())
 }
@@ -904,7 +904,6 @@ fn hidden_history(when: &str) -> String {
 const HISTORY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// Also says whether the room's creation event was on it.
-#[allow(clippy::type_complexity)]
 #[allow(clippy::type_complexity)]
 async fn history_page(room: &Room, from: Option<String>, limit: u32) -> Result<(Vec<HistoryItem>, Vec<Reaction>, Option<String>, bool, Vec<OwnedEventId>, Vec<crate::polls::Vote>)> {
     let mut opts = MessagesOptions::backward();
@@ -2064,17 +2063,6 @@ pub async fn upload_file(
     }
     let data = tokio::fs::read(path).await?;
     upload_bytes(room, &name, data, Some(path.to_owned()), opts, progress).await
-}
-
-/// Uploads a file from disk and posts it (as an image when it is one).
-pub async fn send_file(
-    room: &Room,
-    path: &Path,
-    opts: &crate::upload::UploadOptions,
-    progress: impl Fn(u8) + Send + 'static,
-) -> Result<()> {
-    let message = upload_file(room, path, opts, progress).await?;
-    crate::upload::post(room, message).await.map(drop)
 }
 
 /// `path`: where the file is on disk, for a video's preview frame.

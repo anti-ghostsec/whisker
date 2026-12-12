@@ -276,11 +276,8 @@ pub fn user_certificates() -> Vec<Vec<u8>> {
 pub struct Saved {
     /// Where to find it, for people ("Download/Whisker/a.jpg").
     pub shown: String,
-    /// Android's address for it (Android 10 and later), for sharing.
+    /// Android's address for it (Android 10 and later), for installing.
     uri: Option<String>,
-    /// Its path (older Android).
-    #[allow(dead_code)]
-    path: Option<PathBuf>,
 }
 
 /// Saves a file Whisker wrote to its own folder (`staged`) where the user
@@ -293,7 +290,7 @@ pub fn publish(staged: &Path, mime: &str) -> Result<Saved, String> {
         let uri = ask_place(Some(&name), &store_mime(&name, mime)).ok_or("Not saved")?;
         write_to(staged, &uri)?;
         let shown = place_name(&uri).unwrap_or(name);
-        Ok(Saved { shown, uri: Some(uri), path: None })
+        Ok(Saved { shown, uri: Some(uri) })
     })();
     let _ = std::fs::remove_file(staged);
     r
@@ -415,7 +412,7 @@ pub fn publish_to_downloads(staged: &Path, mime: &str) -> Result<Saved, String> 
             return match copied {
                 Ok(()) => {
                     let shown = media_store_name(&uri).unwrap_or(name);
-                    Ok(Saved { shown: format!("Download/Whisker/{shown}"), uri: Some(uri), path: None })
+                    Ok(Saved { shown: format!("Download/Whisker/{shown}"), uri: Some(uri) })
                 }
                 Err(e) => {
                     media_store_delete(&uri);
@@ -426,7 +423,7 @@ pub fn publish_to_downloads(staged: &Path, mime: &str) -> Result<Saved, String> 
         let dest = download_path(&name).ok_or("the phone's Download folder can't be written to (allow Whisker to see the phone's files)")?;
         std::fs::copy(staged, &dest).map_err(|e| format!("couldn't write it: {e}"))?;
         let shown = dest.strip_prefix(storage_root()).map(|p| p.display().to_string()).unwrap_or_else(|_| dest.display().to_string());
-        Ok(Saved { shown, uri: None, path: Some(dest) })
+        Ok(Saved { shown, uri: None })
     })();
     let _ = std::fs::remove_file(staged);
     r

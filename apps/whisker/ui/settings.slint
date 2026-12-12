@@ -2018,12 +2018,12 @@ component AgentPage inherits VerticalLayout {
         }
         Field {
             label: "Wants and worries (optional)";
-            hint: "Its own: things it cares about, wants or worries over. It reacts to them when they come up.";
+            hint: "Its own, one per line: things it cares about, wants or worries over. It reacts to them when they come up. Small models (under about 7B) tend to nag about these.";
             TextBox { text <=> root.a-wants; box-height: 50px; wrap: word-wrap; }
         }
         Toggle {
             text: "Brings things up on its own (experimental)";
-            hint: "In DMs, now and then it raises one of its wants or worries unasked: at most once every 8 replies, never the same one twice in a row.";
+            hint: "In DMs, now and then it raises one of its wants or worries unasked: at most once every 8 replies, then it drops that subject for a while, and not one of its last five again. Works best on bigger models; small ones nag.";
             checked <=> root.a-initiative;
         }
         Field {

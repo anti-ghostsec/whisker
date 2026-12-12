@@ -670,15 +670,17 @@ impl AgentRunner {
         let lines: Vec<&Line> = memory::fit(&r.lines, 1500);
         let transcript: Vec<serde_json::Value> = lines.iter().map(|l| l.to_json()).collect();
         let persona = persona(&self.cfg, &lines, event_id, sender);
+        let wants = standing::wants_list(&self.cfg.wants);
+        let check = standing::want_check(&wants);
         let mut system: Vec<&str> = persona.system.iter().map(String::as_str).collect();
-        system.push(standing::WANT_CHECK);
+        system.push(&check);
         let msg = json!({ "role": "user", "content": json!({ "recent_chat": transcript }).to_string() });
         let answer = match self.llm.turn(&system, &[msg], &[]).await {
             Ok(t) if !t.refused => reply::hide_thinking(&t.text),
             _ => return,
         };
         let r = self.memory.rooms.entry(room.clone()).or_default();
-        if let Some(want) = standing::usable_want(&answer, &r.raised) {
+        if let Some(want) = standing::pick_want(&answer, &wants, &r.raised) {
             standing::remember_want(&mut r.raised, &want);
             r.last_raised = r.replies;
             r.pending_want = want;
@@ -962,7 +964,16 @@ impl AgentRunner {
         let shown = reply::cap(shown.trim(), self.cfg.reply_chars);
         // A question it already asked here lately isn't asked again.
         let (shown, asked) = match mem {
-            Some(m) => standing::gate_questions(&shown, &m.asked, m.replies + 1),
+            Some(m) => {
+                // A want raised lately isn't brought up again for a while
+                // (the reply that carries it is the one right after).
+                let since = (m.replies + 1).saturating_sub(m.last_raised);
+                let shown = match m.raised.back() {
+                    Some(w) if m.last_raised > 0 && (2..=standing::WANT_QUIET + 1).contains(&since) => standing::drop_topic(&shown, w),
+                    _ => shown,
+                };
+                standing::gate_questions(&shown, &m.asked, m.replies + 1)
+            }
             None => standing::gate_questions(&shown, &Default::default(), 1),
         };
         if can_reply && !shown.is_empty() && shown != "NO_REPLY" {

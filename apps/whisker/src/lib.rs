@@ -61,6 +61,8 @@ slint::include_modules!();
 
 /// Messages kept per room while it isn't open.
 const KEEP_PER_ROOM: usize = 1000;
+/// Rooms left whose decoded pictures stay in memory (see `Ctl::let_go`).
+const PICTURES_KEPT_FOR: usize = 3;
 /// The open room keeps everything scrolled back to (up to this many).
 const KEEP_OPEN_ROOM: usize = 50_000;
 /// After loading older messages fails (a server in the room down, say),
@@ -268,6 +270,16 @@ struct State {
     last_activity: Option<Instant>,
     refresh_pending: bool,
     synced: HashSet<AccountId>,
+    /// Every open account's user id, to tell at once whether a message is
+    /// from one of yours (kept up to date by `refresh_accounts_only`).
+    own_ids: HashSet<String>,
+    /// Accounts whose count by their picture may be out of date (synced
+    /// since it was counted); see `refresh_account_counts`.
+    counts_stale: HashSet<AccountId>,
+    /// A recount of other accounts is due shortly.
+    counts_pending: bool,
+    /// The rooms last left, oldest first (see `Ctl::let_go`).
+    left_rooms: std::collections::VecDeque<RoomKey>,
     /// Accounts whose last sync couldn't reach their server.
     offline: HashSet<AccountId>,
     /// A sign-up step waiting for the person: where the answer goes, the
@@ -404,6 +416,9 @@ struct Ctl {
     ui: Weak<AppWindow>,
     st: Arc<Mutex<State>>,
     settings: Arc<Mutex<AppSettings>>,
+    /// Settings saves asked for since the one under way began (0: none
+    /// under way); see `save_settings`.
+    saving: Arc<std::sync::atomic::AtomicU32>,
     /// Decoded avatar thumbnails (None: failed). Memory only.
     avatars: PixelCache,
     /// Avatars whose download failed: how many times, for the wait before
@@ -1040,6 +1055,34 @@ impl Ctl {
         self.rt.spawn(f);
     }
 
+    /// Writes settings.json, off the window's thread and without holding
+    /// the settings while the disk is written. Saves asked for while one is
+    /// under way (a slider being dragged) become one more save after it.
+    /// A failed save says so in the status line: the change holds until
+    /// Whisker closes but won't be there next time.
+    fn save_settings(&self) {
+        use std::sync::atomic::Ordering;
+        // How many saves were asked for since the last one began: the first
+        // starts one, the rest are taken in by it.
+        if self.saving.fetch_add(1, Ordering::AcqRel) != 0 {
+            return;
+        }
+        let c = self.clone();
+        self.rt.spawn_blocking(move || {
+            loop {
+                let asked = c.saving.load(Ordering::Acquire);
+                let copy = c.settings.lock().unwrap().clone();
+                if let Err(e) = copy.save(c.mgr.data_dir()) {
+                    tracing::warn!("couldn't save settings: {e}");
+                    c.status(format!("Couldn't save settings ({e}): changes last until Whisker closes"));
+                }
+                if c.saving.compare_exchange(asked, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return;
+                }
+            }
+        });
+    }
+
     fn status(&self, msg: impl Into<String>) {
         // A send refused by the SDK for this session's trust says how to fix it.
         let msg = whisker_core::verify::explain_send_error(&msg.into());
@@ -1668,8 +1711,7 @@ impl Ctl {
                 rules = filters::merged([&rules, &legacy]);
                 match self.mgr.set_extra(v, filters::VAULT_KEY, &rules).await {
                     Ok(()) => {
-                        let st = self.settings.lock().unwrap();
-                        let _ = st.save(self.mgr.data_dir());
+                        self.save_settings();
                     }
                     Err(e) => {
                         tracing::warn!("couldn't move the Filters rules into the vault: {e:#}");
@@ -2004,6 +2046,8 @@ impl Ctl {
     }
 
     async fn refresh_accounts_only(&self) {
+        let own: HashSet<String> = self.mgr.accounts().await.into_iter().map(|a| a.user_id).collect();
+        self.st.lock().unwrap().own_ids = own;
         let filter = self.st.lock().unwrap().tag_filter.clone();
         let list = self.mgr.accounts_tagged(filter.as_deref()).await;
         let tags: Vec<SharedString> = self.mgr.all_tags().await.iter().map(s).collect();
@@ -2102,12 +2146,14 @@ impl Ctl {
             .sum()
     }
 
-    /// The counts by the accounts' pictures, recounted (with the room list,
-    /// as messages come and rooms are read).
-    async fn refresh_account_counts(&self) {
-        let ids: Vec<AccountId> = self.mgr.accounts_tagged(None).await.iter().map(|a| a.id).collect();
-        let mut counts = HashMap::new();
-        for id in ids {
+    /// The counts by the accounts' pictures, recounted with the room list:
+    /// the shown account's from the list just built (`shown`), the others'
+    /// only once they've synced since they were last counted (every
+    /// account's rooms were walked again on each refresh).
+    async fn refresh_account_counts(&self, shown: Option<(AccountId, u64)>) {
+        let stale: Vec<AccountId> = std::mem::take(&mut self.st.lock().unwrap().counts_stale).into_iter().filter(|a| shown.is_none_or(|s| *a != s.0)).collect();
+        let mut counts: HashMap<String, i32> = shown.iter().map(|(a, n)| (a.to_string(), (*n).min(999) as i32)).collect();
+        for id in stale {
             counts.insert(id.to_string(), self.account_unread(id).await.min(999) as i32);
         }
         self.ui(move |_| {
@@ -2137,8 +2183,6 @@ impl Ctl {
         };
         let rooms = self.mgr.rooms(account).await;
         self.fetch_avatars(account, rooms.iter().filter_map(|r| r.avatar.clone()));
-        let c = self.clone();
-        self.spawn(async move { c.refresh_account_counts().await });
 
         let current = room.as_ref().and_then(|id| rooms.iter().find(|r| &r.room_id == id)).cloned();
         // A room being previewed isn't in the list.
@@ -2150,6 +2194,17 @@ impl Ctl {
             (st.cleared.clone(), st.fresh.clone())
         };
         let (cleared, fresh) = cleared;
+        // This account's count, as `account_unread` counts it.
+        let total: u64 = rooms
+            .iter()
+            .filter(|r| !r.invite)
+            .map(|r| {
+                let read = room.as_ref() == Some(&r.room_id) || cleared.get(&(account, r.room_id.clone())).is_some_and(|n| *n == r.unread);
+                if read { 0 } else { r.unread }
+            })
+            .sum();
+        let c = self.clone();
+        self.spawn(async move { c.refresh_account_counts(Some((account, total))).await });
         let closed = self.st.lock().unwrap().closed_spaces.clone();
         let ordered = !self.mgr.room_order(account).await.is_empty();
         let lines = spaces::tree(&rooms, &closed, &search);
@@ -2982,6 +3037,20 @@ impl Ctl {
     /// come there, and coming back drew all of it again.
     fn let_go(&self, key: &RoomKey) {
         let mut st = self.st.lock().unwrap();
+        // Decoded pictures and animations are kept only for the last few
+        // rooms left (coming back to one is instant); further back they're
+        // decoded again from the cache when the room opens. Kept for every
+        // room visited, memory grew with each one until lock.
+        st.left_rooms.retain(|k| k != key);
+        st.left_rooms.push_back(key.clone());
+        while st.left_rooms.len() > PICTURES_KEPT_FOR {
+            let Some(old) = st.left_rooms.pop_front() else { break };
+            let ids: Vec<OwnedEventId> = st.messages.get(&old).map(|l| l.iter().map(|m| m.event_id.clone()).collect()).unwrap_or_default();
+            for id in ids {
+                st.pictures.remove(&id);
+                st.animations.remove(&id);
+            }
+        }
         let Some(list) = st.messages.get_mut(key) else { return };
         if list.len() <= KEEP_PER_ROOM {
             return;
@@ -8174,7 +8243,7 @@ impl Ctl {
     fn set_notify_level(&self, level: i32) {
         let mut st = self.settings.lock().unwrap();
         st.notify_level = level.clamp(0, 3);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_notify_level(st.notify_level);
         }
@@ -8183,7 +8252,7 @@ impl Ctl {
     fn remember_volume(&self, level: i32) {
         let mut st = self.settings.lock().unwrap();
         st.volume = level.clamp(1, 100);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
     }
 
     /// The Invidious server from Settings, when one is set and makes sense.
@@ -8198,7 +8267,7 @@ impl Ctl {
         {
             let mut st = self.settings.lock().unwrap();
             st.invidious = typed.clone();
-            let _ = st.save(self.mgr.data_dir());
+            self.save_settings();
         }
         let here = ok && !typed.is_empty();
         // YouTube cards made the other way are made again the new way.
@@ -8269,7 +8338,7 @@ impl Ctl {
     fn set_link_previews(&self, mode: i32) {
         let mut st = self.settings.lock().unwrap();
         st.link_previews = mode.clamp(0, 2);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_link_previews(st.link_previews);
         }
@@ -8278,7 +8347,7 @@ impl Ctl {
     fn set_key_sharing(&self, mode: i32) {
         let mut st = self.settings.lock().unwrap();
         st.key_sharing = mode.clamp(0, 2);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         self.mgr.set_key_sharing(st.key_sharing as u8);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_key_sharing(st.key_sharing);
@@ -8293,7 +8362,7 @@ impl Ctl {
         } else {
             st.menu_hidden.remove(&mark);
         }
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             apply_menu(&u, &st.menu_hidden);
         }
@@ -8418,7 +8487,7 @@ impl Ctl {
     fn set_clear_command(&self, cmd: String) {
         let mut st = self.settings.lock().unwrap();
         st.clear_command = cmd.trim().to_owned();
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
     }
 
     async fn clear_messages(&self, n: i32) {
@@ -8453,7 +8522,7 @@ impl Ctl {
         {
             let mut st = self.settings.lock().unwrap();
             st.media_cache_mb = mb;
-            let _ = st.save(self.mgr.data_dir());
+            self.save_settings();
         }
         self.mgr.set_media_cache_limit(mb as u64 * 1024 * 1024);
         self.ui(move |u| u.global::<Prefs>().set_media_cache_mb(mb));
@@ -8482,7 +8551,7 @@ impl Ctl {
                 {
                     let mut st = self.settings.lock().unwrap();
                     st.media_in_vault = on;
-                    let _ = st.save(self.mgr.data_dir());
+                    self.save_settings();
                 }
                 self.mgr.set_media_in_vault(on);
                 self.ui(move |u| u.global::<Prefs>().set_media_in_vault(on));
@@ -8532,7 +8601,7 @@ impl Ctl {
             "encrypt" => u.always_encrypt = on,
             _ => return,
         }
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         let u = st.upload.clone();
         drop(st);
         self.ui(move |ui| show_upload_prefs(&ui.global::<Prefs>(), &u));
@@ -8541,7 +8610,7 @@ impl Ctl {
     fn set_ask_room_servers(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.ask_room_servers = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         whisker_core::media_fetch::set_ask_room_servers(on);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_ask_room_servers(on);
@@ -8551,7 +8620,7 @@ impl Ctl {
     fn set_ask_file_servers(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.ask_file_servers = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         whisker_core::media_fetch::set_ask_file_servers(on);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_ask_file_servers(on);
@@ -8561,7 +8630,7 @@ impl Ctl {
     fn set_security_notes(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.security_notes = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_security_notes(on);
         }
@@ -8570,7 +8639,7 @@ impl Ctl {
     fn set_link_posters(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.link_posters = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_link_posters(on);
         }
@@ -8584,7 +8653,7 @@ impl Ctl {
             "unify" => st.unify_writing = on,
             _ => return,
         }
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             match which {
                 "fix" => u.global::<Prefs>().set_light_fixes(on),
@@ -8596,7 +8665,7 @@ impl Ctl {
     fn set_spell_check(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.spell_check = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_spell_check(on);
             spell_marks::set_on(&u, on);
@@ -8629,7 +8698,7 @@ impl Ctl {
     fn set_large_videos(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.large_videos = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         ui::LARGE_VIDEOS.store(on, std::sync::atomic::Ordering::Relaxed);
         if let Some(u) = self.ui.upgrade() {
@@ -8646,7 +8715,7 @@ impl Ctl {
     fn set_voice_calls(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.voice_calls = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_voice_calls(on);
@@ -8662,7 +8731,7 @@ impl Ctl {
     fn set_change_voice(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.change_voice = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_change_voice(on);
@@ -8672,7 +8741,7 @@ impl Ctl {
     fn set_voice_messages(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.voice_messages = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_voice_messages(on);
         }
@@ -8738,7 +8807,7 @@ impl Ctl {
     fn set_send_reads(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.send_reads = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         self.mgr.set_reads_to_everyone(on);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_send_reads(on);
@@ -8748,7 +8817,7 @@ impl Ctl {
     fn set_send_typing(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.send_typing = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_send_typing(on);
         }
@@ -8775,7 +8844,7 @@ impl Ctl {
         };
         let accounts = self.mgr.accounts().await;
         let me = accounts.iter().find(|a| a.id == account);
-        if looking || me.is_none_or(|a| a.kind == AccountKind::Agent) || accounts.iter().any(|a| a.user_id == sender.as_str()) {
+        if looking || me.is_none_or(|a| a.kind == AccountKind::Agent) || self.st.lock().unwrap().own_ids.contains(sender.as_str()) {
             return;
         }
         // A hidden vault's rooms and people must not reach the desktop's
@@ -9003,7 +9072,7 @@ impl Ctl {
     fn set_dev_mode(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.developer_mode = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_dev_mode(on);
@@ -9015,7 +9084,7 @@ impl Ctl {
     fn set_collapse_notices(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.collapse_notices = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_collapse_notices(on);
@@ -9025,7 +9094,7 @@ impl Ctl {
     fn set_quiet_counts(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.quiet_counts = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_quiet_counts(on);
@@ -9035,7 +9104,7 @@ impl Ctl {
     fn set_boxes_on_tap(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.boxes_on_tap = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_boxes_on_tap(on);
@@ -9045,7 +9114,7 @@ impl Ctl {
     fn set_utc_times(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.utc_times = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         UTC_TIMES.store(on, std::sync::atomic::Ordering::Relaxed);
         if let Some(u) = self.ui.upgrade() {
@@ -9059,7 +9128,7 @@ impl Ctl {
     fn set_show_hidden(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.show_hidden = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_show_hidden(on);
@@ -9109,7 +9178,7 @@ impl Ctl {
     fn set_twin_keys(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.twin_keys = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_twin_keys(on);
@@ -9129,7 +9198,7 @@ impl Ctl {
     fn set_forward_as_is(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.forward_as_is = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_forward_as_is(on);
@@ -9139,7 +9208,7 @@ impl Ctl {
     fn set_forward_confirm(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.forward_confirm = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_forward_confirm(on);
@@ -9149,7 +9218,7 @@ impl Ctl {
     fn set_auto_update(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.auto_update = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_auto_update(on);
@@ -9306,7 +9375,7 @@ impl Ctl {
     fn set_typst(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.typst = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_typst(on);
@@ -9322,7 +9391,7 @@ impl Ctl {
     fn set_allow_screenshots(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.allow_screenshots = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_allow_screenshots(on);
@@ -9334,7 +9403,7 @@ impl Ctl {
     fn set_show_events(&self, on: bool) {
         let mut st = self.settings.lock().unwrap();
         st.show_events = on;
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
         drop(st);
         if let Some(u) = self.ui.upgrade() {
             u.global::<Prefs>().set_show_events(on);
@@ -9682,13 +9751,13 @@ impl Ctl {
     fn set_theme(&self, i: i32) {
         let mut st = self.settings.lock().unwrap();
         st.theme = Theme::from_index(i);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
     }
 
     fn set_auto_lock(&self, i: i32) {
         let mut st = self.settings.lock().unwrap();
         st.auto_lock_minutes = AUTO_LOCK_MINUTES.get(i as usize).copied().unwrap_or(0);
-        let _ = st.save(self.mgr.data_dir());
+        self.save_settings();
     }
 
     /// Shows settings at page `id` ("general", "account:<id>", "ai:<id>").
@@ -10371,7 +10440,16 @@ impl Ctl {
         loop {
             let ev = match rx.recv().await {
                 Ok(ev) => ev,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    // Fell behind (a big catch-up sync on several accounts):
+                    // what was skipped is fetched again, as after a gap.
+                    tracing::warn!("{n} events skipped; fetching the open room again");
+                    if let Some(key) = self.current() {
+                        self.fill_gap(key);
+                    }
+                    self.refresh_rooms().await;
+                    continue;
+                }
                 Err(_) => return,
             };
             let selected = |a: AccountId| self.st.lock().unwrap().account == Some(a);
@@ -10387,6 +10465,7 @@ impl Ctl {
                     }
                 }
                 ClientEvent::Synced { account } => {
+                    self.st.lock().unwrap().counts_stale.insert(account);
                     // Back in touch: a "can't reach" from a moment ago is over,
                     // unless it's the account being looked at that's still out.
                     let still = {
@@ -10413,6 +10492,17 @@ impl Ctl {
                         });
                     } else if selected(account) {
                         self.schedule_rooms();
+                    } else {
+                        // Another account: only its count, a few times a minute at most.
+                        let pending = std::mem::replace(&mut self.st.lock().unwrap().counts_pending, true);
+                        if !pending {
+                            let c = self.clone();
+                            self.spawn(async move {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                                c.st.lock().unwrap().counts_pending = false;
+                                c.refresh_account_counts(None).await;
+                            });
+                        }
                     }
                 }
                 ClientEvent::Message { account, room_id, event_id, sender, sender_name, sender_avatar, body, origin_server_ts, reply_to, media, thread, pills, shield, poll, is_notice, .. } => {
@@ -10425,7 +10515,7 @@ impl Ctl {
                     // New since the last sync, from someone else, in a room that
                     // isn't open: counts towards the room's badge.
                     let live = self.st.lock().unwrap().synced.contains(&account);
-                    if live && self.current().as_ref() != Some(&key) && !self.mgr.accounts().await.iter().any(|a| a.user_id == sender.as_str()) {
+                    if live && self.current().as_ref() != Some(&key) && !self.st.lock().unwrap().own_ids.contains(sender.as_str()) {
                         self.st.lock().unwrap().fresh.entry(key.clone()).or_default().insert(event_id.clone());
                     }
                     let item = HistoryItem { event_id, sender, sender_name, sender_avatar, body, ts: origin_server_ts, reply_to, media: media.map(|m| *m), edited: false, notice: false, member: None, thread: thread.clone(), pills, shield, details: Vec::new(), dev_only: false, poll, bot: is_notice };
@@ -11007,6 +11097,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
         ui: ui.as_weak(),
         st: Arc::default(),
         settings: Arc::new(Mutex::new(prefs)),
+        saving: Arc::default(),
         avatars: Arc::default(),
         avatar_tries: Arc::default(),
         loading: Arc::default(),
@@ -11432,7 +11523,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
             let mut st = c.settings.lock().unwrap();
             if st.rooms_hidden != on {
                 st.rooms_hidden = on;
-                let _ = st.save(c.mgr.data_dir());
+                c.save_settings();
             }
         });
     }
@@ -11447,7 +11538,7 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
             picker::set_choice(Some(grid));
             let mut st = c.settings.lock().unwrap();
             st.picker_grid = Some(grid);
-            let _ = st.save(c.mgr.data_dir());
+            c.save_settings();
         });
         let c = ctl.clone();
         ui.on_go_to_pinned(move |id| {

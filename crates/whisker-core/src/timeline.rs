@@ -1238,6 +1238,8 @@ pub async fn poll_event(
 /// of the event too (where older servers put it) when `unsigned` has none:
 /// without it, every name or picture change looks like a fresh join.
 pub fn state_event(raw: &matrix_sdk::ruma::serde::Raw<AnySyncTimelineEvent>) -> Option<AnySyncStateEvent> {
+    // Messages (most of what syncs) have no state key: not parsed in full.
+    raw.get_field::<serde::de::IgnoredAny>("state_key").ok().flatten()?;
     let parsed = match raw.deserialize().ok()? {
         AnySyncTimelineEvent::State(st) => st,
         AnySyncTimelineEvent::MessageLike(_) => return None,

@@ -427,6 +427,9 @@ impl AccountManager {
         };
         let keeps_media = self.keeps_media();
         let dirs: Vec<(AccountId, PathBuf, PathBuf)> = ids.iter().map(|id| (*id, self.store_dir(*id), self.cache_dir(*id))).collect();
+        // How long saving takes and how much it writes (RUST_LOG=debug), to
+        // judge whether copying whole stores needs replacing.
+        let started = std::time::Instant::now();
         let (packed, medias) = tokio::task::spawn_blocking(move || {
             let mut packed = Vec::new();
             let mut medias = Vec::new();
@@ -446,7 +449,9 @@ impl AccountManager {
             (packed, medias)
         })
         .await?;
-        {
+        let copied = started.elapsed();
+        let bytes: usize = packed.iter().map(|(_, p)| p.len()).sum::<usize>() + medias.iter().map(|(_, m)| m.len()).sum::<usize>();
+        let changed_any = {
             let mut inner = self.inner.write().await;
             let Some(ov) = inner.vaults.get_mut(vault) else { return Ok(()) };
             let mut changed = false;
@@ -476,8 +481,16 @@ impl AccountManager {
             if changed {
                 ov.version += 1;
             }
-        }
+            changed
+        };
         self.save_vault(vault).await?;
+        tracing::debug!(
+            "vault saved: {} accounts, {} KiB of stores copied in {copied:?}, {} in all {:?}",
+            ids.len(),
+            bytes / 1024,
+            if changed_any { "changed" } else { "unchanged" },
+            started.elapsed()
+        );
         for id in ids {
             let legacy = self.legacy_store_dir(id);
             if legacy.exists() && self.inner.read().await.vaults.get(vault).is_some_and(|ov| ov.attachments.contains_key(&store_key(id))) {
@@ -1537,21 +1550,23 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // notice missed and a device stays left out of every key sent
             // from here (or another app's device list stays one short) until
             // that person's devices change again. Five minutes after start,
-            // then every hour: one batched keys query. Not at start: the SDK
-            // sends it inside the sync loop, so the first sync (the room
-            // list, a room's messages) waited for everyone's devices.
+            // then every six hours: one batched keys query, for everyone in
+            // every room, so a big account's is a big request. Not at start:
+            // the SDK sends it inside the sync loop, so the first sync (the
+            // room list, a room's messages) waited for everyone's devices.
             let fresh_client = sync_client.clone();
             let _fresh = AbortOnDrop(tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(5 * 60)).await;
-                loop {
-                    if let Some(m) = fresh_client.olm_machine_for_testing().await.as_ref()
+                for hour in 0u64.. {
+                    if hour % 6 == 0
+                        && let Some(m) = fresh_client.olm_machine_for_testing().await.as_ref()
                         && let Err(e) = m.mark_all_tracked_users_as_dirty().await
                     {
                         tracing::info!("couldn't ask for device lists again: {e:#}");
                     }
                     // Devices whose published post-quantum key turned up
                     // since get the room secrets they're owed (nothing is
-                    // announced in rooms to set that off any more).
+                    // announced in rooms to set that off any more). Hourly.
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     crate::secure::catch_up_all(&fresh_client).await;
                     tokio::time::sleep(std::time::Duration::from_secs(59 * 60)).await;
@@ -1596,13 +1611,26 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                             }
                             for (room_id, update) in &resp.rooms.joined {
                                 let Some(room) = c.get_room(room_id) else { continue };
-                                // Our own join (from an invite, or back after leaving).
+                                // Joins in one pass over the events: our own (from an
+                                // invite, or back after leaving), and others'.
                                 let me = room.own_user_id();
-                                let joined = update.timeline.events.iter().any(|ev| {
+                                let mut joined = false;
+                                let mut others: Vec<matrix_sdk::ruma::OwnedUserId> = Vec::new();
+                                for ev in &update.timeline.events {
                                     use matrix_sdk::ruma::events::room::member::{MembershipChange, SyncRoomMemberEvent};
-                                    matches!(ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>(), Ok(SyncRoomMemberEvent::Original(m))
-                                        if m.state_key == me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted))
-                                });
+                                    if ev.raw().get_field::<&str>("type").ok().flatten() != Some("m.room.member") {
+                                        continue;
+                                    }
+                                    if let Ok(SyncRoomMemberEvent::Original(m)) = ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>()
+                                        && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted)
+                                    {
+                                        if m.state_key == me {
+                                            joined = true;
+                                        } else {
+                                            others.push(m.state_key);
+                                        }
+                                    }
+                                }
                                 if joined {
                                     // Those who came while we were away haven't
                                     // seen this device's post-quantum key.
@@ -1615,22 +1643,6 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                                     });
                                 }
                                 // Someone else joined: a hidden name is said again for them.
-                                let others: Vec<matrix_sdk::ruma::OwnedUserId> = update
-                                    .timeline
-                                    .events
-                                    .iter()
-                                    .filter_map(|ev| {
-                                        use matrix_sdk::ruma::events::room::member::{MembershipChange, SyncRoomMemberEvent};
-                                        match ev.raw().deserialize_as_unchecked::<SyncRoomMemberEvent>() {
-                                            Ok(SyncRoomMemberEvent::Original(m))
-                                                if m.state_key != me && matches!(m.membership_change(), MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::KnockAccepted) =>
-                                            {
-                                                Some(m.state_key.clone())
-                                            }
-                                            _ => None,
-                                        }
-                                    })
-                                    .collect();
                                 let others_joined = !others.is_empty();
                                 if others_joined {
                                     // Their published keys are looked up and handed the
@@ -2472,14 +2484,10 @@ impl AccountManager {
         // (just joined) on top.
         let order: HashMap<String, usize> = saved_order.into_iter().enumerate().map(|(i, id)| (id, i + 1)).collect();
         let place = |r: &timeline::RoomSummary| order.get(r.room_id.as_str()).copied().unwrap_or(0);
-        rooms.sort_by(|a, b| {
-            b.invite
-                .cmp(&a.invite)
-                .then_with(|| b.pinned.cmp(&a.pinned))
-                .then_with(|| place(a).cmp(&place(b)))
-                .then_with(|| b.latest.as_ref().map(|l| l.ts).cmp(&a.latest.as_ref().map(|l| l.ts)))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        // Each room's key worked out once (names lower-cased once each, not
+        // twice per comparison).
+        use std::cmp::Reverse;
+        rooms.sort_by_cached_key(|r| (Reverse(r.invite), Reverse(r.pinned), place(r), Reverse(r.latest.as_ref().map(|l| l.ts)), r.name.to_lowercase()));
         rooms
     }
 

@@ -17,6 +17,20 @@ export global Theme {
     out property <color> danger: #e5534b;
     out property <color> ok: #3fb27f;
     out property <[color]> hues: [#7b6cf6, #2f9e8f, #d9822b, #c2477e, #3d7be0, #7f8f25, #b5523b, #5a6be0];
+    // Over pictures and videos (the same in light and dark): the dark
+    // backing under buttons and captions, and shadows.
+    out property <color> scrim: #000000a0;
+    out property <color> shadow: #00000060;
+    // Text sizes, smallest first; others are one-offs.
+    out property <length> text-tiny: 10px;
+    out property <length> text-small: 11px;
+    out property <length> text-note: 12px;
+    out property <length> text-body: 13px;
+    out property <length> text-title: 18px;
+    // Corner rounding.
+    out property <length> radius-small: 6px;
+    out property <length> radius: 8px;
+    out property <length> radius-large: 10px;
 }
 
 // Helpers the Rust side provides.
@@ -286,7 +300,7 @@ export component Btn inherits Rectangle {
     // Taller under a finger, which also reaches a little past its edges.
     height: Prefs.touch ? 40px : 34px;
     min-width: label.preferred-width + 28px;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     opacity: enabled ? 1 : 0.45;
     background: primary ? (ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent)
         : danger ? (ta.has-hover ? Theme.danger.transparentize(0.75) : Theme.danger.transparentize(0.85))
@@ -295,7 +309,7 @@ export component Btn inherits Rectangle {
         text: root.text;
         color: root.primary ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
         font-weight: 600;
-        font-size: 13px;
+        font-size: Theme.text-body;
     }
     ta := TouchArea {
         y: Prefs.touch ? -4px : 0px;
@@ -345,7 +359,7 @@ export component IconBtn inherits Rectangle {
     callback clicked;
     width: size;
     height: size;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     background: active ? Theme.accent-soft : ta.has-hover ? Theme.hover : transparent;
     // ✕ is drawn too: some phones' fonts don't have it, and the button
     // showed nothing (a sticker couldn't be removed).
@@ -433,7 +447,7 @@ export component Input inherits Rectangle {
     callback special-key(KeyEvent) -> bool;
     public function take-focus() { ti.focus(); }
     height: 38px;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     clip: true;
     background: Theme.raised;
     border-width: ti.has-focus ? 1px : 0px;
@@ -499,7 +513,7 @@ export component TextBox inherits Rectangle {
     horizontal-stretch: 1;
     vertical-stretch: 0;
     height: Prefs.touch && root.grow ? max(root.box-height, ti.preferred-height + 20px) : root.box-height;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     clip: true;
     background: Theme.raised;
     border-width: ti.has-focus ? 1px : 0px;
@@ -564,7 +578,7 @@ export component Pill inherits Rectangle {
     width: max(18px, t.preferred-width + 10px);
     border-radius: 9px;
     background: quiet ? Theme.active : strong ? Theme.accent : Theme.accent-soft;
-    t := Text { text: root.text; font-size: 10px; font-weight: 700; color: root.quiet ? Theme.muted : root.strong ? Theme.on-accent : Theme.text; }
+    t := Text { text: root.text; font-size: Theme.text-tiny; font-weight: 700; color: root.quiet ? Theme.muted : root.strong ? Theme.on-accent : Theme.text; }
 }
 
 // The keyfiles for one passphrase box: what's picked, add more, forget them.
@@ -584,5 +598,5 @@ export component KeyfileRow inherits VerticalLayout {
         // Takes the focus from the passphrase box (see above).
         blur := FocusScope { width: 0; height: 0; }
     }
-    for n in root.names: Text { text: "🔑 " + n; font-size: 12px; color: Theme.text; overflow: elide; }
+    for n in root.names: Text { text: "🔑 " + n; font-size: Theme.text-note; color: Theme.text; overflow: elide; }
 }

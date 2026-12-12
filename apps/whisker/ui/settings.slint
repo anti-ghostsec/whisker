@@ -154,7 +154,7 @@ component Card inherits Rectangle {
         padding: 16px;
         spacing: 10px;
         Text { text: root.title; font-size: 15px; font-weight: 800; color: Theme.text; }
-        if root.subtitle != "": Text { text: root.subtitle; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+        if root.subtitle != "": Text { text: root.subtitle; wrap: word-wrap; color: Theme.muted; font-size: Theme.text-note; }
         @children
     }
 }
@@ -163,9 +163,9 @@ component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
     spacing: 4px;
-    Text { text: root.label; font-size: 12px; font-weight: 600; color: Theme.muted; }
+    Text { text: root.label; font-size: Theme.text-note; font-weight: 600; color: Theme.muted; }
     @children
-    if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+    if root.hint != "": Text { text: root.hint; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
 }
 
 component Toggle inherits HorizontalLayout {
@@ -177,21 +177,9 @@ component Toggle inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         Text { text: root.text; wrap: word-wrap; color: Theme.text; }
-        if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
     }
     Switch { checked <=> root.checked; }
-}
-
-// A switch showing `checked` even after it was flipped by hand (a flip
-// would otherwise cut it loose, and the next account's page showed it).
-component StyleSwitch inherits HorizontalLayout {
-    in property <string> text;
-    in property <bool> checked;
-    callback toggled(bool);
-    spacing: 8px;
-    Text { text: root.text; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
-    sw := Switch { checked: root.checked; toggled => { root.toggled(self.checked); } }
-    changed checked => { sw.checked = root.checked; }
 }
 
 // A pick from a list, likewise always showing `index`.
@@ -235,11 +223,13 @@ component Number inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         Text { text: root.text; wrap: word-wrap; color: Theme.text; }
-        if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
     }
     SpinBox { width: 130px; value <=> root.value; minimum: root.minimum; maximum: root.maximum; }
 }
 
+// A switch that always shows `checked`, even after a flip by hand cut it
+// loose (otherwise the next account's page showed the old flip).
 component UpSwitch inherits HorizontalLayout {
     in property <string> text;
     in property <string> hint;
@@ -250,7 +240,7 @@ component UpSwitch inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         Text { text: root.text; wrap: word-wrap; color: Theme.text; }
-        if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
     }
     sw := Switch { checked: root.checked; toggled => { root.toggled(self.checked); } }
     // Shows `checked` even after a flip by hand cut the switch loose.
@@ -268,7 +258,7 @@ component UpNumber inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         Text { text: root.text; wrap: word-wrap; color: Theme.text; }
-        if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
     }
     SpinBox { width: 130px; value: root.value; minimum: root.minimum; maximum: 100; edited(v) => { root.edited(v); } }
 }
@@ -278,7 +268,7 @@ component NavRow inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     height: item.section == "" ? 40px : 48px;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: selected ? Theme.active : ta.has-hover ? Theme.hover : transparent;
     HorizontalLayout {
         padding-left: 8px;
@@ -296,20 +286,10 @@ component NavRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Text { text: root.item.title; color: Theme.text; font-weight: 600; overflow: elide; }
-            if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.muted; font-size: 11px; overflow: elide; }
+            if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
         }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-}
-
-component MenuToggle inherits HorizontalLayout {
-    in property <string> key;
-    in property <string> label;
-    in property <bool> checked;
-    callback changed(string, bool);
-    spacing: 8px;
-    Text { text: root.label; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-    Switch { checked: root.checked; toggled => { root.changed(root.key, self.checked); } }
 }
 
 component TabStrip inherits HorizontalLayout {
@@ -319,13 +299,13 @@ component TabStrip inherits HorizontalLayout {
     for t in root.tabs: Rectangle {
         height: 34px;
         horizontal-stretch: 1;
-        border-radius: 8px;
+        border-radius: Theme.radius;
         background: t.id == root.current ? Theme.active : ta.has-hover ? Theme.hover : transparent;
         Text {
             text: t.label;
             color: t.id == root.current ? Theme.text : Theme.muted;
             font-weight: t.id == root.current ? 700 : 500;
-            font-size: 13px;
+            font-size: Theme.text-body;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
@@ -348,7 +328,7 @@ component KindChip inherits Rectangle {
     chip-text := Text {
         text: (root.on ? "✓ " : "") + root.label;
         color: root.on ? Theme.text : Theme.muted;
-        font-size: 12px;
+        font-size: Theme.text-note;
         vertical-alignment: center;
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
@@ -429,7 +409,7 @@ component GeneralPage inherits VerticalLayout {
         if Filters.blocked.length == 0: Text {
             text: Filters.blocked-loaded ? "Nobody blocked." : "Looking…";
             color: Theme.muted;
-            font-size: 13px;
+            font-size: Theme.text-body;
         }
         for b in Filters.blocked: HorizontalLayout {
             spacing: 8px;
@@ -437,7 +417,7 @@ component GeneralPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
                 Text { text: b.user; color: Theme.text; overflow: elide; }
-                Text { text: "on " + b.account-name; color: Theme.muted; font-size: 11px; overflow: elide; }
+                Text { text: "on " + b.account-name; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
             }
             VerticalLayout { alignment: center; Btn { text: "Unblock"; clicked => { Filters.unblock(b.account, b.user); } } }
         }
@@ -511,7 +491,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Show room events"; color: Theme.text; }
                 Text {
                     text: "Joins, leaves, invites, kicks and bans, name, description and picture changes, permission changes and the like, as small grey lines between messages.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -527,7 +507,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Show hidden events"; color: Theme.text; }
                 Text {
                     text: "Events other apps don't show: made-up event types and messages that don't read as messages. They can carry text no one else sees; with this on they show up as messages marked \"Hidden event\". To send one, start a message with /hidden.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -543,7 +523,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Collapse bot notices"; color: Theme.text; }
                 Text {
                     text: "Notices (what bots and servers post, as m.notice) are always shown smaller and dimmer than people's messages. With this on they're folded to their first line: click one to read it all.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -559,7 +539,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Checkboxes only on a tapped message"; color: Theme.text; }
                 Text {
                     text: "The boxes for ticking messages (to delete, save or share several at once) are hidden. Tap a message and its box shows for a few seconds; tap another and it moves there. Boxes you tick stay.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -575,7 +555,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Count unread in quiet rooms"; color: Theme.text; }
                 Text {
                     text: "Rooms that don't notify you (muted, or only for mentions) show how many messages you haven't read, in grey. Messages that notify are counted in colour either way.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -591,7 +571,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Typst"; color: Theme.text; }
                 Text {
                     text: "Maths and small typeset documents. Start a message with /typst to send what follows typeset, as a picture everyone can see (the text goes with it for apps that can't show pictures). Typst code blocks (```typst) in messages are shown typeset too. Nothing a document names is read or fetched: no files, no packages, not even the date.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -607,7 +587,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Show times in UTC"; color: Theme.text; }
                 Text {
                     text: "Message times, days and the room list use UTC instead of your time zone (on by default), so a screenshot doesn't show where you are. Others never see your time zone either way.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -624,7 +604,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Allow screenshots"; color: Theme.text; }
                 Text {
                     text: "Off, screenshots and screen recordings of Whisker come out blank, and the recent-apps list shows no picture of your chats. Turn it on when you want to screenshot something; anything you capture can then end up in your gallery or cloud backups.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -642,7 +622,7 @@ component GeneralPage inherits VerticalLayout {
                 Text {
                     text: (FileApps.chosen == 0 ? "Any app. " : FileApps.chosen == 1 ? "1 app. " : FileApps.chosen + " apps. ")
                         + "Share and Open offer only these apps, never people or chats. A file goes to the app straight from Whisker's memory, never through the phone's storage.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             VerticalLayout { alignment: center; Btn { text: "Choose…"; clicked => { FileApps.choose(); } } }
@@ -655,7 +635,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Developer mode"; color: Theme.text; }
                 Text {
                     text: "Room events show exactly what they changed (each permission, each person's level, old → new), and events Whisker has no words for show by their type. Turns on room events too. Hidden events stay hidden unless Show hidden events is on.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -683,7 +663,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Let others see when I'm typing"; color: Theme.text; }
                 Text {
                     text: "Others' typing always shows. Off by default: the server and everyone in the room learn when you're active.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -699,7 +679,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Let others see what I've read"; color: Theme.text; }
                 Text {
                     text: "Read receipts for everyone, in every room. Off by default: your server and your other devices still know what you've read, nobody else does. A person's profile can turn them on for just them.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -715,7 +695,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Voice messages"; color: Theme.text; }
                 Text {
                     text: "A microphone button where Send is while the message box is empty: tap it to record, then Send (or the bin to throw it away). Others' voice messages always play.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -731,7 +711,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Voice calls"; color: Theme.text; }
                 Text {
                     text: "A Call button in chats between two people, and ringing when the other person calls (Whisker, or Element's older apps; not Element X). The sound only ever goes through your server's relay, so neither of you learns the other's address on the internet: with no relay, there's no call. Accounts behind a proxy don't call, since a call's sound can't go through it. Use headphones, or the other person may hear an echo.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -747,7 +727,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Change my voice in calls"; color: Theme.text; }
                 Text {
                     text: "Your voice is made deeper or higher before it leaves this device, by a different amount each call. It disguises you from the person listening; it isn't proof against someone comparing recordings closely.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -763,7 +743,7 @@ component GeneralPage inherits VerticalLayout {
             }
             Text {
                 text: Prefs.relay-check != "" ? Prefs.relay-check : "Makes a short test call on this device, through each account's server relay, and says whether sound gets through.";
-                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
             }
         }
         HorizontalLayout {
@@ -774,7 +754,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Larger videos"; color: Theme.text; }
                 Text {
                     text: "Videos get up to twice the space in the chat (as wide as the chat allows), before and while they play.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -790,7 +770,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Underline spelling mistakes"; color: Theme.text; }
                 Text {
                     text: "A red line goes under words that aren't in the dictionary once you stop typing. Right-click one (on a computer) for suggestions, or to add it to your dictionary (kept in your vault).";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -806,7 +786,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Fix plain typos when sending"; color: Theme.text; }
                 Text {
                     text: "Only typos that can mean one thing: teh → the, dont → don't, that''s → that's. Done as the message goes out; code, links and names are left alone.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -822,7 +802,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Write like everyone else"; color: Theme.text; }
                 Text {
                     text: "Makes your messages harder to tell apart by how they're written: words that hint where you're from or how you type are sent in one plain form (y'all → you all, colour → color, gonna → going to, !!! → !, hahaha / jajaja / kkkk → haha, sooo → so, =) → :)), curly quotes and dashes become plain ones, sentences start with a capital and the last full stop is left off. Playful words like OwO stay as they are. Done quietly as the message goes out.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -838,7 +818,7 @@ component GeneralPage inherits VerticalLayout {
                 ww := TextBox {
                     text: Prefs.writing-words;
                     box-height: 96px;
-                    font-size: 13px;
+                    font-size: Theme.text-body;
                     placeholder-text: "whatcha = what are you";
                 }
                 HorizontalLayout {
@@ -869,7 +849,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Preview frames for video links"; color: Theme.text; }
                 Text {
                     text: "Sending a video's link (mxc://…) uploads one small still from it, so other apps show a picture instead of a blank box. The video itself is never uploaded again.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -885,7 +865,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Security notes"; color: Theme.text; }
                 Text {
                     text: "A quiet line at the top of a room whose encryption rests on elliptic curves alone (every Matrix room without Whisker's post-quantum lock).";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -901,7 +881,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Ask a file's own server"; color: Theme.text; }
                 Text {
                     text: "When your server can't get an image or file from another server, ask that server for it directly. Fixes some pictures that won't load, but that server then sees your IP address (unless the account uses a proxy) and which file you opened. Your login is never sent to it. Also lets you browse a server's public rooms when your own server can't list them.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -917,7 +897,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Ask other servers in the room for copies"; color: Theme.text; }
                 Text {
                     text: "When nobody can give an image or file (often because its server shut down), ask up to 4 other servers in the room for the copy they keep. Brings back some lost pictures, but each server asked sees your IP address (unless the account uses a proxy) and which file you wanted. Your login is never sent to them.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -987,7 +967,7 @@ component GeneralPage inherits VerticalLayout {
     if root.tab == "general": Card {
         title: "Updates";
         subtitle: "Whisker " + Prefs.app-version + ". Looking for a newer one asks GitHub, which then sees your address (or your proxy's, if one of your accounts uses one) and nothing else. Only an update signed with Whisker's own key is ever installed.";
-        if Prefs.update-status != "": Text { text: Prefs.update-status; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+        if Prefs.update-status != "": Text { text: Prefs.update-status; font-size: Theme.text-note; color: Theme.text; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
@@ -997,8 +977,8 @@ component GeneralPage inherits VerticalLayout {
         }
         if Prefs.update-notes != "": VerticalLayout {
             spacing: 4px;
-            Text { text: Prefs.update-notes-title; font-size: 10px; font-weight: 800; color: Theme.muted; }
-            Text { text: Prefs.update-notes; font-size: 12px; color: Theme.text; wrap: word-wrap; }
+            Text { text: Prefs.update-notes-title; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
+            Text { text: Prefs.update-notes; font-size: Theme.text-note; color: Theme.text; wrap: word-wrap; }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -1008,7 +988,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Update automatically"; color: Theme.text; }
                 Text {
                     text: Prefs.touch ? "Looks once a day and tells you when there's a newer Whisker. Android asks before installing it." : "Looks once a day and installs a newer Whisker by itself; it's used from the next time Whisker starts.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -1020,7 +1000,7 @@ component GeneralPage inherits VerticalLayout {
     if root.tab == "media": Card {
         title: "Media cache";
         subtitle: "Pictures and videos you've already opened are kept so they show again without downloading. By default Whisker keeps them in memory (encrypted) while it's unlocked and throws them away when it locks: nothing is written to disk. A bigger cache uses more memory.";
-        Text { text: "Used: " + (Prefs.media-cache-used == "" ? "…" : Prefs.media-cache-used) + " / " + Prefs.media-cache-mb + " MB"; color: Theme.text; font-size: 13px; }
+        Text { text: "Used: " + (Prefs.media-cache-used == "" ? "…" : Prefs.media-cache-used) + " / " + Prefs.media-cache-mb + " MB"; color: Theme.text; font-size: Theme.text-body; }
         Field {
             label: "Maximum size per account (MB)";
             HorizontalLayout {
@@ -1039,7 +1019,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Keep it in the vault"; color: Theme.text; }
                 Text {
                     text: "Saves the cache, encrypted, inside your vault when it locks, so pictures show at once after you unlock instead of downloading again.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -1049,16 +1029,16 @@ component GeneralPage inherits VerticalLayout {
         }
         if Prefs.media-in-vault: Rectangle {
             background: Theme.danger.transparentize(0.88);
-            border-radius: 8px;
+            border-radius: Theme.radius;
             border-width: 1px;
             border-color: Theme.danger.transparentize(0.5);
             VerticalLayout {
                 padding: 10px;
                 spacing: 4px;
-                Text { text: "⚠ What this gives away"; color: Theme.danger; font-weight: 700; font-size: 12px; }
+                Text { text: "⚠ What this gives away"; color: Theme.danger; font-weight: 700; font-size: Theme.text-note; }
                 Text {
                     text: "• Your vault file grows by up to the cache size per account. Decoy vaults are never bigger than 16 MB, so someone with your device could tell a vault that big is a real one, and roughly how much you've viewed.\n• Anyone with your passphrase can see the pictures and videos you've opened, which may include ones later deleted from the room.\n• Locking, and saving while unlocked, take longer and use more memory (the copy is held in memory too).\n• Turning this off removes the copy at the vault's next save.";
-                    color: Theme.text; font-size: 11px; wrap: word-wrap;
+                    color: Theme.text; font-size: Theme.text-small; wrap: word-wrap;
                 }
             }
         }
@@ -1078,32 +1058,32 @@ component GeneralPage inherits VerticalLayout {
         GridLayout {
             spacing: 8px;
             Row {
-                MenuToggle { key: "react"; label: "React"; checked: Prefs.menu-react; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "reply"; label: "Reply"; checked: Prefs.menu-reply; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "React"; checked: Prefs.menu-react; toggled(b) => { root.set-menu-entry("react", b); } }
+                UpSwitch { text: "Reply"; checked: Prefs.menu-reply; toggled(b) => { root.set-menu-entry("reply", b); } }
             }
             Row {
-                MenuToggle { key: "thread"; label: "Reply in thread"; checked: Prefs.menu-thread; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "forward"; label: "Forward…"; checked: Prefs.menu-forward; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Reply in thread"; checked: Prefs.menu-thread; toggled(b) => { root.set-menu-entry("thread", b); } }
+                UpSwitch { text: "Forward…"; checked: Prefs.menu-forward; toggled(b) => { root.set-menu-entry("forward", b); } }
             }
             Row {
-                MenuToggle { key: "quote"; label: "Quote"; checked: Prefs.menu-quote; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "copy"; label: "Copy whole message"; checked: Prefs.menu-copy; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Quote"; checked: Prefs.menu-quote; toggled(b) => { root.set-menu-entry("quote", b); } }
+                UpSwitch { text: "Copy whole message"; checked: Prefs.menu-copy; toggled(b) => { root.set-menu-entry("copy", b); } }
             }
             Row {
-                MenuToggle { key: "open-media"; label: "Play / Open image"; checked: Prefs.menu-open-media; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "open-links"; label: "Open links"; checked: Prefs.menu-open-links; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Play / Open image"; checked: Prefs.menu-open-media; toggled(b) => { root.set-menu-entry("open-media", b); } }
+                UpSwitch { text: "Open links"; checked: Prefs.menu-open-links; toggled(b) => { root.set-menu-entry("open-links", b); } }
             }
             Row {
-                MenuToggle { key: "copy-link"; label: "Copy link to message"; checked: Prefs.menu-copy-link; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "profile"; label: "View profile"; checked: Prefs.menu-profile; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Copy link to message"; checked: Prefs.menu-copy-link; toggled(b) => { root.set-menu-entry("copy-link", b); } }
+                UpSwitch { text: "View profile"; checked: Prefs.menu-profile; toggled(b) => { root.set-menu-entry("profile", b); } }
             }
             Row {
-                MenuToggle { key: "copy-id"; label: "Copy user id"; checked: Prefs.menu-copy-id; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "source"; label: "Show source"; checked: Prefs.menu-source; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Copy user id"; checked: Prefs.menu-copy-id; toggled(b) => { root.set-menu-entry("copy-id", b); } }
+                UpSwitch { text: "Show source"; checked: Prefs.menu-source; toggled(b) => { root.set-menu-entry("source", b); } }
             }
             Row {
-                MenuToggle { key: "copy-file"; label: "Copy file link"; checked: Prefs.menu-copy-file; changed(k, b) => { root.set-menu-entry(k, b); } }
-                MenuToggle { key: "block"; label: "Block (sender)"; checked: Prefs.menu-block; changed(k, b) => { root.set-menu-entry(k, b); } }
+                UpSwitch { text: "Copy file link"; checked: Prefs.menu-copy-file; toggled(b) => { root.set-menu-entry("copy-file", b); } }
+                UpSwitch { text: "Block (sender)"; checked: Prefs.menu-block; toggled(b) => { root.set-menu-entry("block", b); } }
             }
         }
     }
@@ -1128,7 +1108,7 @@ component GeneralPage inherits VerticalLayout {
             KeyfileRow { slot: "new"; names: Keyfiles.new; }
             Text {
                 text: "Keyfiles (optional, like VeraCrypt's): any files, all needed to unlock, in any order. Only their first megabyte counts, and they mustn't change. Lose one and the vault can't be opened, so keep copies. With keyfiles the passphrase may be left empty.";
-                wrap: word-wrap; font-size: 11px; color: Theme.muted;
+                wrap: word-wrap; font-size: Theme.text-small; color: Theme.muted;
             }
         }
         HorizontalLayout {
@@ -1161,7 +1141,7 @@ component GeneralPage inherits VerticalLayout {
         if hidden-card.confirm-delete: Text {
             text: "Deletes the hidden vault this passphrase opens (unlocked or not), for good: its accounts are signed out, here and on their servers, and its file is overwritten with random bytes, so it looks like the decoys beside it and nothing opens it again. Accounts themselves stay on their servers. Write down any recovery keys you need first. Your main vault can't be deleted here.";
             wrap: word-wrap;
-            font-size: 12px;
+            font-size: Theme.text-note;
             color: Theme.danger;
         }
         if hidden-card.confirm-delete: HorizontalLayout {
@@ -1184,7 +1164,7 @@ component GeneralPage inherits VerticalLayout {
             text: "A hidden vault can't be deleted without its passphrase: nothing tells it apart from the decoys beside it. What can be done is to destroy every vault that isn't open now, decoys included (they're made again). First unlock every hidden vault you want to keep, above: any that isn't unlocked when you go on is destroyed too, for good. Accounts in the destroyed vaults can't be signed out (their keys go with them): their sessions stay listed on their servers, unusable, until you remove them from another session's list. "
                 + (Prefs.hidden-vaults == 0 ? "No hidden vault is unlocked now, so only your main vault stays." : Prefs.hidden-vaults == 1 ? "1 hidden vault is unlocked now and stays, with your main vault." : Prefs.hidden-vaults + " hidden vaults are unlocked now and stay, with your main vault.");
             wrap: word-wrap;
-            font-size: 12px;
+            font-size: Theme.text-note;
             color: Theme.danger;
         }
         if hidden-card.confirm-wipe: HorizontalLayout {
@@ -1199,7 +1179,7 @@ component GeneralPage inherits VerticalLayout {
             text: (Prefs.hidden-vaults == 1 ? "A hidden vault is unlocked." : Prefs.hidden-vaults + " hidden vaults are unlocked.")
                 + " To put accounts you already have in it, open the account on the left and pick it under Vault. Locking hides its accounts again; the rest stay signed in.";
             wrap: word-wrap;
-            font-size: 12px;
+            font-size: Theme.text-note;
             color: Theme.muted;
         }
         if Prefs.hidden-vaults > 0: HorizontalLayout {
@@ -1209,7 +1189,7 @@ component GeneralPage inherits VerticalLayout {
     }
     if root.tab == "privacy": Card {
         title: "Privacy & encryption";
-        Text { text: root.encryption-summary; wrap: word-wrap; font-size: 12px; color: Theme.text; }
+        Text { text: root.encryption-summary; wrap: word-wrap; font-size: Theme.text-note; color: Theme.text; }
         Field {
             label: "Who can read what you send";
             hint: "Every device: also devices no one has signed for, which a server could add to someone's account to read along. Signed devices (recommended): only devices their owner has signed; people with no published identity can't read new messages. Verified only: just devices you've verified. Takes effect from the next unlock.";
@@ -1227,7 +1207,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Forward encrypted files without copying"; color: Theme.text; }
                 Text {
                     text: "Off: an encrypted file you forward is downloaded and uploaded again with a new key, so nothing ties the two rooms' copies together; a big file takes a long time. On: forwarding as the same account into an encrypted room sends the same file and key, at once, as other apps do; someone who is in both rooms can then tell it's the same file. Either way, forwarding as another account makes a new copy, and an encrypted file never goes into a room that isn't encrypted.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -1243,7 +1223,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Ask before forwarding"; color: Theme.text; }
                 Text {
                     text: "Forwarding a message, or sharing something into Whisker, asks \"Send here?\" for the room you picked before it goes, so a mistapped room doesn't get it.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -1259,7 +1239,7 @@ component GeneralPage inherits VerticalLayout {
                 Text { text: "Share room keys between twin accounts"; color: Theme.text; }
                 Text {
                     text: "For an account with the same name on two servers (a main account and its backup), both signed in here in the same vault. On: each copies the other's keys for the rooms both are in, on this device only (nothing is sent to a server), so the backup can read what was said before it first signed in. Its server-side key backup, if it has one, then keeps them too. Accounts in different vaults are never paired.";
-                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                 }
             }
             Switch {
@@ -1283,7 +1263,7 @@ component DeviceView inherits VerticalLayout {
     }
     Text {
         text: root.item.id + (root.item.seen != "" ? "  ·  last seen " + root.item.seen : "");
-        color: Theme.muted; font-size: 11px; wrap: char-wrap;
+        color: Theme.muted; font-size: Theme.text-small; wrap: char-wrap;
     }
     if !root.renaming && !root.removing: HorizontalLayout {
         alignment: start;
@@ -1307,7 +1287,7 @@ component DeviceView inherits VerticalLayout {
     }
     if root.removing: VerticalLayout {
         spacing: 6px;
-        Text { text: "Signs that session out on the server. Your account password:"; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        Text { text: "Signs that session out on the server. Your account password:"; color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
             pw := Input {
@@ -1425,11 +1405,11 @@ component AccountPage inherits VerticalLayout {
         }
         if root.account.style-mode == 1: Text {
             text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         if root.account.style-mode != 2: Text {
             text: "Pick \"In a style of its own\" for its own words and habits. Your own rules below work in every mode.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         HorizontalLayout {
             alignment: start;
@@ -1444,7 +1424,7 @@ component AccountPage inherits VerticalLayout {
         }
         Text {
             text: "A template sets this account's words and habits, and puts its slang in Your own rules (between its # lines). Change any of it after.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
     }
     if root.tab == "writing" && root.account.style-mode == 2: Card {
@@ -1460,18 +1440,18 @@ component AccountPage inherits VerticalLayout {
     if root.tab == "writing" && root.account.style-mode == 2: Card {
         title: "Habits";
         subtitle: "Capitals, punctuation and smileys.";
-        StyleSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Writes everything in lowercase, i too"; checked: root.account.style-all-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "all-lower\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Doubles ! and ? (great!! really??)"; checked: root.account.style-loud; toggled(b) => { root.profile-edit("writing", root.account.id, "loud\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Leaves the ? off the end"; checked: root.account.style-no-question; toggled(b) => { root.profile-edit("writing", root.account.id, "no-question\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Furry faces (:3, ;3, xD)"; checked: root.account.style-furry; toggled(b) => { root.profile-edit("writing", root.account.id, "furry\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
-        StyleSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Writes everything in lowercase, i too"; checked: root.account.style-all-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "all-lower\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Doubles ! and ? (great!! really??)"; checked: root.account.style-loud; toggled(b) => { root.profile-edit("writing", root.account.id, "loud\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Leaves the ? off the end"; checked: root.account.style-no-question; toggled(b) => { root.profile-edit("writing", root.account.id, "no-question\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Furry faces (:3, ;3, xD)"; checked: root.account.style-furry; toggled(b) => { root.profile-edit("writing", root.account.id, "furry\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
     }
     if root.tab == "writing": Card {
         title: "Your own rules";
@@ -1483,7 +1463,7 @@ component AccountPage inherits VerticalLayout {
                 text <=> root.rules-text;
                 box-height: 150px;
                 vertical-stretch: 0;
-                font-size: 12px;
+                font-size: Theme.text-note;
                 placeholder-text: "One rule per line";
             }
         }
@@ -1498,10 +1478,10 @@ component AccountPage inherits VerticalLayout {
         title: "Try it";
         subtitle: "Type anything to see how this account would send it. Saved rules and picks only.";
         Input { text <=> root.try-text; placeholder: "Type a message"; }
-        Text { text: "Sent as"; font-size: 12px; font-weight: 600; color: Theme.muted; }
+        Text { text: "Sent as"; font-size: Theme.text-note; font-weight: 600; color: Theme.muted; }
         Rectangle {
             background: Theme.panel;
-            border-radius: 8px;
+            border-radius: Theme.radius;
             min-height: 40px;
             HorizontalLayout {
                 padding: 10px;
@@ -1523,12 +1503,12 @@ component AccountPage inherits VerticalLayout {
             spacing: 12px;
             if root.account.session-verified == 2: Text { text: "✓ This session is verified"; color: Theme.ok; font-weight: 700; vertical-alignment: center; }
             if root.account.session-verified == 1: Text { text: "⚠ This session isn't verified yet"; color: Theme.danger; font-weight: 700; vertical-alignment: center; }
-            if root.account.session-id != "": Text { text: "Session " + root.account.session-id; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+            if root.account.session-id != "": Text { text: "Session " + root.account.session-id; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
         }
         if root.account.session-verified == 1 && root.account.has-identity: VerticalLayout {
             spacing: 8px;
             HorizontalLayout { alignment: start; Btn { text: "Verify with another session"; clicked => { root.profile-edit("verify-self", root.account.id, ""); } } }
-            Text { text: "No other session? Enter your recovery key under \"Read older encrypted messages\" below: that verifies this session too."; wrap: word-wrap; font-size: 12px; color: Theme.muted; }
+            Text { text: "No other session? Enter your recovery key under \"Read older encrypted messages\" below: that verifies this session too."; wrap: word-wrap; font-size: Theme.text-note; color: Theme.muted; }
         }
         if root.account.session-verified == 1 && !root.account.has-identity: VerticalLayout {
             spacing: 8px;
@@ -1547,7 +1527,7 @@ component AccountPage inherits VerticalLayout {
                 Input { horizontal-stretch: 1; text: root.account.recovery-key; read-only: true; }
                 Btn { text: "Copy"; clicked => { root.copy-secret(root.account.recovery-key); } }
             }
-            Text { text: "Copied keys are cleared from the clipboard after 45 seconds."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+            Text { text: "Copied keys are cleared from the clipboard after 45 seconds."; color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; }
         }
         if root.account.recovery-key == "" && root.account.recovery-on: HorizontalLayout {
             alignment: start;
@@ -1557,7 +1537,7 @@ component AccountPage inherits VerticalLayout {
         }
         if root.account.recovery-key == "": Text {
             text: "Lost it, or kept one from before a reset (that one doesn't work)? Make a new one here: the old one stops working.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         if root.account.recovery-key == "" && !root.account.recovery-on: HorizontalLayout {
             alignment: start;
@@ -1573,7 +1553,7 @@ component AccountPage inherits VerticalLayout {
     if root.tab == "security": Card {
         title: "Sessions";
         subtitle: "Every place this account is signed in. A session's name can be seen by your server and by people you share rooms with, so Whisker names its own \"Unnamed session\", which many apps' sessions are called, and doesn't give away which app you use.";
-        if root.devices-status != "": Text { text: root.devices-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        if root.devices-status != "": Text { text: root.devices-status; color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap; }
         for d[i] in root.devices: VerticalLayout {
             spacing: 10px;
             if i > 0: Rectangle { height: 1px; background: Theme.border; }
@@ -1653,7 +1633,7 @@ component ModelPicker inherits Rectangle {
     callback search(string);
     callback picked(string);
     height: 38px;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     background: pta.has-hover ? Theme.hover : Theme.raised;
     border-width: 1px;
     border-color: Theme.border;
@@ -1679,7 +1659,7 @@ component ModelPicker inherits Rectangle {
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.panel;
-            border-radius: 10px;
+            border-radius: Theme.radius-large;
             border-width: 1px;
             border-color: Theme.border;
             drop-shadow-blur: 12px;
@@ -1701,24 +1681,24 @@ component ModelPicker inherits Rectangle {
                 }
                 if root.none-text != "": Rectangle {
                     height: 32px;
-                    border-radius: 6px;
+                    border-radius: Theme.radius-small;
                     background: nta.has-hover ? Theme.hover : transparent;
-                    Text { x: 10px; text: root.none-text; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                    Text { x: 10px; text: root.none-text; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; }
                     nta := TouchArea { mouse-cursor: pointer; clicked => { root.value = ""; root.picked(""); popup.close(); } }
                 }
-                if root.models.length == 0: Text { text: root.empty-text; color: Theme.muted; font-size: 12px; wrap: word-wrap; height: 32px; vertical-alignment: center; }
+                if root.models.length == 0: Text { text: root.empty-text; color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap; height: 32px; vertical-alignment: center; }
                 if root.models.length > 0: ListView {
                     vertical-stretch: 1;
                     for name in root.models: Rectangle {
                         height: 32px;
-                        border-radius: 6px;
+                        border-radius: Theme.radius-small;
                         background: name == root.value ? Theme.accent-soft : mta.has-hover ? Theme.hover : transparent;
                         Text {
                             x: 10px;
                             width: parent.width - 20px;
                             text: name;
                             color: name == root.value ? Theme.accent : Theme.text;
-                            font-size: 13px;
+                            font-size: Theme.text-body;
                             overflow: elide;
                             vertical-alignment: center;
                         }
@@ -1891,7 +1871,7 @@ component AgentPage inherits VerticalLayout {
                 alignment: start;
                 Text {
                     text: "Recommended: " + root.default-model;
-                    font-size: 11px; color: Theme.muted; vertical-alignment: center;
+                    font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center;
                 }
                 Btn { text: "Use it"; clicked => { root.a-model = root.default-model; } }
             }
@@ -1901,7 +1881,7 @@ component AgentPage inherits VerticalLayout {
         Toggle { text: "Let the AI see pictures posted in the room"; checked <=> root.a-see-images; }
         Text {
             text: "Sends recent pictures (shrunk) to the AI service with each reply, and a picture someone replies to.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         if root.a-see-images: Field {
             label: "Picture model";
@@ -1924,7 +1904,7 @@ component AgentPage inherits VerticalLayout {
                 alignment: start;
                 Text {
                     text: "Recommended: " + root.default-image-model;
-                    font-size: 11px; color: Theme.muted; vertical-alignment: center;
+                    font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center;
                 }
                 Btn { text: "Use it"; clicked => { root.a-image-model = root.default-image-model; } }
             }
@@ -1932,7 +1912,7 @@ component AgentPage inherits VerticalLayout {
         Toggle { text: "Let the AI read links, web pages and GitHub repositories"; checked <=> root.a-web; }
         Text {
             text: "Fetches go out from this device (through the account's proxy, if it has one), only to public addresses, and only to links posted in the chat or to the sites below. After reading the web, the AI can't use moderation tools until the next message.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         if root.a-web: Field {
             label: "Sites it may read anything from";
@@ -1941,14 +1921,14 @@ component AgentPage inherits VerticalLayout {
         }
         Text {
             text: "Venice only (api.venice.ai). Both stay off unless you turn them on.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
         Toggle { text: "Venice: add Venice's own system prompt"; checked <=> root.a-venice-prompt; }
         Toggle { text: "Venice: web search (sends chat messages to a third-party search engine)"; checked <=> root.a-venice-search; }
         Field {
             label: "Extra request settings (JSON, optional)";
             hint: "Merged into every request, for whatever this API supports, e.g. {\"temperature\": 0.7}";
-            TextBox { text <=> root.a-extra; box-height: 60px; font-size: 12px; }
+            TextBox { text <=> root.a-extra; box-height: 60px; font-size: Theme.text-note; }
         }
     }
 
@@ -1962,7 +1942,7 @@ component AgentPage inherits VerticalLayout {
             if root.card-picture.width > 0: Rectangle {
                 width: 96px;
                 height: 128px;
-                border-radius: 10px;
+                border-radius: Theme.radius-large;
                 clip: true;
                 background: Theme.raised;
                 Image { source: root.card-picture; width: parent.width; height: parent.height; image-fit: cover; }
@@ -1970,10 +1950,10 @@ component AgentPage inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 spacing: 4px;
-                Text { text: root.c-name; font-size: 18px; font-weight: 800; color: Theme.text; wrap: word-wrap; }
-                if root.c-creator != "": Text { text: "by " + root.c-creator; font-size: 12px; color: Theme.muted; }
-                if root.c-tags != "": Text { text: root.c-tags; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
-                if root.agent.card-lore != "": Text { text: root.agent.card-lore; font-size: 11px; color: Theme.muted; }
+                Text { text: root.c-name; font-size: Theme.text-title; font-weight: 800; color: Theme.text; wrap: word-wrap; }
+                if root.c-creator != "": Text { text: "by " + root.c-creator; font-size: Theme.text-note; color: Theme.muted; }
+                if root.c-tags != "": Text { text: root.c-tags; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
+                if root.agent.card-lore != "": Text { text: root.agent.card-lore; font-size: Theme.text-small; color: Theme.muted; }
             }
         }
         HorizontalLayout {
@@ -2060,7 +2040,7 @@ component AgentPage inherits VerticalLayout {
 
     if root.test-status != "": Rectangle {
         background: Theme.raised;
-        border-radius: 10px;
+        border-radius: Theme.radius-large;
         HorizontalLayout { padding: 12px; Text { text: root.test-status; wrap: word-wrap; color: Theme.text; } }
     }
     // Fills in settings for a person-like chat partner (not saved until Save).
@@ -2104,7 +2084,7 @@ component AgentPage inherits VerticalLayout {
             text: root.preset-done
                 ? "Filled in: short, casual replies like a person in a group chat, room for the model to finish its sentences, a shorter history and a summary of older messages, and less repetition. Your instructions above were replaced. Press Save to keep it."
                 : "Human chat defaults: short, person-like replies instead of a help bot (fills the settings in; nothing changes until you press Save). Clear memory: the AI forgets every room's messages, summary and notes, so old replies stop steering it.";
-            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
         }
     }
     HorizontalLayout {
@@ -2222,14 +2202,14 @@ export component SettingsPage inherits Rectangle {
                     spacing: 6px;
                     height: 44px;
                     IconBtn { icon: "‹"; clicked => { root.close(); } }
-                    Text { text: "Settings"; font-size: 18px; font-weight: 800; vertical-alignment: center; color: Theme.text; }
+                    Text { text: "Settings"; font-size: Theme.text-title; font-weight: 800; vertical-alignment: center; color: Theme.text; }
                 }
                 for n[i] in root.nav: VerticalLayout {
                     if i == 0 || root.nav[i - 1].section != n.section: Text {
                         text: n.section == "" ? "" : n.section;
                         height: n.section == "" ? 0px : 28px;
                         vertical-alignment: bottom;
-                        font-size: 10px; font-weight: 800; color: Theme.muted; letter-spacing: 1px;
+                        font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; letter-spacing: 1px;
                     }
                     NavRow { item: n; selected: n.id == root.selected; clicked => { root.navigate(n.id); } }
                 }

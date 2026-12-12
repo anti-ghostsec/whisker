@@ -429,7 +429,7 @@ component FilesPager inherits HorizontalLayout {
     spacing: 8px;
     alignment: space-between;
     Btn { text: "‹ Newer"; enabled: root.at.page > 1 && !root.loading; clicked => { root.turn("newer"); } }
-    Text { text: "Page " + root.at.page; vertical-alignment: center; font-size: 12px; color: Theme.muted; }
+    Text { text: "Page " + root.at.page; vertical-alignment: center; font-size: Theme.text-note; color: Theme.muted; }
     Btn { text: "Older ›"; enabled: root.at.older && !root.loading; clicked => { root.turn("older"); } }
 }
 
@@ -568,7 +568,7 @@ component Blocks inherits VerticalLayout {
     for b[i] in root.blocks: VerticalLayout {
         if b.kind == 5 && root.is-open(b.fold) && root.is-open(b.outer): Rectangle {
             height: max(28px, sl.preferred-height + 8px);
-            border-radius: 6px;
+            border-radius: Theme.radius-small;
             background: sta.has-hover ? Theme.hover : transparent;
             sta := TouchArea {
                 mouse-cursor: pointer;
@@ -672,7 +672,7 @@ component Blocks inherits VerticalLayout {
             }
             if b.kind == 2: Rectangle {
                 background: Theme.raised;
-                border-radius: 6px;
+                border-radius: Theme.radius-small;
                 border-width: 1px;
                 border-color: Theme.border;
                 HorizontalLayout {
@@ -688,7 +688,7 @@ component Blocks inherits VerticalLayout {
                         single-line: false;
                         wrap: word-wrap;
                         font-family: "monospace";
-                        font-size: 13px;
+                        font-size: Theme.text-body;
                         color: Theme.text;
                         selection-background-color: Theme.accent.transparentize(0.55);
                         changed cursor-position-byte-offset => { root.selected(TextTools.slice(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset)); }
@@ -819,7 +819,7 @@ component Clock inherits Text {
     property <int> whole: floor(max(0, root.seconds));
     text: floor(self.whole / 60) + ":" + (mod(self.whole, 60) < 10 ? "0" : "") + mod(self.whole, 60);
     color: white;
-    font-size: 11px;
+    font-size: Theme.text-small;
     vertical-alignment: center;
 }
 
@@ -877,7 +877,7 @@ component VolumeSlider inherits Rectangle {
     Rectangle {
         width: 16px;
         height: 16px;
-        border-radius: 8px;
+        border-radius: Theme.radius;
         background: white;
         x: (parent.width - self.width) / 2;
         y: root.pad + root.track * (1 - root.shown / 100) - self.height / 2;
@@ -946,7 +946,7 @@ component VolumeLevel inherits Rectangle {
     in property <length> tall: 180px;
     width: 44px;
     height: max(100px, min(180px, root.tall));
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     background: #000000d0;
     // Taps on it stay on it (they don't pause the video under it).
     TouchArea { pointer-event(e) => { Player.volume-touch += 1; } }
@@ -954,7 +954,7 @@ component VolumeLevel inherits Rectangle {
         padding-top: 6px;
         padding-bottom: 6px;
         alignment: center;
-        Text { text: Player.muted ? "off" : Player.volume + "%"; color: white; font-size: 10px; horizontal-alignment: center; }
+        Text { text: Player.muted ? "off" : Player.volume + "%"; color: white; font-size: Theme.text-tiny; horizontal-alignment: center; }
         HorizontalLayout {
             alignment: center;
             VolumeSlider {
@@ -964,7 +964,7 @@ component VolumeLevel inherits Rectangle {
         }
         Rectangle {
             height: 22px;
-            Text { text: Player.muted ? "Unmute" : "Mute"; color: Player.muted ? Theme.accent : white; font-size: 10px; font-weight: 600; }
+            Text { text: Player.muted ? "Unmute" : "Mute"; color: Player.muted ? Theme.accent : white; font-size: Theme.text-tiny; font-weight: 600; }
             TouchArea { mouse-cursor: pointer; clicked => { Player.volume-touch += 1; Player.mute(); } }
         }
     }
@@ -980,7 +980,7 @@ component VideoBar inherits Rectangle {
     // so the buttons all fit.
     property <bool> tight: self.width < 250px;
     height: self.stacked ? 54px : 30px;
-    background: #000000a0;
+    background: Theme.scrim;
     // Clicks on the bar itself don't pause.
     TouchArea {}
     // The sound level is open (see VolumeLevel).
@@ -1018,7 +1018,7 @@ component VideoBar inherits Rectangle {
                 Rectangle { width: 3px; background: white; }
                 Rectangle { width: 3px; background: white; }
             }
-            if !Player.playing: Text { text: "▶"; color: white; font-size: 13px; }
+            if !Player.playing: Text { text: "▶"; color: white; font-size: Theme.text-body; }
             TouchArea { mouse-cursor: pointer; clicked => { Player.toggle(root.id); } }
         }
         Clock { seconds: Player.position; }
@@ -1067,23 +1067,23 @@ component VideoBar inherits Rectangle {
                 width: 200px;
                 height: self.tall;
                 Rectangle {
-                    border-radius: 10px;
+                    border-radius: Theme.radius-large;
                     background: #000000d8;
                     VerticalLayout {
                         padding: 4px;
                         Rectangle {
                             height: 26px;
-                            border-radius: 6px;
+                            border-radius: Theme.radius-small;
                             background: off-ta.has-hover ? #ffffff28 : transparent;
-                            Text { x: 10px; width: parent.width - 20px; text: "Off"; color: !Player.subtitles ? Theme.accent : white; font-size: 12px; font-weight: !Player.subtitles ? 700 : 400; vertical-alignment: center; }
+                            Text { x: 10px; width: parent.width - 20px; text: "Off"; color: !Player.subtitles ? Theme.accent : white; font-size: Theme.text-note; font-weight: !Player.subtitles ? 700 : 400; vertical-alignment: center; }
                             off-ta := TouchArea { mouse-cursor: pointer; clicked => { Player.pick-subtitles(-1); } }
                         }
                         for name[i] in Player.subtitle-tracks: Rectangle {
                             property <bool> on: Player.subtitles && Player.subtitle-track == i;
                             height: 26px;
-                            border-radius: 6px;
+                            border-radius: Theme.radius-small;
                             background: track-ta.has-hover ? #ffffff28 : transparent;
-                            Text { x: 10px; width: parent.width - 20px; text: name; color: parent.on ? Theme.accent : white; font-size: 12px; font-weight: parent.on ? 700 : 400; vertical-alignment: center; overflow: elide; }
+                            Text { x: 10px; width: parent.width - 20px; text: name; color: parent.on ? Theme.accent : white; font-size: Theme.text-note; font-weight: parent.on ? 700 : 400; vertical-alignment: center; overflow: elide; }
                             track-ta := TouchArea { mouse-cursor: pointer; clicked => { Player.pick-subtitles(i); } }
                         }
                     }
@@ -1308,7 +1308,7 @@ component MessageRow inherits Rectangle {
                         padding-top: 14px;
                         spacing: 10px;
                         Rectangle { height: 1px; y: 8px; background: Theme.border; horizontal-stretch: 1; }
-                        Text { text: root.item.day; font-size: 11px; font-weight: 700; color: Theme.muted; vertical-alignment: top; }
+                        Text { text: root.item.day; font-size: Theme.text-small; font-weight: 700; color: Theme.muted; vertical-alignment: top; }
                         Rectangle { height: 1px; y: 8px; background: Theme.border; horizontal-stretch: 1; }
                     }
                 }
@@ -1327,7 +1327,7 @@ component MessageRow inherits Rectangle {
                         accessible-role: text;
                         accessible-label: root.new-above ? "New messages below" : "";
                         Rectangle { height: 1px; y: 8px; background: Theme.danger; horizontal-stretch: 1; }
-                        Text { text: root.new-above ? "New" : ""; font-size: 11px; font-weight: 700; color: Theme.danger; vertical-alignment: top; }
+                        Text { text: root.new-above ? "New" : ""; font-size: Theme.text-small; font-weight: 700; color: Theme.danger; vertical-alignment: top; }
                         Rectangle { height: 1px; y: 8px; background: Theme.danger; horizontal-stretch: 1; }
                     }
                 }
@@ -1342,20 +1342,20 @@ component MessageRow inherits Rectangle {
                         // A set width, so wrapped lines count in the row's height.
                         // Click for the person's profile (their full address, server…).
                         Text {
-                            text: root.item.body; font-size: 12px; color: notice-ta.has-hover ? Theme.text : Theme.muted; wrap: word-wrap; width: max(40px, root.width - 64px - 16px - 52px);
+                            text: root.item.body; font-size: Theme.text-note; color: notice-ta.has-hover ? Theme.text : Theme.muted; wrap: word-wrap; width: max(40px, root.width - 64px - 16px - 52px);
                             notice-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("profile", root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
                         // Developer mode: each value it changed.
                         if Prefs.dev-mode && root.item.details != "": Text {
-                            text: root.item.details; font-size: 11px; font-family: "monospace"; color: Theme.muted; wrap: word-wrap; width: max(40px, root.width - 64px - 16px - 52px);
+                            text: root.item.details; font-size: Theme.text-small; font-family: "monospace"; color: Theme.muted; wrap: word-wrap; width: max(40px, root.width - 64px - 16px - 52px);
                         }
                         if Prefs.dev-mode && root.item.more-details > 0: Text {
                             text: "Show " + root.item.more-details + " more " + (root.item.more-details == 1 ? "change" : "changes");
-                            font-size: 11px; color: more-ta.has-hover ? Theme.text : Theme.accent;
+                            font-size: Theme.text-small; color: more-ta.has-hover ? Theme.text : Theme.accent;
                             more-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("changes", root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
                     }
-                    Text { text: root.item.time; visible: area.has-hover; font-size: 10px; color: Theme.muted; vertical-alignment: center; }
+                    Text { text: root.item.time; visible: area.has-hover; font-size: Theme.text-tiny; color: Theme.muted; vertical-alignment: center; }
                 }
                 if !root.item.notice: HorizontalLayout {
                     padding-left: 16px;
@@ -1399,10 +1399,10 @@ component MessageRow inherits Rectangle {
                                 // Click a name to reply to this message.
                                 TouchArea { mouse-cursor: pointer; clicked => { root.act("reply", root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                             }
-                            if root.item.trust == 1: Text { text: "✓ Verified"; color: Theme.ok; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                            if root.item.trust == 2: Text { text: "⚠ Identity changed"; color: Theme.danger; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                            Text { text: root.item.time; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                            if root.item.sealed: Text { text: "🔒"; font-size: 10px; vertical-alignment: center; opacity: 0.7; accessible-label: "Post-quantum lock"; }
+                            if root.item.trust == 1: Text { text: "✓ Verified"; color: Theme.ok; font-size: Theme.text-tiny; font-weight: 700; vertical-alignment: center; }
+                            if root.item.trust == 2: Text { text: "⚠ Identity changed"; color: Theme.danger; font-size: Theme.text-tiny; font-weight: 700; vertical-alignment: center; }
+                            Text { text: root.item.time; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
+                            if root.item.sealed: Text { text: "🔒"; font-size: Theme.text-tiny; vertical-alignment: center; opacity: 0.7; accessible-label: "Post-quantum lock"; }
                             if root.item.bookmarked: VerticalLayout { alignment: center; BookmarkMark { size: 11px; } }
                         }
                         // What it answers: click to go to that message.
@@ -1410,8 +1410,8 @@ component MessageRow inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Rectangle { width: 2px; background: Theme.muted.transparentize(0.5); }
-                                Text { text: root.item.reply-name; font-size: 12px; font-weight: 700; color: reply-area.has-hover ? Theme.text : Theme.muted; }
-                                Text { text: root.item.reply-text; font-size: 12px; color: reply-area.has-hover ? Theme.text : Theme.muted; overflow: elide; horizontal-stretch: 1; }
+                                Text { text: root.item.reply-name; font-size: Theme.text-note; font-weight: 700; color: reply-area.has-hover ? Theme.text : Theme.muted; }
+                                Text { text: root.item.reply-text; font-size: Theme.text-note; color: reply-area.has-hover ? Theme.text : Theme.muted; overflow: elide; horizontal-stretch: 1; }
                             }
                             reply-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("jump", root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
@@ -1429,7 +1429,7 @@ component MessageRow inherits Rectangle {
                             property <int> frame: 0;
                             width: self.pw * self.fit;
                             height: self.ph * self.fit;
-                            border-radius: 8px;
+                            border-radius: Theme.radius;
                             clip: true;
                             background: Theme.raised;
                             Timer {
@@ -1444,7 +1444,7 @@ component MessageRow inherits Rectangle {
                                 width: parent.width - 16px;
                                 text: root.item.picture-failed ? "Couldn't load the image" + (root.item.picture-error == "" ? "." : ": " + root.item.picture-error) + "\nClick to try again." : "Loading image…";
                                 color: Theme.muted;
-                                font-size: 12px;
+                                font-size: Theme.text-note;
                                 wrap: word-wrap;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -1453,13 +1453,13 @@ component MessageRow inherits Rectangle {
                             if pic.here && !Player.large && Player.frame.width > 0: Image { source: Player.frame; width: parent.width; height: parent.height; image-fit: contain; }
                             if root.item.media == 2 && !(pic.here && Player.playing): Rectangle {
                                 width: 48px; height: 48px; border-radius: 24px;
-                                background: #000000a0;
+                                background: Theme.scrim;
                                 Text { text: "▶"; color: white; font-size: 20px; }
                             }
                             if pic.here && Player.loading: Rectangle {
                                 width: 48px; height: 48px; border-radius: 24px;
-                                background: #000000a0;
-                                if Player.progress > 0: Text { text: Player.progress + "%"; color: white; font-size: 13px; }
+                                background: Theme.scrim;
+                                if Player.progress > 0: Text { text: Player.progress + "%"; color: white; font-size: Theme.text-body; }
                                 if Player.progress == 0: Dots {}
                             }
                             // Takes every button, so it opens the menu itself on right-click.
@@ -1485,7 +1485,7 @@ component MessageRow inherits Rectangle {
                         if root.item.media > 2 || (root.item.media == 2 && root.item.picture.width == 0 && !(Player.id == root.item.id && Player.frame.width > 0)): Rectangle {
                             height: 52px;
                             max-width: 340px;
-                            border-radius: 8px;
+                            border-radius: Theme.radius;
                             background: Theme.raised;
                             border-width: 1px;
                             border-color: Theme.border;
@@ -1503,7 +1503,7 @@ component MessageRow inherits Rectangle {
                                 spacing: 10px;
                                 Rectangle {
                                     width: 36px;
-                                    border-radius: 6px;
+                                    border-radius: Theme.radius-small;
                                     background: Theme.accent-soft;
                                     if root.sounding && Player.loading: Dots {}
                                     if !(root.sounding && Player.loading): Text {
@@ -1515,7 +1515,7 @@ component MessageRow inherits Rectangle {
                                     alignment: center;
                                     spacing: 4px;
                                     Text { text: root.item.media-name; color: Theme.text; overflow: elide; font-weight: 600; }
-                                    if !root.sounding: Text { text: root.item.media-info; color: Theme.muted; font-size: 11px; }
+                                    if !root.sounding: Text { text: root.item.media-info; color: Theme.muted; font-size: Theme.text-small; }
                                     // Where it's got to: tap the line to jump there.
                                     if root.sounding: HorizontalLayout {
                                         spacing: 8px;
@@ -1540,12 +1540,12 @@ component MessageRow inherits Rectangle {
                                             }
                                         }
                                         Clock { seconds: Player.position; color: Theme.muted; }
-                                        Text { text: "/"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                        Text { text: "/"; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
                                         Clock { seconds: Player.duration; color: Theme.muted; }
                                         // It starts muted: the speaker opens the level and Unmute.
                                         Rectangle {
                                             width: 22px;
-                                            Text { text: Player.muted ? "🔇" : "🔊"; font-size: 13px; }
+                                            Text { text: Player.muted ? "🔇" : "🔊"; font-size: Theme.text-body; }
                                             TouchArea {
                                                 mouse-cursor: pointer;
                                                 clicked => {
@@ -1575,8 +1575,8 @@ component MessageRow inherits Rectangle {
                             height: 18px;
                             HorizontalLayout {
                                 spacing: 6px;
-                                Text { text: "▸"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                                Text { text: root.item.bot-line; font-size: 12px; color: fold-ta.has-hover ? Theme.text : Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { text: "▸"; font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center; }
+                                Text { text: root.item.bot-line; font-size: Theme.text-note; color: fold-ta.has-hover ? Theme.text : Theme.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                             }
                             fold-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-id = root.item.id; } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
@@ -1585,8 +1585,8 @@ component MessageRow inherits Rectangle {
                             height: 18px;
                             HorizontalLayout {
                                 spacing: 6px;
-                                Text { text: "▾"; font-size: 11px; color: Theme.muted; vertical-alignment: center; }
-                                Text { text: "Fold"; font-size: 12px; color: unfold-ta.has-hover ? Theme.text : Theme.muted; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { text: "▾"; font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center; }
+                                Text { text: "Fold"; font-size: Theme.text-note; color: unfold-ta.has-hover ? Theme.text : Theme.muted; horizontal-stretch: 1; vertical-alignment: center; }
                             }
                             unfold-ta := TouchArea { mouse-cursor: pointer; clicked => { root.open-id = ""; } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
@@ -1605,12 +1605,12 @@ component MessageRow inherits Rectangle {
                                 accessible-label: e.name;
                             }
                         }
-                        if root.item.edited: Text { text: "(edited)"; font-size: 10px; color: Theme.muted; }
+                        if root.item.edited: Text { text: "(edited)"; font-size: Theme.text-tiny; color: Theme.muted; }
                         if root.item.link-card > 0: Rectangle {
                             property <length> card-w: min(400px, root.width - 32px - 36px - 12px);
                             width: card-w;
                             height: card-col.preferred-height;
-                            border-radius: 10px;
+                            border-radius: Theme.radius-large;
                             clip: true;
                             background: card-ta.has-hover ? Theme.hover : Theme.raised;
                             Rectangle { x: 0; width: 3px; background: Theme.accent; }
@@ -1627,14 +1627,14 @@ component MessageRow inherits Rectangle {
                                 padding: 10px;
                                 padding-left: 13px;
                                 spacing: 4px;
-                                if root.item.link-card == 1: Text { text: "Show a preview of " + root.item.link-site; font-size: 12px; color: Theme.accent; font-weight: 600; }
-                                if root.item.link-card == 2: Text { text: "Loading a preview of " + root.item.link-site + "…"; font-size: 12px; color: Theme.muted; }
-                                if root.item.link-card == 3: Text { text: root.item.link-site; font-size: 11px; color: Theme.muted; overflow: elide; }
-                                if root.item.link-card == 3 && root.item.link-title != "": Text { text: root.item.link-title; font-size: 13px; font-weight: 700; color: Theme.accent; wrap: word-wrap; }
-                                if root.item.link-card == 3 && root.item.link-text != "": Text { text: root.item.link-text; font-size: 12px; color: Theme.text; wrap: word-wrap; max-height: 48px; overflow: elide; }
+                                if root.item.link-card == 1: Text { text: "Show a preview of " + root.item.link-site; font-size: Theme.text-note; color: Theme.accent; font-weight: 600; }
+                                if root.item.link-card == 2: Text { text: "Loading a preview of " + root.item.link-site + "…"; font-size: Theme.text-note; color: Theme.muted; }
+                                if root.item.link-card == 3: Text { text: root.item.link-site; font-size: Theme.text-small; color: Theme.muted; overflow: elide; }
+                                if root.item.link-card == 3 && root.item.link-title != "": Text { text: root.item.link-title; font-size: Theme.text-body; font-weight: 700; color: Theme.accent; wrap: word-wrap; }
+                                if root.item.link-card == 3 && root.item.link-text != "": Text { text: root.item.link-text; font-size: Theme.text-note; color: Theme.text; wrap: word-wrap; max-height: 48px; overflow: elide; }
                                 if root.item.link-card == 3 && root.item.link-picture.width > 0: Rectangle {
                                     height: min(225px, (card-w - 23px) * root.item.link-picture.height / max(1, root.item.link-picture.width));
-                                    border-radius: 6px;
+                                    border-radius: Theme.radius-small;
                                     clip: true;
                                     // Typst (no address) is shown whole; a site's picture fills the space.
                                     Image { source: root.item.link-picture; width: parent.width; height: parent.height; image-fit: root.item.link-url == "" ? contain : cover; }
@@ -1654,7 +1654,7 @@ component MessageRow inherits Rectangle {
                                     if self.here && Player.loading: Rectangle {
                                         width: 46px; height: 46px; border-radius: 23px;
                                         background: #000000aa;
-                                        if Player.progress > 0: Text { text: Player.progress + "%"; color: white; font-size: 13px; }
+                                        if Player.progress > 0: Text { text: Player.progress + "%"; color: white; font-size: Theme.text-body; }
                                         if Player.progress == 0: Dots {}
                                     }
                                     if root.item.link-video && Prefs.youtube-here: yt-area := TouchArea {
@@ -1679,7 +1679,7 @@ component MessageRow inherits Rectangle {
                             Text {
                                 x: 0;
                                 text: "⚠";
-                                font-size: 10px;
+                                font-size: Theme.text-tiny;
                                 color: root.item.shield == 2 ? Theme.danger : Theme.muted;
                                 shield-ta := TouchArea { mouse-cursor: pointer; pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                             }
@@ -1688,7 +1688,7 @@ component MessageRow inherits Rectangle {
                                 y: -6px;
                                 width: min(360px, root.width - 100px);
                                 height: shield-tip.preferred-height + 12px;
-                                border-radius: 6px;
+                                border-radius: Theme.radius-small;
                                 background: Theme.panel;
                                 border-width: 1px;
                                 border-color: Theme.border;
@@ -1696,7 +1696,7 @@ component MessageRow inherits Rectangle {
                                     x: 6px;
                                     width: parent.width - 12px;
                                     text: root.item.shield-text;
-                                    font-size: 11px;
+                                    font-size: Theme.text-small;
                                     color: root.item.shield == 2 ? Theme.danger : Theme.text;
                                     wrap: word-wrap;
                                 }
@@ -1711,7 +1711,7 @@ component MessageRow inherits Rectangle {
                                 height: max(34px, ot.preferred-height + 14px);
                                 min-width: 200px;
                                 max-width: 420px;
-                                border-radius: 8px;
+                                border-radius: Theme.radius;
                                 border-width: 1px;
                                 border-color: o.mine || o.winner ? Theme.accent : Theme.border;
                                 background: ot-ta.has-hover && !root.item.poll-ended ? Theme.hover : Theme.raised;
@@ -1744,7 +1744,7 @@ component MessageRow inherits Rectangle {
                                     if o.show-count: Text {
                                         text: o.count;
                                         color: o.mine ? Theme.accent : Theme.muted;
-                                        font-size: 12px;
+                                        font-size: Theme.text-note;
                                         font-weight: 700;
                                         vertical-alignment: center;
                                     }
@@ -1755,12 +1755,12 @@ component MessageRow inherits Rectangle {
                                     pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } }
                                 }
                             }
-                            Text { text: root.item.poll-note; font-size: 11px; color: Theme.muted; }
+                            Text { text: root.item.poll-note; font-size: Theme.text-small; color: Theme.muted; }
                         }
                         if root.item.thread-replies > 0: Rectangle {
                             height: 26px;
                             width: min(th.preferred-width + 16px, 360px);
-                            border-radius: 8px;
+                            border-radius: Theme.radius;
                             background: th-ta.has-hover ? Theme.hover : Theme.raised;
                             th := HorizontalLayout {
                                 x: 8px;
@@ -1768,9 +1768,9 @@ component MessageRow inherits Rectangle {
                                 spacing: 6px;
                                 Text {
                                     text: root.item.thread-replies == 1 ? "1 reply" : root.item.thread-replies + " replies";
-                                    font-size: 12px; font-weight: 700; color: Theme.accent; vertical-alignment: center;
+                                    font-size: Theme.text-note; font-weight: 700; color: Theme.accent; vertical-alignment: center;
                                 }
-                                Text { text: root.item.thread-last; font-size: 12px; color: Theme.muted; overflow: elide; vertical-alignment: center; }
+                                Text { text: root.item.thread-last; font-size: Theme.text-note; color: Theme.muted; overflow: elide; vertical-alignment: center; }
                             }
                             th-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("thread", root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                         }
@@ -1789,8 +1789,8 @@ component MessageRow inherits Rectangle {
                                     x: 7px;
                                     spacing: 4px;
                                     if r.picture.width > 0: Image { source: r.picture; width: 16px; height: 16px; y: (parent.height - self.height) / 2; }
-                                    if r.picture.width == 0: Text { text: r.custom ? "…" : r.key; font-size: 13px; vertical-alignment: center; }
-                                    Text { text: r.count; font-size: 11px; font-weight: 700; color: r.mine ? Theme.accent : Theme.muted; vertical-alignment: center; }
+                                    if r.picture.width == 0: Text { text: r.custom ? "…" : r.key; font-size: Theme.text-body; vertical-alignment: center; }
+                                    Text { text: r.count; font-size: Theme.text-small; font-weight: 700; color: r.mine ? Theme.accent : Theme.muted; vertical-alignment: center; }
                                 }
                                 chip-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("react:" + r.key, root.item.id); } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                                 // On hover: the emoji large (small ones are hard to make
@@ -1805,7 +1805,7 @@ component MessageRow inherits Rectangle {
                                     z: 100;
                                     height: 44px;
                                     width: min(300px, tip.preferred-width + 16px);
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius;
                                     background: Theme.panel;
                                     border-width: 1px;
                                     border-color: Theme.border;
@@ -1817,8 +1817,8 @@ component MessageRow inherits Rectangle {
                                         if r.picture.width == 0: Text { text: r.key; font-size: 24px; vertical-alignment: center; }
                                         VerticalLayout {
                                             alignment: center;
-                                            if r.name != "": Text { text: r.name; font-size: 12px; font-weight: 700; color: Theme.text; overflow: elide; }
-                                            Text { text: r.who; font-size: 11px; color: Theme.muted; overflow: elide; }
+                                            if r.name != "": Text { text: r.name; font-size: Theme.text-note; font-weight: 700; color: Theme.text; overflow: elide; }
+                                            Text { text: r.who; font-size: Theme.text-small; color: Theme.muted; overflow: elide; }
                                         }
                                     }
                                 }
@@ -1845,7 +1845,7 @@ component MessageRow inherits Rectangle {
                         rd := HorizontalLayout {
                             spacing: 2px;
                             for r in root.item.readers: Avatar { initial: r.initial; hue: r.hue; image: r.avatar; size: 16px; }
-                            if root.item.more-readers > 0: Text { text: "+" + root.item.more-readers; font-size: 10px; color: Theme.muted; vertical-alignment: center; }
+                            if root.item.more-readers > 0: Text { text: "+" + root.item.more-readers; font-size: Theme.text-tiny; color: Theme.muted; vertical-alignment: center; }
                         }
                         TouchArea { mouse-cursor: pointer; clicked => { if !root.held { root.show-readers(root.item.all-readers); } } pointer-event(e) => { root.press(e); if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { cm.show({ x: self.absolute-position.x - root.absolute-position.x + self.mouse-x, y: self.absolute-position.y - root.absolute-position.y + self.mouse-y }); } } }
                     }
@@ -1968,7 +1968,7 @@ component RailAccount inherits Rectangle {
             y: parent.height - self.height;
             width: min(60px, tag.preferred-width + 8px);
             height: 13px;
-            border-radius: 6px;
+            border-radius: Theme.radius-small;
             background: Theme.panel;
             border-width: 1px;
             border-color: Theme.border;
@@ -2009,7 +2009,7 @@ component RoomsToggle inherits Rectangle {
     callback clicked;
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: ta.has-hover ? Theme.hover : transparent;
     Path {
         width: 18px;
@@ -2075,7 +2075,7 @@ component RoomRow inherits Rectangle {
         }
     }
     height: root.item.header ? 28px : root.item.space ? 44px : 58px;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     background: root.item.header ? transparent : selected || root.dragging ? Theme.active : ta.has-hover ? Theme.hover : transparent;
     border-width: root.dragging ? 1px : 0px;
     border-color: Theme.accent;
@@ -2083,7 +2083,7 @@ component RoomRow inherits Rectangle {
         x: 10px;
         text: root.item.name;
         color: Theme.muted;
-        font-size: 11px;
+        font-size: Theme.text-small;
         font-weight: 700;
         letter-spacing: 0.5px;
         vertical-alignment: center;
@@ -2094,7 +2094,7 @@ component RoomRow inherits Rectangle {
         padding-left: 8px + root.item.depth * 16px;
         padding-right: 10px;
         spacing: 8px;
-        Text { text: root.item.open ? "▾" : "▸"; width: 12px; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+        Text { text: root.item.open ? "▾" : "▸"; width: 12px; color: Theme.muted; font-size: Theme.text-body; vertical-alignment: center; }
         VerticalLayout {
             alignment: center;
             Rectangle {
@@ -2108,10 +2108,10 @@ component RoomRow inherits Rectangle {
             horizontal-stretch: 1;
             color: Theme.text;
             font-weight: 700;
-            font-size: 13px;
+            font-size: Theme.text-body;
             vertical-alignment: center;
         }
-        if !root.item.open || root.item.unread == 0: Text { text: root.item.preview; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+        if !root.item.open || root.item.unread == 0: Text { text: root.item.preview; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
         if !root.item.open && root.item.unread > 0: VerticalLayout { alignment: center; Pill { text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; } }
     }
     if !root.item.space && !root.item.header: HorizontalLayout {
@@ -2135,7 +2135,7 @@ component RoomRow inherits Rectangle {
                     font-weight: root.item.unread > 0 || root.item.invite ? 700 : 600;
                     font-size: 14px;
                 }
-                Text { text: root.item.time; color: Theme.muted; font-size: 11px; }
+                Text { text: root.item.time; color: Theme.muted; font-size: Theme.text-small; }
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -2144,7 +2144,7 @@ component RoomRow inherits Rectangle {
                     overflow: elide;
                     horizontal-stretch: 1;
                     color: root.item.invite ? Theme.accent : Theme.muted;
-                    font-size: 12px;
+                    font-size: Theme.text-note;
                 }
                 if root.item.unread > 0: Pill { text: root.item.unread > 99 ? "99+" : root.item.unread; strong: true; }
                 if root.item.unread == 0 && root.item.quiet > 0 && Prefs.quiet-counts: Pill { text: root.item.quiet > 99 ? "99+" : root.item.quiet; quiet: true; }
@@ -2198,7 +2198,7 @@ component RoomRow inherits Rectangle {
         height: 22px;
         border-radius: 11px;
         background: Theme.accent;
-        drag-name := Text { text: root.item.name; color: white; font-size: 12px; font-weight: 600; overflow: elide; }
+        drag-name := Text { text: root.item.name; color: white; font-size: Theme.text-note; font-weight: 600; overflow: elide; }
     }
 }
 
@@ -2277,14 +2277,14 @@ component AttachBtn inherits Rectangle {
         height: 88px;
         Rectangle {
             background: Theme.panel;
-            border-radius: 10px;
+            border-radius: Theme.radius-large;
             border-width: 1px;
             border-color: Theme.border;
             VerticalLayout {
                 padding: 4px;
                 for row[i] in ["Send a file…", "Create a poll…"]: Rectangle {
                     height: 40px;
-                    border-radius: 8px;
+                    border-radius: Theme.radius;
                     background: row-ta.has-hover ? Theme.hover : transparent;
                     Text { x: 12px; text: row; color: Theme.text; vertical-alignment: center; }
                     row-ta := TouchArea { mouse-cursor: pointer; clicked => { if i == 0 { root.file(); } else { root.poll(); } } }
@@ -2328,7 +2328,7 @@ component Tab inherits Rectangle {
     callback clicked;
     height: 32px;
     horizontal-stretch: 1;
-    border-radius: 8px;
+    border-radius: Theme.radius;
     background: active ? Theme.active : ta.has-hover ? Theme.hover : transparent;
     Text { text: root.text; color: root.active ? Theme.text : Theme.muted; font-weight: 700; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -2360,7 +2360,7 @@ component LoginDialog inherits Overlay {
         if root.register && pw.text != root.pw2-text { return; }
         root.login(root.server, user.text, pw.text, tags.text, proxy.text, root.agent, root.register, root.register ? root.token-text : "");
     }
-    Text { text: root.agent ? "Add an AI account" : "Add an account"; font-size: 18px; font-weight: 800; color: Theme.text; }
+    Text { text: root.agent ? "Add an AI account" : "Add an account"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
     HorizontalLayout {
         spacing: 4px;
         Tab { text: "Sign in"; active: !root.register; clicked => { root.register = false; } }
@@ -2368,9 +2368,9 @@ component LoginDialog inherits Overlay {
     }
     if root.agent: Text {
         text: root.register ? "Create the Matrix account the AI will use. You'll set up its model next." : "Sign in to the Matrix account the AI will use. You'll set up its model next.";
-        wrap: word-wrap; color: Theme.muted; font-size: 12px;
+        wrap: word-wrap; color: Theme.muted; font-size: Theme.text-note;
     }
-    Text { text: "Server"; font-size: 12px; color: Theme.muted; }
+    Text { text: "Server"; font-size: Theme.text-note; color: Theme.muted; }
     ComboBox {
         model: root.servers;
         current-index <=> root.pick;
@@ -2379,7 +2379,7 @@ component LoginDialog inherits Overlay {
     user := Input { placeholder: root.register ? "Pick a username" : "Username"; }
     if !root.custom && user.text != "": Text {
         text: "Your address: @" + user.text + ":" + root.server;
-        font-size: 11px; color: Theme.muted; wrap: char-wrap;
+        font-size: Theme.text-small; color: Theme.muted; wrap: char-wrap;
     }
     pw := Input { placeholder: root.register ? "Pick a password" : "Password"; password: true; accepted => { root.go(); } }
     if root.register: Input { text <=> root.pw2-text; placeholder: "Repeat password"; password: true; accepted => { root.go(); } }
@@ -2394,7 +2394,7 @@ component LoginDialog inherits Overlay {
         Text { text: "Type what the picture says."; color: Theme.text; font-weight: 700; }
         Rectangle {
             height: 120px;
-            border-radius: 6px;
+            border-radius: Theme.radius-small;
             background: #ffffff;
             clip: true;
             Image { source: root.picture; width: parent.width; height: parent.height; image-fit: contain; }
@@ -2412,7 +2412,7 @@ component LoginDialog inherits Overlay {
     if root.step == 3: VerticalLayout {
         spacing: 6px;
         Text { text: "To create an account on this server you agree to:"; color: Theme.text; font-weight: 700; wrap: word-wrap; }
-        Text { text: root.stage; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
+        Text { text: root.stage; color: Theme.muted; font-size: Theme.text-note; wrap: char-wrap; }
         if root.note != "": Text { text: root.note; color: Theme.muted; wrap: word-wrap; }
         HorizontalLayout {
             spacing: 8px;
@@ -2458,7 +2458,7 @@ component PickThumb inherits Rectangle {
     in property <length> size: 48px;
     width: size;
     height: size;
-    border-radius: 6px;
+    border-radius: Theme.radius-small;
     clip: true;
     background: entry.thumb.width > 0 ? transparent : Theme.raised;
     if root.entry.thumb.width > 0: Image { source: root.entry.thumb; width: root.size; height: root.size; image-fit: cover; }
@@ -2469,7 +2469,7 @@ component PickThumb inherits Rectangle {
     }
     if root.entry.kind == 2 && root.entry.thumb.width > 0: Rectangle {
         width: root.size * 0.42; height: self.width; border-radius: self.width / 2;
-        background: #000000a0;
+        background: Theme.scrim;
         Text { text: "▶"; color: white; font-size: root.size * 0.2; }
     }
 }
@@ -2480,7 +2480,7 @@ component SheetRow inherits Rectangle {
     in property <bool> danger;
     callback clicked;
     height: 50px;
-    border-radius: 10px;
+    border-radius: Theme.radius-large;
     background: sta.pressed ? Theme.hover : transparent;
     HorizontalLayout {
         padding-left: 16px;
@@ -3452,7 +3452,7 @@ export component AppWindow inherits Window {
                             height: 24px;
                             border-radius: 12px;
                             background: root.tag-filter == "" ? Theme.raised : Theme.accent-soft;
-                            Text { text: root.tag-filter == "" ? "all" : root.tag-filter; font-size: 11px; color: Theme.text; overflow: elide; width: 46px; horizontal-alignment: center; }
+                            Text { text: root.tag-filter == "" ? "all" : root.tag-filter; font-size: Theme.text-small; color: Theme.text; overflow: elide; width: 46px; horizontal-alignment: center; }
                             TouchArea { mouse-cursor: pointer; clicked => { root.filter-tag(root.tag-filter); } }
                         }
                     }
@@ -3477,7 +3477,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 Text { text: root.current-account-name == "" ? "No account" : root.current-account-name; font-size: 16px; font-weight: 800; color: Theme.text; overflow: elide; }
-                                if root.current-account-user != "": Text { text: root.current-account-user; font-size: 11px; color: Theme.muted; overflow: elide; }
+                                if root.current-account-user != "": Text { text: root.current-account-user; font-size: Theme.text-small; color: Theme.muted; overflow: elide; }
                             }
                             if root.current-account != "": VerticalLayout {
                                 alignment: center;
@@ -3512,9 +3512,9 @@ export component AppWindow inherits Window {
                         padding-bottom: 8px;
                         Input { placeholder: "Search rooms"; text <=> root.room-search; edited(t) => { root.search-rooms(t); } }
                     }
-                    if root.loading-rooms && root.rooms.length == 0: Text { text: "Syncing rooms…"; color: Theme.muted; horizontal-alignment: center; font-size: 12px; }
+                    if root.loading-rooms && root.rooms.length == 0: Text { text: "Syncing rooms…"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.text-note; }
                     if !root.loading-rooms && root.current-account != "" && root.rooms.length == 0: Text {
-                        text: root.room-search == "" ? "No rooms yet" : "No rooms match"; color: Theme.muted; horizontal-alignment: center; font-size: 12px;
+                        text: root.room-search == "" ? "No rooms yet" : "No rooms match"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.text-note;
                     }
                     if root.current-account == "": VerticalLayout {
                         alignment: center;
@@ -3570,7 +3570,7 @@ export component AppWindow inherits Window {
                                 alignment: center;
                                 horizontal-stretch: 1;
                                 Text { text: "Public rooms"; font-size: 16px; font-weight: 800; color: Theme.text; }
-                                Text { text: "Browse rooms anyone can join, on your server or another one."; font-size: 12px; color: Theme.muted; overflow: elide; }
+                                Text { text: "Browse rooms anyone can join, on your server or another one."; font-size: Theme.text-note; color: Theme.muted; overflow: elide; }
                             }
                             VerticalLayout { alignment: center; IconBtn { icon: "✕"; clicked => { root.exploring = false; } } }
                         }
@@ -3604,7 +3604,7 @@ export component AppWindow inherits Window {
                     if root.explore-status != "": HorizontalLayout {
                         padding-left: 16px;
                         padding-bottom: 6px;
-                        Text { text: root.explore-status; color: Theme.muted; font-size: 12px; wrap: char-wrap; }
+                        Text { text: root.explore-status; color: Theme.muted; font-size: Theme.text-note; wrap: char-wrap; }
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -3624,10 +3624,10 @@ export component AppWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         Text { text: p.name; font-weight: 700; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
-                                        Text { text: p.members; font-size: 11px; color: Theme.muted; }
+                                        Text { text: p.members; font-size: Theme.text-small; color: Theme.muted; }
                                     }
-                                    if p.alias != "": Text { text: p.alias; font-size: 11px; color: Theme.muted; overflow: elide; }
-                                    Text { text: p.topic; font-size: 12px; color: Theme.muted; overflow: elide; }
+                                    if p.alias != "": Text { text: p.alias; font-size: Theme.text-small; color: Theme.muted; overflow: elide; }
+                                    Text { text: p.topic; font-size: Theme.text-note; color: Theme.muted; overflow: elide; }
                                 }
                                 if !p.joined: VerticalLayout {
                                     alignment: center;
@@ -3672,7 +3672,7 @@ export component AppWindow inherits Window {
                                 // A glimpse of the description; click it for all of it.
                                 if root.current-room-topic != "": Text {
                                     text: root.current-room-topic;
-                                    font-size: 12px; color: topic-ta.has-hover ? Theme.text : Theme.muted; overflow: elide;
+                                    font-size: Theme.text-note; color: topic-ta.has-hover ? Theme.text : Theme.muted; overflow: elide;
                                     topic-ta := TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.open-topic(); } }
                                 }
                                 TouchArea { mouse-cursor: pointer; clicked => { if root.current-room != "" && !root.current-preview { root.open-room-info(); } } }
@@ -3722,10 +3722,10 @@ export component AppWindow inherits Window {
                         }
                         if root.find-status != "" || root.find-busy: HorizontalLayout {
                             spacing: 8px;
-                            Text { text: root.find-busy ? "Looking further back…" : root.find-status; font-size: 11px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            Text { text: root.find-busy ? "Looking further back…" : root.find-status; font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                             if root.find-has-more && !root.find-busy && root.find-query != "": Text {
                                 text: "Look further back";
-                                font-size: 11px;
+                                font-size: Theme.text-small;
                                 color: more-find.has-hover ? Theme.text : Theme.accent;
                                 vertical-alignment: center;
                                 more-find := TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.find-older(); } }
@@ -3738,7 +3738,7 @@ export component AppWindow inherits Window {
                             fres := VerticalLayout {
                                 width: fsv2.visible-width;
                                 for f in root.find-results: Rectangle {
-                                    border-radius: 6px;
+                                    border-radius: Theme.radius-small;
                                     height: frow.preferred-height;
                                     background: fta2.has-hover ? Theme.hover : transparent;
                                     fta2 := TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.find-go(f.id); } }
@@ -3751,10 +3751,10 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             HorizontalLayout {
                                                 spacing: 6px;
-                                                Text { text: f.who; font-size: 12px; font-weight: 700; color: Theme.text; overflow: elide; }
-                                                Text { text: f.when; font-size: 11px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                                Text { text: f.who; font-size: Theme.text-note; font-weight: 700; color: Theme.text; overflow: elide; }
+                                                Text { text: f.when; font-size: Theme.text-small; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                             }
-                                            Text { text: f.text; font-size: 12px; color: Theme.text; wrap: word-wrap; max-height: 34px; overflow: elide; }
+                                            Text { text: f.text; font-size: Theme.text-note; color: Theme.text; wrap: word-wrap; max-height: 34px; overflow: elide; }
                                         }
                                     }
                                 }
@@ -3774,7 +3774,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                             text: "Elliptic-curve encryption only · the post-quantum lock is in room info";
-                            font-size: 11px; color: Theme.muted; overflow: elide;
+                            font-size: Theme.text-small; color: Theme.muted; overflow: elide;
                             TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.open-room-info(); } }
                         }
                         IconBtn { icon: "✕"; size: 24px; clicked => { root.activity(); root.hide-ecc-note(); } }
@@ -3788,7 +3788,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                             text: "This device isn't verified, so your other devices send it no keys · verify it in your account";
-                            font-size: 11px; color: Theme.muted; overflow: elide;
+                            font-size: Theme.text-small; color: Theme.muted; overflow: elide;
                             TouchArea { mouse-cursor: pointer; clicked => { root.activity(); root.open-settings("account:" + root.current-account); } }
                         }
                         IconBtn { icon: "✕"; size: 24px; clicked => { root.activity(); root.hide-device-note(); } }
@@ -3820,7 +3820,7 @@ export component AppWindow inherits Window {
                             Btn { text: "Invite people…"; clicked => { root.activity(); root.open-room-info(); } }
                             Btn { text: "Space info"; clicked => { root.activity(); root.open-room-info(); } }
                         }
-                        if root.space-status != "": Text { text: root.space-status; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                        if root.space-status != "": Text { text: root.space-status; color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap; }
                         if root.space-loading && root.space-rooms.length == 0: Text { text: "Loading rooms…"; color: Theme.muted; }
                         if !root.space-loading && root.space-rooms.length == 0: Text { text: "This space has no rooms yet. Add yours from its info (i, top right)."; color: Theme.muted; wrap: word-wrap; }
                         spsv := ScrollView {
@@ -3833,7 +3833,7 @@ export component AppWindow inherits Window {
                                 spacing: 4px;
                                 for sr in root.space-rooms: Rectangle {
                                     height: 60px;
-                                    border-radius: 10px;
+                                    border-radius: Theme.radius-large;
                                     background: spta.has-hover ? Theme.hover : transparent;
                                     ContextMenuArea {
                                         Menu {
@@ -3869,9 +3869,9 @@ export component AppWindow inherits Window {
                                                 spacing: 6px;
                                                 alignment: start;
                                                 Text { text: sr.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                                if sr.space: Text { text: "Space"; color: Theme.accent; font-size: 11px; vertical-alignment: center; }
+                                                if sr.space: Text { text: "Space"; color: Theme.accent; font-size: Theme.text-small; vertical-alignment: center; }
                                             }
-                                            Text { text: sr.topic != "" ? sr.members + " · " + sr.topic : sr.members; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                            Text { text: sr.topic != "" ? sr.members + " · " + sr.topic : sr.members; color: Theme.muted; font-size: Theme.text-note; overflow: elide; }
                                         }
                                         VerticalLayout {
                                             alignment: center;
@@ -4014,13 +4014,13 @@ export component AppWindow inherits Window {
                             border-radius: 15px;
                             background: Theme.accent;
                             drop-shadow-blur: 8px;
-                            drop-shadow-color: #00000060;
+                            drop-shadow-color: Theme.shadow;
                             jump-row := HorizontalLayout {
                                 padding-left: 14px;
                                 spacing: 4px;
                                 Text {
                                     text: "↑ Jump to last read";
-                                    font-size: 12px;
+                                    font-size: Theme.text-note;
                                     font-weight: 600;
                                     color: white;
                                     vertical-alignment: center;
@@ -4030,7 +4030,7 @@ export component AppWindow inherits Window {
                                     width: 30px;
                                     accessible-role: button;
                                     accessible-label: "Dismiss";
-                                    Text { text: "✕"; font-size: 12px; color: white; }
+                                    Text { text: "✕"; font-size: Theme.text-note; color: white; }
                                     TouchArea { mouse-cursor: pointer; clicked => { root.last-read-seen = true; } }
                                 }
                             }
@@ -4042,8 +4042,8 @@ export component AppWindow inherits Window {
                             border-radius: 15px;
                             background: Theme.raised;
                             drop-shadow-blur: 8px;
-                            drop-shadow-color: #00000060;
-                            older := Text { text: "Load older messages"; font-size: 12px; color: Theme.text; }
+                            drop-shadow-color: Theme.shadow;
+                            older := Text { text: "Load older messages"; font-size: Theme.text-note; color: Theme.text; }
                             TouchArea { mouse-cursor: pointer; clicked => { root.chat-from-bottom = max(0px, msgs.content-height + msgs.content-y - msgs.visible-height); root.stick-bottom = false; root.load-older(); } }
                         }
                         if !root.stick-bottom || root.has-newer: Rectangle {
@@ -4054,8 +4054,8 @@ export component AppWindow inherits Window {
                             border-radius: 19px;
                             background: Theme.raised;
                             drop-shadow-blur: 8px;
-                            drop-shadow-color: #00000060;
-                            Text { text: "↓"; font-size: 18px; color: Theme.text; }
+                            drop-shadow-color: Theme.shadow;
+                            Text { text: "↓"; font-size: Theme.text-title; color: Theme.text; }
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
@@ -4075,7 +4075,7 @@ export component AppWindow inherits Window {
                     if root.typing-text != "" && root.current-room != "": HorizontalLayout {
                         padding-left: 18px;
                         padding-right: 18px;
-                        Text { text: root.typing-text; font-size: 11px; font-italic: true; color: Theme.muted; overflow: elide; }
+                        Text { text: root.typing-text; font-size: Theme.text-small; font-italic: true; color: Theme.muted; overflow: elide; }
                     }
 
                     if root.suggestions.length > 0 && root.current-room != "": HorizontalLayout {
@@ -4083,7 +4083,7 @@ export component AppWindow inherits Window {
                         padding-right: 120px;
                         Rectangle {
                             background: Theme.panel;
-                            border-radius: 10px;
+                            border-radius: Theme.radius-large;
                             border-width: 1px;
                             border-color: Theme.border;
                             HorizontalLayout {
@@ -4093,7 +4093,7 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 for g[i] in root.suggestions: Rectangle {
                                     height: 30px;
-                                    border-radius: 6px;
+                                    border-radius: Theme.radius-small;
                                     background: i == root.sug-index ? Theme.accent-soft : sg-ta.has-hover ? Theme.hover : transparent;
                                     HorizontalLayout {
                                         padding-left: 8px;
@@ -4101,8 +4101,8 @@ export component AppWindow inherits Window {
                                         spacing: 10px;
                                         if g.picture.width > 0: VerticalLayout { alignment: center; Image { source: g.picture; width: 20px; height: 20px; } }
                                         if g.picture.width == 0: Text { text: g.label; color: Theme.text; font-size: g.kind == 1 ? 18px : 13px; font-weight: 600; vertical-alignment: center; }
-                                        Text { text: g.detail; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                                        if i == root.sug-index: Text { text: "Tab"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                                        Text { text: g.detail; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                        if i == root.sug-index: Text { text: "Tab"; color: Theme.muted; font-size: Theme.text-tiny; vertical-alignment: center; }
                                     }
                                     sg-ta := TouchArea { mouse-cursor: pointer; clicked => { root.pick-suggestion(g.insert, g.kind == 0 ? g.detail : ""); } }
                                 }
@@ -4122,7 +4122,7 @@ export component AppWindow inherits Window {
                         Rectangle { width: 3px; border-radius: 2px; background: Theme.accent; }
                         Text {
                             text: root.editing != "" ? "Editing your message" : "Replying to " + root.reply-label;
-                            color: Theme.muted; font-size: 12px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
+                            color: Theme.muted; font-size: Theme.text-note; overflow: elide; horizontal-stretch: 1; vertical-alignment: center;
                         }
                         IconBtn { icon: "✕"; size: 24px; clicked => { if root.reply-to != "" { root.cancel-reply(); } root.reply-to = ""; if root.editing != "" { root.editing = ""; root.draft = ""; } } }
                     }
@@ -4139,19 +4139,19 @@ export component AppWindow inherits Window {
                             alignment: start;
                             for f[i] in root.pending-files: Rectangle {
                                 height: 30px;
-                                border-radius: 8px;
+                                border-radius: Theme.radius;
                                 background: Theme.raised;
                                 HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 2px;
                                     spacing: 4px;
-                                    Text { text: "📎 " + f; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: elide; max-width: 220px; }
+                                    Text { text: "📎 " + f; color: Theme.text; font-size: Theme.text-note; vertical-alignment: center; overflow: elide; max-width: 220px; }
                                     IconBtn { icon: "✕"; size: 26px; clicked => { root.remove-pending-file(i); } }
                                 }
                             }
                             Text {
                                 text: root.pending-files.length == 1 ? "Type a caption, or press Enter to send" : "Type a caption, or press Enter to send them";
-                                color: Theme.muted; font-size: 11px; vertical-alignment: center;
+                                color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center;
                             }
                         }
                     }
@@ -4171,7 +4171,7 @@ export component AppWindow inherits Window {
                                 Text { text: "Preview: you haven't joined this room"; color: Theme.text; font-weight: 700; overflow: elide; }
                                 Text {
                                     text: root.messages.length > 0 && root.preview-note != "" ? root.preview-note : root.preview-info;
-                                    color: Theme.muted; font-size: 12px; overflow: elide;
+                                    color: Theme.muted; font-size: Theme.text-note; overflow: elide;
                                 }
                             }
                             VerticalLayout { alignment: center; Btn { text: "Close"; clicked => { root.activity(); root.preview-close(); } } }
@@ -4431,7 +4431,7 @@ export component AppWindow inherits Window {
                                 width: m.w;
                                 height: 2px;
                                 border-radius: 1px;
-                                background: #e5484d;
+                                background: Theme.danger;
                             }
                             if root.draft == "" && !NativeBox.on: Text {
                                 x: 14px;
@@ -4496,7 +4496,7 @@ export component AppWindow inherits Window {
                         padding-right: 14px;
                         padding-bottom: 8px;
                         spacing: 6px;
-                        Text { text: root.status; font-size: 11px; color: Theme.muted; wrap: char-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                        Text { text: root.status; font-size: Theme.text-small; color: Theme.muted; wrap: char-wrap; horizontal-stretch: 1; vertical-alignment: center; }
                         // Stops the downloads going on.
                         if root.downloading || root.uploading: IconBtn {
                             icon: "✕";
@@ -4580,7 +4580,7 @@ export component AppWindow inherits Window {
                                     }
                                     puid := TextInput {
                                         text: root.profile.user-id;
-                                        read-only: true; horizontal-alignment: center; font-size: 13px; color: Theme.muted; vertical-stretch: 0;
+                                        read-only: true; horizontal-alignment: center; font-size: Theme.text-body; color: Theme.muted; vertical-stretch: 0;
                                         selection-background-color: Theme.accent.transparentize(0.55);
                                     }
                                 }
@@ -4590,22 +4590,22 @@ export component AppWindow inherits Window {
                                     if root.profile.role != "": Pill { text: root.profile.role; }
                                     if root.profile.verified == 2: Rectangle {
                                         height: 18px; width: vt.preferred-width + 12px; border-radius: 9px; background: Theme.ok.transparentize(0.75);
-                                        vt := Text { text: "✓ Verified"; font-size: 10px; font-weight: 700; color: Theme.ok; }
+                                        vt := Text { text: "✓ Verified"; font-size: Theme.text-tiny; font-weight: 700; color: Theme.ok; }
                                     }
                                     if root.profile.verified == 1: Rectangle {
                                         height: 18px; width: nt.preferred-width + 12px; border-radius: 9px; background: Theme.raised;
-                                        nt := Text { text: "Not verified"; font-size: 10px; font-weight: 700; color: Theme.muted; }
+                                        nt := Text { text: "Not verified"; font-size: Theme.text-tiny; font-weight: 700; color: Theme.muted; }
                                     }
                                     if root.profile.verified == 3: Rectangle {
                                         height: 18px; width: ct.preferred-width + 12px; border-radius: 9px; background: Theme.danger.transparentize(0.75);
-                                        ct := Text { text: "⚠ Identity changed"; font-size: 10px; font-weight: 700; color: Theme.danger; }
+                                        ct := Text { text: "⚠ Identity changed"; font-size: Theme.text-tiny; font-weight: 700; color: Theme.danger; }
                                     }
                                 }
                                 if root.profile.verified == 3: Text {
                                     text: "You verified this person before, but their encryption identity has changed since. Verify them again before trusting new messages.";
-                                    font-size: 11px; color: Theme.danger; wrap: word-wrap; horizontal-alignment: center;
+                                    font-size: Theme.text-small; color: Theme.danger; wrap: word-wrap; horizontal-alignment: center;
                                 }
-                                if root.profile-loading: Text { text: "Loading…"; color: Theme.muted; horizontal-alignment: center; font-size: 12px; }
+                                if root.profile-loading: Text { text: "Loading…"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.text-note; }
                                 Rectangle { height: 4px; }
                                 if !root.profile.is-me: Btn {
                                     text: root.profile.has-dm ? "Message" : "Start a chat";
@@ -4618,16 +4618,16 @@ export component AppWindow inherits Window {
                                 }
                                 if root.profile.verified == 0 && !root.profile.is-me: Text {
                                     text: "This user hasn't set up encryption keys, so they can't be verified yet.";
-                                    font-size: 11px; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center;
+                                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; horizontal-alignment: center;
                                 }
                                 if root.profile.sessions.length > 0: VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "SESSIONS"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "SESSIONS"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     for d in root.profile.sessions: HorizontalLayout {
                                         spacing: 6px;
-                                        Text { text: d.verified ? "✓" : "⚠"; color: d.verified ? Theme.ok : Theme.muted; font-size: 12px; width: 14px; }
-                                        Text { text: d.name; color: Theme.text; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
-                                        Text { text: d.id; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                                        Text { text: d.verified ? "✓" : "⚠"; color: d.verified ? Theme.ok : Theme.muted; font-size: Theme.text-note; width: 14px; }
+                                        Text { text: d.name; color: Theme.text; font-size: Theme.text-note; overflow: elide; horizontal-stretch: 1; }
+                                        Text { text: d.id; color: Theme.muted; font-size: Theme.text-tiny; vertical-alignment: center; }
                                     }
                                 }
                                 HorizontalLayout {
@@ -4637,17 +4637,17 @@ export component AppWindow inherits Window {
                                 }
                                 if !root.profile.is-me && Prefs.send-reads: Text {
                                     text: "Everyone sees your read receipts (Settings: Let others see what I've read).";
-                                    font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                    font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                 }
                                 if !root.profile.is-me && !Prefs.send-reads: HorizontalLayout {
                                     spacing: 8px;
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         alignment: center;
-                                        Text { text: "Send them read receipts"; color: Theme.text; font-size: 12px; }
+                                        Text { text: "Send them read receipts"; color: Theme.text; font-size: Theme.text-note; }
                                         Text {
                                             text: "They see when you've read their messages, in chats with nobody else (or only others you've turned this on for). Everyone else still sees nothing.";
-                                            font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                         }
                                     }
                                     Switch {
@@ -4658,7 +4658,7 @@ export component AppWindow inherits Window {
                                 if !root.profile.is-me && (root.profile.can-kick || root.profile.can-ban): VerticalLayout {
                                     alignment: start;
                                     spacing: 6px;
-                                    Text { text: "MODERATION"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "MODERATION"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     HorizontalLayout {
                                         spacing: 8px;
                                         if root.profile.can-kick: Btn {
@@ -4678,7 +4678,7 @@ export component AppWindow inherits Window {
                                 if root.profile.can-set-level: VerticalLayout {
                                     alignment: start;
                                     spacing: 6px;
-                                    Text { text: "ROLE IN THIS ROOM"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "ROLE IN THIS ROOM"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         for r in [{ name: "Member", level: 0 }, { name: "Moderator", level: 50 }, { name: "Admin", level: 100 }]: Btn {
@@ -4723,12 +4723,12 @@ export component AppWindow inherits Window {
                                     }
                                     if root.confirm-mod != "" && root.confirm-mod != "kick" && root.confirm-mod != "ban": Text {
                                         text: root.profile.is-me ? "You're lowering your own level. You won't be able to raise it again yourself." : "They'll have as much power as you, and you won't be able to lower it again. Click again to confirm.";
-                                        font-size: 11px; color: Theme.danger; wrap: word-wrap;
+                                        font-size: Theme.text-small; color: Theme.danger; wrap: word-wrap;
                                     }
                                 }
                                 if !root.profile.is-me: Text {
                                     text: "Block this user";
-                                    font-size: 11px; color: Theme.muted; horizontal-alignment: center;
+                                    font-size: Theme.text-small; color: Theme.muted; horizontal-alignment: center;
                                     TouchArea { mouse-cursor: pointer; clicked => { root.profile-action("ignore", root.profile.user-id); } }
                                 }
                             }
@@ -4763,7 +4763,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.thread-messages.length <= 1: Text {
                                     text: "No replies yet.";
-                                    font-size: 12px; color: Theme.muted; horizontal-alignment: center;
+                                    font-size: Theme.text-note; color: Theme.muted; horizontal-alignment: center;
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
@@ -4786,7 +4786,7 @@ export component AppWindow inherits Window {
                                         if root.room-details.can-set-avatar: Rectangle {
                                             border-radius: self.width / 2;
                                             background: pic-ta.has-hover ? #00000080 : transparent;
-                                            if pic-ta.has-hover: Text { text: "Change"; color: white; font-size: 12px; font-weight: 700; }
+                                            if pic-ta.has-hover: Text { text: "Change"; color: white; font-size: Theme.text-note; font-weight: 700; }
                                             pic-ta := TouchArea { mouse-cursor: pointer; clicked => { root.room-avatar("change"); } }
                                         }
                                     }
@@ -4804,7 +4804,7 @@ export component AppWindow inherits Window {
                                         MenuItem { title: "Select all"; activated => { ralias.focus(); ralias.select-all(); } }
                                     }
                                     ralias := TextInput {
-                                        text: root.room-details.alias; read-only: true; horizontal-alignment: center; font-size: 12px; color: Theme.muted; vertical-stretch: 0;
+                                        text: root.room-details.alias; read-only: true; horizontal-alignment: center; font-size: Theme.text-note; color: Theme.muted; vertical-stretch: 0;
                                         selection-background-color: Theme.accent.transparentize(0.55);
                                     }
                                 }
@@ -4818,7 +4818,7 @@ export component AppWindow inherits Window {
                                 // Who can join (Element's Access): a room only.
                                 if root.room-details.can-set-join && !root.current-space && !root.info-editing: VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "WHO CAN JOIN"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "WHO CAN JOIN"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     HorizontalLayout {
                                         spacing: 6px;
                                         Btn { text: "Invited"; primary: root.room-details.join-kind == "invite"; horizontal-stretch: 1; clicked => { root.activity(); root.set-join-rule("invite"); } }
@@ -4827,12 +4827,12 @@ export component AppWindow inherits Window {
                                     }
                                     Text {
                                         text: root.room-details.join-kind == "space" ? "Members of the spaces it's in can find and join it, no invite needed." : root.room-details.join-kind == "public" ? "Anyone with the address can join." : "Space members: anyone in a space it's in can join without an invite.";
-                                        font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                     }
                                 }
                                 if !root.info-editing: VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "DESCRIPTION"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "DESCRIPTION"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     // Descriptions can be pages long (big rooms keep
                                     // their rules there): the first few lines here,
                                     // all of it, formatted, in a window of its own.
@@ -4855,21 +4855,21 @@ export component AppWindow inherits Window {
                                         Btn { text: "Copy"; clicked => { root.copy-text(root.room-details.topic); } }
                                     }
                                 }
-                                if root.room-details.history != "" && !root.info-editing: Text { text: root.room-details.history; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
-                                if root.room-details.secure != "" && !root.info-editing: Text { text: root.room-details.secure; font-size: 11px; color: Theme.accent; wrap: word-wrap; }
+                                if root.room-details.history != "" && !root.info-editing: Text { text: root.room-details.history; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
+                                if root.room-details.secure != "" && !root.info-editing: Text { text: root.room-details.secure; font-size: Theme.text-small; color: Theme.accent; wrap: word-wrap; }
                                 if root.pinned.length > 0 && !root.info-editing: VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "PINNED (RULES USUALLY LIVE HERE)"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "PINNED (RULES USUALLY LIVE HERE)"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     for p in root.pinned: Rectangle {
                                         background: Theme.raised;
-                                        border-radius: 8px;
+                                        border-radius: Theme.radius;
                                         VerticalLayout {
                                             padding: 8px;
                                             HorizontalLayout {
                                                 spacing: 8px;
-                                                Text { text: p.who; font-size: 11px; font-weight: 700; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
+                                                Text { text: p.who; font-size: Theme.text-small; font-weight: 700; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
                                                 Text {
-                                                    text: "Go to message ›"; font-size: 11px; color: go-ta.has-hover ? Theme.text : Theme.accent;
+                                                    text: "Go to message ›"; font-size: Theme.text-small; color: go-ta.has-hover ? Theme.text : Theme.accent;
                                                     go-ta := TouchArea {
                                                         mouse-cursor: pointer;
                                                         clicked => {
@@ -4910,7 +4910,7 @@ export component AppWindow inherits Window {
                                 if root.room-details.can-edit && !root.info-editing: Btn { text: "Edit name and description"; clicked => { root.info-editing = true; } }
                                 if !root.info-editing && root.current-space && root.room-details.can-edit && root.space-picks.length > 0: VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "ROOMS IN THIS SPACE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "ROOMS IN THIS SPACE"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     for r in root.space-picks: HorizontalLayout {
                                         spacing: 8px;
                                         Text { horizontal-stretch: 1; vertical-alignment: center; text: r.name; color: r.inside ? Theme.text : Theme.muted; overflow: elide; }
@@ -4919,7 +4919,7 @@ export component AppWindow inherits Window {
                                 }
                                 if !root.info-editing && !root.current-space: VerticalLayout {
                                     spacing: 6px;
-                                    Text { text: "SECURITY"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "SECURITY"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     HorizontalLayout {
                                         spacing: 8px;
                                         VerticalLayout {
@@ -4928,7 +4928,7 @@ export component AppWindow inherits Window {
                                             Text { text: "Encryption"; color: Theme.text; }
                                             Text {
                                                 text: root.room-details.encrypted ? "On. It can't be turned off again." : root.room-details.can-edit ? "Off: the server can read this room. Once on, it can't be turned off." : "Off: the server can read this room. Only those who may change its settings can turn it on.";
-                                                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                             }
                                         }
                                         Switch {
@@ -4948,7 +4948,7 @@ export component AppWindow inherits Window {
                                                     : root.moving-pq ? "Moving…"
                                                     : !root.room-details.can-move-pq ? "Off. Only the room's admins can move it to a room with the lock."
                                                     : "Turning it on moves to a new room with the lock: everyone here is invited, and told so here. They need Whisker.";
-                                                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                             }
                                         }
                                         Switch {
@@ -4962,15 +4962,15 @@ export component AppWindow inherits Window {
                                 }
                                 if root.pq-identity-changes.length > 0: VerticalLayout {
                                     spacing: 6px;
-                                    Text { text: "POST-QUANTUM IDENTITY CHANGED"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "POST-QUANTUM IDENTITY CHANGED"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     Text {
                                         text: "Their devices under the new identity get no padlocked messages until you accept it. Matrix verification can't vouch for it (it rests on the keys this guards against), so compare the new fingerprint with them in person or over another app first.";
-                                        font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                                        font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
                                     }
                                     for c in root.pq-identity-changes: VerticalLayout {
                                         spacing: 4px;
-                                        Text { text: c.user; font-size: 12px; font-weight: 700; color: Theme.text; wrap: char-wrap; }
-                                        Text { text: "Was  " + c.was + "\nNow  " + c.now; font-size: 12px; font-family: "monospace"; color: Theme.text; wrap: char-wrap; }
+                                        Text { text: c.user; font-size: Theme.text-note; font-weight: 700; color: Theme.text; wrap: char-wrap; }
+                                        Text { text: "Was  " + c.was + "\nNow  " + c.now; font-size: Theme.text-note; font-family: "monospace"; color: Theme.text; wrap: char-wrap; }
                                         HorizontalLayout {
                                             alignment: start;
                                             Btn { text: "Accept new identity"; clicked => { root.accept-pq-identity(c.user, c.identity); } }
@@ -4979,19 +4979,19 @@ export component AppWindow inherits Window {
                                 }
                                 if root.pq-left-out != "": VerticalLayout {
                                     spacing: 4px;
-                                    Text { text: "CAN'T READ YOUR PADLOCKED MESSAGES HERE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
-                                    Text { text: root.pq-left-out; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                                    Text { text: "CAN'T READ YOUR PADLOCKED MESSAGES HERE"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
+                                    Text { text: root.pq-left-out; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                                 }
                                 if root.room-details.can-invite: VerticalLayout {
                                     spacing: 6px;
-                                    Text { text: "INVITE"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "INVITE"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     HorizontalLayout {
                                         spacing: 8px;
                                         inv := Input { placeholder: "@name:server, @other:server"; accepted => { root.room-invite(inv.text); inv.text = ""; } }
                                         Btn { text: "Invite"; primary: true; height: 38px; enabled: inv.text != ""; clicked => { root.room-invite(inv.text); inv.text = ""; } }
                                     }
                                 }
-                                if root.room-info-status != "": Text { text: root.room-info-status; font-size: 12px; color: Theme.muted; wrap: char-wrap; }
+                                if root.room-info-status != "": Text { text: root.room-info-status; font-size: Theme.text-note; color: Theme.muted; wrap: char-wrap; }
                                 if !root.current-space && !root.info-editing: files-box := VerticalLayout {
                                     spacing: 4px;
                                     // A page turned: back to the top of the list, where it starts
@@ -5001,7 +5001,7 @@ export component AppWindow inherits Window {
                                         if !root.files-shown { return; }
                                         sv.content-y = max(min(0px, sv.visible-height - sv.content-height), -(files-box.absolute-position.y - panel-col.absolute-position.y));
                                     }
-                                    Text { text: "FILES"; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                    Text { text: "FILES"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                     if !root.files-shown: HorizontalLayout {
                                         alignment: start;
                                         Btn { text: "Show files"; clicked => { root.activity(); root.room-files("load"); } }
@@ -5022,7 +5022,7 @@ export component AppWindow inherits Window {
                                             accessible-label: label;
                                             Text {
                                                 text: label;
-                                                font-size: 13px;
+                                                font-size: Theme.text-body;
                                                 font-weight: root.files-tab == t ? 700 : 400;
                                                 color: root.files-tab == t ? Theme.text : Theme.muted;
                                             }
@@ -5034,7 +5034,7 @@ export component AppWindow inherits Window {
                                         spacing: 4px;
                                         for sec in root.media-sections: VerticalLayout {
                                             spacing: 6px;
-                                            Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
+                                            Text { text: sec.title; font-size: Theme.text-note; font-weight: 700; color: Theme.text; }
                                             Rectangle {
                                                 property <int> cols: max(2, floor((self.width + 6px) / 150px));
                                                 property <length> tile: (self.width - (self.cols - 1) * 6px) / self.cols;
@@ -5051,11 +5051,11 @@ export component AppWindow inherits Window {
                                                     act(a, id) => { root.activity(); root.message-action(a, id); }
                                                     open-link(l) => { root.open-link(l); }
                                                     copy(t) => { root.copy-text(t); }
-                                                    border-radius: 8px;
+                                                    border-radius: Theme.radius;
                                                     clip: true;
                                                     background: Theme.raised;
                                                     if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
-                                                    if f.thumb.width == 0: Text { text: f.kind; font-size: 10px; font-weight: 800; color: Theme.muted; }
+                                                    if f.thumb.width == 0: Text { text: f.kind; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
                                                     // Videos say so over their picture.
                                                     if f.kind == "VIDEO": Rectangle {
                                                         x: 5px;
@@ -5063,13 +5063,13 @@ export component AppWindow inherits Window {
                                                         width: 18px;
                                                         height: 18px;
                                                         border-radius: 9px;
-                                                        background: #000000a0;
+                                                        background: Theme.scrim;
                                                         Text { text: "▶"; font-size: 9px; color: white; }
                                                     }
                                                 }
                                             }
                                         }
-                                        if root.media-sections.length == 0 && !root.files-loading: Text { text: "No pictures or videos found yet."; font-size: 12px; color: Theme.muted; }
+                                        if root.media-sections.length == 0 && !root.files-loading: Text { text: "No pictures or videos found yet."; font-size: Theme.text-note; color: Theme.muted; }
                                         if root.files-pages[0].page > 1 || root.files-pages[0].older: FilesPager {
                                             at: root.files-pages[0];
                                             loading: root.files-loading;
@@ -5080,14 +5080,14 @@ export component AppWindow inherits Window {
                                         spacing: 4px;
                                         for sec in root.file-sections: VerticalLayout {
                                             spacing: 2px;
-                                            Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
+                                            Text { text: sec.title; font-size: Theme.text-note; font-weight: 700; color: Theme.text; }
                                             for f in sec.items: FileEntry {
                                                 height: 48px;
                                                 file: f;
                                                 act(a, id) => { root.activity(); root.message-action(a, id); }
                                                 open-link(l) => { root.open-link(l); }
                                                 copy(t) => { root.copy-text(t); }
-                                                border-radius: 8px;
+                                                border-radius: Theme.radius;
                                                 background: self.has-hover ? Theme.hover : transparent;
                                                 HorizontalLayout {
                                                     padding-left: 6px;
@@ -5098,7 +5098,7 @@ export component AppWindow inherits Window {
                                                         Rectangle {
                                                             width: 38px;
                                                             height: 30px;
-                                                            border-radius: 6px;
+                                                            border-radius: Theme.radius-small;
                                                             clip: true;
                                                             background: Theme.raised;
                                                             if f.thumb.width == 0: Text { text: f.kind; font-size: 9px; font-weight: 800; color: Theme.muted; }
@@ -5109,12 +5109,12 @@ export component AppWindow inherits Window {
                                                         alignment: center;
                                                         horizontal-stretch: 1;
                                                         Text { text: f.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                                        Text { text: f.detail; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                                        Text { text: f.detail; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
                                                     }
                                                 }
                                             }
                                         }
-                                        if root.file-sections.length == 0 && !root.files-loading: Text { text: "No other files found yet."; font-size: 12px; color: Theme.muted; }
+                                        if root.file-sections.length == 0 && !root.files-loading: Text { text: "No other files found yet."; font-size: Theme.text-note; color: Theme.muted; }
                                         if root.files-pages[1].page > 1 || root.files-pages[1].older: FilesPager {
                                             at: root.files-pages[1];
                                             loading: root.files-loading;
@@ -5127,7 +5127,7 @@ export component AppWindow inherits Window {
                                         // its title over the bottom.
                                         for sec in root.link-sections: VerticalLayout {
                                             spacing: 6px;
-                                            Text { text: sec.title; font-size: 12px; font-weight: 700; color: Theme.text; }
+                                            Text { text: sec.title; font-size: Theme.text-note; font-weight: 700; color: Theme.text; }
                                             Rectangle {
                                                 property <int> cols: max(2, floor((self.width + 6px) / 150px));
                                                 property <length> tile: (self.width - (self.cols - 1) * 6px) / self.cols;
@@ -5143,7 +5143,7 @@ export component AppWindow inherits Window {
                                                     act(a, id) => { root.activity(); root.message-action(a, id); }
                                                     open-link(l) => { root.open-link(l); }
                                                     copy(t) => { root.copy-text(t); }
-                                                    border-radius: 8px;
+                                                    border-radius: Theme.radius;
                                                     clip: true;
                                                     background: Theme.raised;
                                                     if f.thumb.width > 0: Image { source: f.thumb; width: parent.width; height: parent.height; image-fit: cover; }
@@ -5151,7 +5151,7 @@ export component AppWindow inherits Window {
                                                         x: 8px;
                                                         y: 8px;
                                                         text: f.kind;
-                                                        font-size: 10px;
+                                                        font-size: Theme.text-tiny;
                                                         font-weight: 800;
                                                         color: Theme.muted;
                                                     }
@@ -5166,7 +5166,7 @@ export component AppWindow inherits Window {
                                                             width: parent.width - 12px;
                                                             height: parent.height - 12px;
                                                             text: f.name;
-                                                            font-size: 11px;
+                                                            font-size: Theme.text-small;
                                                             font-weight: 600;
                                                             color: f.thumb.width > 0 ? white : Theme.text;
                                                             wrap: word-wrap;
@@ -5176,21 +5176,21 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        if root.link-sections.length == 0 && !root.files-loading: Text { text: "No links found yet."; font-size: 12px; color: Theme.muted; }
+                                        if root.link-sections.length == 0 && !root.files-loading: Text { text: "No links found yet."; font-size: Theme.text-note; color: Theme.muted; }
                                         if root.files-pages[2].page > 1 || root.files-pages[2].older: FilesPager {
                                             at: root.files-pages[2];
                                             loading: root.files-loading;
                                             turn(d) => { root.activity(); root.room-files(d + "-2"); }
                                         }
                                     }
-                                    if root.files-loading: Text { text: "Looking for files…"; font-size: 12px; color: Theme.muted; }
-                                    if root.files-shown && !root.files-loading && root.files-note != "": Text { text: root.files-note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                    if root.files-loading: Text { text: "Looking for files…"; font-size: Theme.text-note; color: Theme.muted; }
+                                    if root.files-shown && !root.files-loading && root.files-note != "": Text { text: root.files-note; font-size: Theme.text-note; color: Theme.muted; wrap: word-wrap; }
                                 }
-                                Text { text: "MEMBERS"; font-size: 10px; font-weight: 800; color: Theme.muted; }
-                                if root.members-loading: Text { text: "Loading members…"; font-size: 12px; color: Theme.muted; }
+                                Text { text: "MEMBERS"; font-size: Theme.text-tiny; font-weight: 800; color: Theme.muted; }
+                                if root.members-loading: Text { text: "Loading members…"; font-size: Theme.text-note; color: Theme.muted; }
                                 for mem in root.members: Rectangle {
                                     height: 44px;
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius;
                                     background: mta.has-hover ? Theme.hover : transparent;
                                     mta := TouchArea {
                                         mouse-cursor: pointer;
@@ -5205,7 +5205,7 @@ export component AppWindow inherits Window {
                                             alignment: center;
                                             horizontal-stretch: 1;
                                             Text { text: mem.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                            Text { text: mem.user-id; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                            Text { text: mem.user-id; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
                                         }
                                         if mem.role != "": VerticalLayout { alignment: center; Pill { text: mem.role; } }
                                     }
@@ -5333,9 +5333,9 @@ export component AppWindow inherits Window {
 
         if root.poll-open: Overlay {
             dismiss => { root.poll-open = false; }
-            Text { text: "Create a poll"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: "Create a poll"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             Input { text <=> root.poll-question; placeholder: "Question"; }
-            Text { text: "Answers, one per line (2 to 20)"; color: Theme.muted; font-size: 12px; }
+            Text { text: "Answers, one per line (2 to 20)"; color: Theme.muted; font-size: Theme.text-note; }
             TextBox { grow: false; text <=> root.poll-answers; box-height: 140px; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 12px;
@@ -5343,7 +5343,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "Show results while it's open"; color: Theme.text; }
-                    Text { text: "Off: everyone sees the count only once you end it."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: "Off: everyone sees the count only once you end it."; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.poll-disclosed; }
             }
@@ -5356,7 +5356,7 @@ export component AppWindow inherits Window {
                 }
                 Switch { checked <=> root.poll-multi; }
             }
-            if root.poll-error != "": Text { text: root.poll-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if root.poll-error != "": Text { text: root.poll-error; color: Theme.danger; font-size: Theme.text-note; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
@@ -5367,20 +5367,20 @@ export component AppWindow inherits Window {
 
         if root.sticker-save-open: Overlay {
             dismiss => { root.sticker-save-open = false; }
-            Text { text: root.sticker-as-emoji ? "Save as emoji" : "Save as sticker"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: root.sticker-as-emoji ? "Save as emoji" : "Save as sticker"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             Text {
                 text: root.sticker-as-emoji
                     ? "Give it a short name. Type :name: in a message to put it in the text, or pick it under React. Your list of emoji is kept in your vault, not on the server."
                     : "Give it a short name. Typing :name: then sends it, in any room. Your stickers are kept in your vault, not on the server.";
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap;
             }
-            if root.sticker-note != "": Text { text: root.sticker-note; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+            if root.sticker-note != "": Text { text: root.sticker-note; color: Theme.text; font-size: Theme.text-note; wrap: word-wrap; }
             sname := Input {
                 text <=> root.sticker-name;
                 placeholder: "name (letters, numbers, - or _)";
                 accepted(t) => { root.save-sticker(t); }
             }
-            if root.sticker-error != "": Text { text: root.sticker-error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+            if root.sticker-error != "": Text { text: root.sticker-error; color: Theme.danger; font-size: Theme.text-note; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 spacing: 8px;
@@ -5392,15 +5392,15 @@ export component AppWindow inherits Window {
         if root.stickers-open: Overlay {
             card-width: 460px;
             dismiss => { root.stickers-open = false; root.sticker-confirm = ""; }
-            Text { text: "Stickers and emoji"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: "Stickers and emoji"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             if root.stickers.length == 0: Text {
                 text: "No stickers or emoji yet. Right-click a picture in a chat and pick \"Save as sticker…\" or \"Save as emoji…\".";
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap;
             }
             if root.stickers.length > 0: Text {
                 text: (root.reply-to != "" ? "Click one to send it as your reply." : "Click one to send it, or type :name: in a message.")
                     + (Prefs.touch ? " Hold one to remove it." : " Right-click one (or ✕) to remove it.");
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap;
             }
             Flickable {
                 height: min(root.stickers.length * 72px, root.height - 240px);
@@ -5409,7 +5409,7 @@ export component AppWindow inherits Window {
                         property <string> key: x.emoji ? "emoji:" + x.name : x.name;
                         property <bool> confirming: root.sticker-confirm == self.key;
                         height: 72px;
-                        border-radius: 8px;
+                        border-radius: Theme.radius;
                         background: self.confirming ? Theme.danger.transparentize(0.85) : xta.has-hover ? Theme.hover : transparent;
                         // Phones: held still for a moment, it asks to be removed
                         // (and letting go then doesn't send it).
@@ -5518,7 +5518,7 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: root.call-stage == 2 ? Theme.accent : Theme.border;
             drop-shadow-blur: 14px;
-            drop-shadow-color: #00000060;
+            drop-shadow-color: Theme.shadow;
             TouchArea {}
             HorizontalLayout {
                 padding-left: 14px;
@@ -5579,7 +5579,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     for r in root.readers-list: Rectangle {
                         height: 44px;
-                        border-radius: 8px;
+                        border-radius: Theme.radius;
                         background: rta.has-hover ? Theme.hover : transparent;
                         HorizontalLayout {
                             padding-left: 8px;
@@ -5589,7 +5589,7 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 Text { text: r.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                Text { text: r.user-id; color: Theme.muted; font-size: 11px; overflow: elide; }
+                                Text { text: r.user-id; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
                             }
                         }
                         rta := TouchArea {
@@ -5758,7 +5758,7 @@ export component AppWindow inherits Window {
                     width: 42px;
                     height: 42px;
                     border-radius: 21px;
-                    background: vb.has-hover ? #000000d0 : #000000a0;
+                    background: vb.has-hover ? #000000d0 : Theme.scrim;
                     border-width: 1px;
                     border-color: #ffffff40;
                     Path {
@@ -5836,13 +5836,13 @@ export component AppWindow inherits Window {
             }
             if Player.loading: Rectangle {
                 width: 56px; height: 56px; border-radius: 28px;
-                background: #000000a0;
+                background: Theme.scrim;
                 if Player.progress > 0: Text { text: Player.progress + "%"; color: white; font-size: 14px; }
                 if Player.progress == 0: Dots {}
             }
             if !Player.playing && !Player.loading: Rectangle {
                 width: 56px; height: 56px; border-radius: 28px;
-                background: #000000a0;
+                background: Theme.scrim;
                 Text { text: "▶"; color: white; font-size: 22px; }
             }
             VideoBar {
@@ -5858,7 +5858,7 @@ export component AppWindow inherits Window {
                 height: 38px;
                 border-radius: 19px;
                 background: big-close.has-hover ? #ffffff30 : #ffffff14;
-                Text { text: "✕"; color: white; font-size: 18px; }
+                Text { text: "✕"; color: white; font-size: Theme.text-title; }
                 big-close := TouchArea { mouse-cursor: pointer; clicked => { Player.set-large(false); } }
             }
         }
@@ -5873,24 +5873,24 @@ export component AppWindow inherits Window {
         if root.picker-open: Overlay {
             card-width: 520px;
             dismiss => { root.picker-finish(false); }
-            Text { text: root.picker-title; font-size: 18px; font-weight: 800; color: Theme.text; }
-            Text { text: root.picker-dir; font-size: 11px; color: Theme.muted; overflow: elide; }
+            Text { text: root.picker-title; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
+            Text { text: root.picker-dir; font-size: Theme.text-small; color: Theme.muted; overflow: elide; }
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: "Go to"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                Text { text: "Go to"; color: Theme.muted; font-size: Theme.text-note; vertical-alignment: center; }
                 ComboBox { model: root.picker-places; selected => { root.picker-place(self.current-index); } }
                 // Another app's files: Files, a gallery, or a vault such as Enclave.
                 Btn { text: "From an app…"; clicked => { root.picker-apps(); } }
             }
             if root.picker-access == 0: Text {
                 text: "Whisker needs your permission to see the phone's files: allow it in the box Android shows (or in Settings → Apps → Whisker → Permissions).";
-                color: Theme.danger; font-size: 12px; wrap: word-wrap;
+                color: Theme.danger; font-size: Theme.text-note; wrap: word-wrap;
             }
             if root.picker-access < 2: HorizontalLayout {
                 spacing: 8px;
                 Text {
                     text: "Only photos, videos and music show. To see key files and other documents, let Whisker see all files.";
-                    color: Theme.muted; font-size: 11px; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                    color: Theme.muted; font-size: Theme.text-small; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
                 }
                 VerticalLayout { alignment: center; Btn { text: "All files…"; clicked => { root.picker-all-files(); } } }
             }
@@ -5901,7 +5901,7 @@ export component AppWindow inherits Window {
                     height: 26px;
                     border-radius: 13px;
                     background: grid-ta.has-hover ? Theme.hover : Theme.raised;
-                    grid-label := Text { text: root.picker-grid ? "☰  List" : "▦  Grid"; font-size: 12px; color: Theme.text; }
+                    grid-label := Text { text: root.picker-grid ? "☰  List" : "▦  Grid"; font-size: Theme.text-note; color: Theme.text; }
                     grid-ta := TouchArea { mouse-cursor: pointer; clicked => { root.picker-grid = !root.picker-grid; root.picker-view-picked(root.picker-grid); } }
                 }
             }
@@ -5909,7 +5909,7 @@ export component AppWindow inherits Window {
                 height: min(440px, max(160px, root.height - Safe.top - Safe.bottom - 360px));
                 for e[i] in root.picker-entries: Rectangle {
                     height: 60px;
-                    border-radius: 8px;
+                    border-radius: Theme.radius;
                     background: e.picked ? Theme.accent-soft : pick-ta.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -5923,7 +5923,7 @@ export component AppWindow inherits Window {
                             alignment: center;
                             horizontal-stretch: 1;
                             Text { text: e.name; color: Theme.text; overflow: elide; font-weight: e.dir ? 700 : 400; }
-                            if e.info != "": Text { text: e.info; color: Theme.muted; font-size: 11px; overflow: elide; }
+                            if e.info != "": Text { text: e.info; color: Theme.muted; font-size: Theme.text-small; overflow: elide; }
                         }
                         if e.picked: Text { text: "✓"; color: Theme.accent; font-weight: 800; vertical-alignment: center; }
                     }
@@ -5946,7 +5946,7 @@ export component AppWindow inherits Window {
                         y: 2px;
                         width: parent.width - 4px;
                         height: parent.height - 4px;
-                        border-radius: 6px;
+                        border-radius: Theme.radius-small;
                         clip: true;
                         background: Theme.raised;
                         if e.thumb.width > 0: Image { source: e.thumb; width: parent.width; height: parent.height; image-fit: cover; }
@@ -5955,29 +5955,29 @@ export component AppWindow inherits Window {
                             padding: 6px;
                             spacing: 4px;
                             HorizontalLayout { alignment: center; PickThumb { entry: e; size: 40px; } }
-                            Text { text: e.name; color: Theme.text; font-size: 11px; horizontal-alignment: center; overflow: elide; font-weight: e.dir ? 700 : 400; }
+                            Text { text: e.name; color: Theme.text; font-size: Theme.text-small; horizontal-alignment: center; overflow: elide; font-weight: e.dir ? 700 : 400; }
                         }
                         if e.kind == 2 && e.thumb.width > 0: Rectangle {
-                            x: 6px; y: parent.height - 26px; width: 20px; height: 20px; border-radius: 10px;
-                            background: #000000a0;
-                            Text { text: "▶"; color: white; font-size: 10px; }
+                            x: 6px; y: parent.height - 26px; width: 20px; height: 20px; border-radius: Theme.radius-large;
+                            background: Theme.scrim;
+                            Text { text: "▶"; color: white; font-size: Theme.text-tiny; }
                         }
                         if e.picked: Rectangle {
                             border-width: 3px;
                             border-color: Theme.accent;
-                            border-radius: 6px;
+                            border-radius: Theme.radius-small;
                             background: Theme.accent.transparentize(0.75);
                             Rectangle {
                                 x: parent.width - 28px; y: 6px; width: 22px; height: 22px; border-radius: 11px;
                                 background: Theme.accent;
-                                Text { text: "✓"; color: Theme.on-accent; font-weight: 800; font-size: 12px; }
+                                Text { text: "✓"; color: Theme.on-accent; font-weight: 800; font-size: Theme.text-note; }
                             }
                         }
                     }
                     TouchArea { mouse-cursor: pointer; clicked => { root.picker-tap(i); } }
                 }
             }
-            if root.picker-entries.length == 0: Text { text: "Nothing here."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+            if root.picker-entries.length == 0: Text { text: "Nothing here."; color: Theme.muted; font-size: Theme.text-note; horizontal-alignment: center; }
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
@@ -5996,13 +5996,13 @@ export component AppWindow inherits Window {
         if FileApps.offering: Overlay {
             card-width: 440px;
             dismiss => { FileApps.cancel(); }
-            Text { text: FileApps.title; font-size: 18px; font-weight: 800; color: Theme.text; wrap: word-wrap; }
-            Text { text: FileApps.note; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+            Text { text: FileApps.title; font-size: Theme.text-title; font-weight: 800; color: Theme.text; wrap: word-wrap; }
+            Text { text: FileApps.note; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
             if FileApps.offered.length > 0: ListView {
                 height: min(FileApps.offered.length * 56px, max(112px, root.height - Safe.top - Safe.bottom - 320px));
                 for a[i] in FileApps.offered: Rectangle {
                     height: 56px;
-                    border-radius: 8px;
+                    border-radius: Theme.radius;
                     background: offer-ta.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -6016,7 +6016,7 @@ export component AppWindow inherits Window {
             }
             if FileApps.offered.length == 0: Text {
                 text: "No app you've allowed can take this file. Choose apps in Settings → General → Apps files can go to.";
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -6032,16 +6032,16 @@ export component AppWindow inherits Window {
         if FileApps.sourcing: Overlay {
             card-width: 440px;
             dismiss => { FileApps.sourcing = false; }
-            Text { text: "Pick from"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: "Pick from"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             Text {
                 text: "What you pick is kept in Whisker's memory, never copied to the phone's storage. Enclave is listed once \"Let apps pick files from Enclave\" is on in its Settings.";
-                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
             }
             if FileApps.sources.length > 0: ListView {
                 height: min(FileApps.sources.length * 56px, max(112px, root.height - Safe.top - Safe.bottom - 300px));
                 for a[i] in FileApps.sources: Rectangle {
                     height: 56px;
-                    border-radius: 8px;
+                    border-radius: Theme.radius;
                     background: source-ta.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -6053,7 +6053,7 @@ export component AppWindow inherits Window {
                     source-ta := TouchArea { mouse-cursor: pointer; clicked => { FileApps.source(i); } }
                 }
             }
-            if FileApps.sources.length == 0: Text { text: "No app on this phone gives files to others."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            if FileApps.sources.length == 0: Text { text: "No app on this phone gives files to others."; color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 Btn { text: "Cancel"; clicked => { FileApps.sourcing = false; } }
@@ -6064,18 +6064,18 @@ export component AppWindow inherits Window {
         if FileApps.choosing: Overlay {
             card-width: 440px;
             dismiss => { FileApps.choosing = false; }
-            Text { text: "Apps files can go to"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: "Apps files can go to"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             Text {
                 text: FileApps.chosen == 0
                     ? "None ticked: every app that takes files is offered when you share a file or open one Whisker can't show. Tick the ones you use, so nothing goes anywhere else by mistake."
                     : "Only the ticked apps are offered when you share a file or open one Whisker can't show.";
-                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
             }
             ListView {
                 height: min(max(1, FileApps.all.length) * 56px, max(112px, root.height - Safe.top - Safe.bottom - 300px));
                 for a[i] in FileApps.all: Rectangle {
                     height: 56px;
-                    border-radius: 8px;
+                    border-radius: Theme.radius;
                     background: a.on ? Theme.accent-soft : choose-ta.has-hover ? Theme.hover : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -6148,7 +6148,7 @@ export component AppWindow inherits Window {
                             return false;
                         }
                     }
-                    if root.emoji-rows.length == 0: Text { text: "No emoji found."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                    if root.emoji-rows.length == 0: Text { text: "No emoji found."; color: Theme.muted; font-size: Theme.text-note; horizontal-alignment: center; }
                     esv := ScrollView {
                         vertical-stretch: 1;
                         content-width: self.visible-width;
@@ -6160,7 +6160,7 @@ export component AppWindow inherits Window {
                                 for e[c] in row.items: Rectangle {
                                     width: 38px;
                                     height: 38px;
-                                    border-radius: 8px;
+                                    border-radius: Theme.radius;
                                     background: r == root.emoji-row && c == root.emoji-col ? Theme.accent-soft : eta.has-hover ? Theme.hover : transparent;
                                     if e.picture.width > 0: Image { source: e.picture; width: 26px; height: 26px; }
                                     if e.picture.width == 0: Text { text: e.symbol; font-size: 22px; }
@@ -6178,10 +6178,10 @@ export component AppWindow inherits Window {
 
         if root.clear-open: Overlay {
             dismiss => { root.clear-open = false; }
-            Text { text: root.clear-own ? "Clear my messages" : "Clear messages"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: root.clear-own ? "Clear my messages" : "Clear messages"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             Text {
                 text: (root.clear-own ? "Deletes the messages you sent in " : "Deletes messages in ") + root.current-room-name + " for everyone, newest first. Their text is gone from the server and every app; this can't be undone. " + (root.clear-own ? "Other people's messages stay; the numbers count yours only." : "Room events (joins, renames) stay.") + " Bookmarked messages stay too; delete them one by one." + (root.files-deleted-too ? " Files you sent are removed from your server for everyone they were shared with; copies other servers already fetched, or people saved, can't be removed." : "");
-                color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                color: Theme.muted; font-size: Theme.text-note; wrap: word-wrap;
             }
             HorizontalLayout {
                 spacing: 8px;
@@ -6195,8 +6195,8 @@ export component AppWindow inherits Window {
         if root.forward-open: Overlay {
             card-width: 440px;
             dismiss => { root.forward-open = false; }
-            Text { text: "Forward message"; font-size: 18px; font-weight: 800; color: Theme.text; }
-            if root.forward-accounts.length > 1: Text { text: "Send it as:"; color: Theme.muted; font-size: 12px; }
+            Text { text: "Forward message"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
+            if root.forward-accounts.length > 1: Text { text: "Send it as:"; color: Theme.muted; font-size: Theme.text-note; }
             if root.forward-accounts.length > 1: Flickable {
                 height: 40px;
                 content-width: max(self.width, facc.preferred-width);
@@ -6230,7 +6230,7 @@ export component AppWindow inherits Window {
                     if root.forward-rooms.length == 0: Text { text: "No rooms found."; color: Theme.muted; horizontal-alignment: center; }
                     for f in root.forward-rooms: Rectangle {
                         height: 48px;
-                        border-radius: 8px;
+                        border-radius: Theme.radius;
                         background: fta.has-hover ? Theme.hover : transparent;
                         fta := TouchArea {}
                         HorizontalLayout {
@@ -6263,7 +6263,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.forward-status != "": Text { text: root.forward-status; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+            if root.forward-status != "": Text { text: root.forward-status; font-size: Theme.text-note; color: Theme.muted; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
                 Btn { text: "Done"; primary: true; clicked => { root.forward-open = false; } }
@@ -6276,7 +6276,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 spacing: 10px;
                 VerticalLayout { alignment: center; BookmarkMark { size: 20px; } }
-                Text { text: "Bookmarks"; font-size: 18px; font-weight: 800; color: Theme.text; vertical-alignment: center; }
+                Text { text: "Bookmarks"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; vertical-alignment: center; }
                 if root.bookmarks-total > 0: VerticalLayout { alignment: center; Pill { text: root.bookmarks-total; } }
                 Rectangle { horizontal-stretch: 1; }
                 IconBtn { icon: "✕"; size: 30px; clicked => { root.bookmarks-open = false; } }
@@ -6296,11 +6296,11 @@ export component AppWindow inherits Window {
                         HorizontalLayout { alignment: center; BookmarkMark { size: 40px; filled: false; tint: Theme.muted; } }
                         Text {
                             text: root.bookmarks-total == 0 ? "Nothing bookmarked yet. Bookmark a message from its menu to find it here." : "No bookmarks match.";
-                            color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; font-size: 13px;
+                            color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; font-size: Theme.text-body;
                         }
                     }
                     for b in root.bookmarks: Rectangle {
-                        border-radius: 10px;
+                        border-radius: Theme.radius-large;
                         border-width: 1px;
                         border-color: Theme.border;
                         background: bta.has-hover && !b.gone ? Theme.hover : Theme.raised;
@@ -6319,26 +6319,26 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: b.who; font-weight: 700; color: Theme.text; font-size: 13px; overflow: elide; horizontal-stretch: 1; }
-                                    Text { text: b.when; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                    Text { text: b.who; font-weight: 700; color: Theme.text; font-size: Theme.text-body; overflow: elide; horizontal-stretch: 1; }
+                                    Text { text: b.when; color: Theme.muted; font-size: Theme.text-small; vertical-alignment: center; }
                                 }
-                                Text { text: b.text; color: b.gone ? Theme.muted : Theme.text; font-size: 13px; wrap: word-wrap; max-height: 58px; overflow: elide; }
+                                Text { text: b.text; color: b.gone ? Theme.muted : Theme.text; font-size: Theme.text-body; wrap: word-wrap; max-height: 58px; overflow: elide; }
                                 // The room, as a tag.
                                 HorizontalLayout {
                                     alignment: start;
                                     Rectangle {
                                         height: 20px;
-                                        border-radius: 10px;
+                                        border-radius: Theme.radius-large;
                                         background: b.gone ? Theme.active : Theme.accent-soft;
                                         HorizontalLayout {
                                             padding-left: 8px;
                                             padding-right: 8px;
                                             spacing: 4px;
-                                            Text { text: "#"; color: b.gone ? Theme.muted : Theme.accent; font-size: 11px; font-weight: 800; vertical-alignment: center; }
+                                            Text { text: "#"; color: b.gone ? Theme.muted : Theme.accent; font-size: Theme.text-small; font-weight: 800; vertical-alignment: center; }
                                             Text {
                                                 text: b.place + (b.gone ? " · left" : "");
                                                 accessible-label: "in " + b.place;
-                                                color: b.gone ? Theme.muted : Theme.text; font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                                                color: b.gone ? Theme.muted : Theme.text; font-size: Theme.text-small; font-weight: 600; vertical-alignment: center; overflow: elide;
                                             }
                                         }
                                     }
@@ -6353,13 +6353,13 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.bookmarks-note != "": Text { text: root.bookmarks-note; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+            if root.bookmarks-note != "": Text { text: root.bookmarks-note; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
         }
 
         if root.share-open: Overlay {
             card-width: 440px;
             dismiss => { if !root.share-busy { root.share-cancel(); } }
-            Text { text: "Share " + root.share-what; font-size: 18px; font-weight: 800; color: Theme.text; overflow: elide; }
+            Text { text: "Share " + root.share-what; font-size: Theme.text-title; font-weight: 800; color: Theme.text; overflow: elide; }
             Text {
                 text: root.share-step == 0 ? "Which account should send it?" : "Pick a room for " + root.share-account-name + ".";
                 color: Theme.muted;
@@ -6378,7 +6378,7 @@ export component AppWindow inherits Window {
                         spacing: 2px;
                         for a in root.share-accounts: Rectangle {
                             height: 52px;
-                            border-radius: 8px;
+                            border-radius: Theme.radius;
                             background: sata.has-hover ? Theme.hover : transparent;
                             sata := TouchArea { clicked => { root.share-pick-account(a.id); } }
                             HorizontalLayout {
@@ -6390,7 +6390,7 @@ export component AppWindow inherits Window {
                                     alignment: center;
                                     horizontal-stretch: 1;
                                     Text { text: a.name; color: Theme.text; font-weight: 600; overflow: elide; }
-                                    if a.user-id != a.name: Text { text: a.user-id; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                    if a.user-id != a.name: Text { text: a.user-id; color: Theme.muted; font-size: Theme.text-note; overflow: elide; }
                                 }
                             }
                         }
@@ -6400,7 +6400,7 @@ export component AppWindow inherits Window {
                         spacing: 2px;
                         for f in root.forward-rooms: Rectangle {
                             height: 48px;
-                            border-radius: 8px;
+                            border-radius: Theme.radius;
                             background: srta.has-hover && !root.share-busy ? Theme.hover : transparent;
                             srta := TouchArea {
                                 enabled: !root.share-busy && f.id != root.forward-asking;
@@ -6428,7 +6428,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.share-status != "": Text { text: root.share-status; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+            if root.share-status != "": Text { text: root.share-status; font-size: Theme.text-note; color: Theme.muted; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 8px;
                 if root.share-step == 1 && root.share-accounts.length > 1: Btn { text: "Back"; enabled: !root.share-busy; clicked => { root.share-back(); } }
@@ -6440,7 +6440,7 @@ export component AppWindow inherits Window {
         if root.create-open: Overlay {
             card-width: 420px;
             dismiss => { root.create-open = false; }
-            Text { text: root.create-dm ? "Message someone" : "Create a room"; font-size: 18px; font-weight: 800; color: Theme.text; }
+            Text { text: root.create-dm ? "Message someone" : "Create a room"; font-size: Theme.text-title; font-weight: 800; color: Theme.text; }
             HorizontalLayout {
                 spacing: 4px;
                 Tab { text: "Room"; active: !root.create-dm; clicked => { root.create-dm = false; root.create-error = ""; } }
@@ -6449,7 +6449,7 @@ export component AppWindow inherits Window {
             cuser := Input { visible: root.create-dm; height: root.create-dm ? 38px : 0; placeholder: "Their address: @name:server"; }
             if root.create-dm: Text {
                 text: "For someone you can't tap on: paste the address they gave you. If you already have a chat with them, it opens.";
-                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
             }
             cname := Input { visible: !root.create-dm; height: root.create-dm ? 0 : 38px; placeholder: "Room name"; }
             ctopic := Input { visible: !root.create-dm; height: root.create-dm ? 0 : 38px; placeholder: "Description (optional)"; }
@@ -6460,7 +6460,7 @@ export component AppWindow inherits Window {
             }
             if root.create-public: Text {
                 text: "Anyone can find and join it, and it's listed in your server's room directory.";
-                font-size: 11px; color: Theme.muted; wrap: word-wrap;
+                font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
             }
             calias := Input { visible: root.create-public; height: root.create-public ? 38px : 0; placeholder: "Address, e.g. cats → #cats:yourserver"; }
             if !root.create-dm: HorizontalLayout {
@@ -6469,7 +6469,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "A space"; color: Theme.text; }
-                    Text { text: "A folder of rooms you can share. Add rooms to it from its info. Spaces aren't encrypted: the rooms in them can be."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: "A folder of rooms you can share. Add rooms to it from its info. Spaces aren't encrypted: the rooms in them can be."; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-space; }
             }
@@ -6479,7 +6479,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "End-to-end encrypted"; color: Theme.text; }
-                    Text { text: root.create-dm ? "Can't be turned off later." : "Can't be turned off later. Usually off for big public rooms."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: root.create-dm ? "Can't be turned off later." : "Can't be turned off later. Usually off for big public rooms."; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-encrypted; }
             }
@@ -6491,7 +6491,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "Hide the name and topic from servers"; color: Theme.text; }
-                    Text { text: "Encrypted like the messages. Element shows them only with its labs option on; other apps show a room with no name. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: "Encrypted like the messages. Element shows them only with its labs option on; other apps show a room with no name. Can't be turned off later."; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-hide-state; }
             }
@@ -6501,7 +6501,7 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text { text: "Post-quantum lock (experimental)"; color: Theme.text; }
-                    Text { text: root.create-dm ? "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the chat: they need Whisker too. Always starts a new chat. Can't be turned off later." : "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: 11px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: root.create-dm ? "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the chat: they need Whisker too. Always starts a new chat. Can't be turned off later." : "A second lock on every message (ML-KEM-1024), so recorded traffic can't be read by a future quantum computer. Only Whisker can read the room: people on other apps see a notice and nothing else. Can't be turned off later."; font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap; }
                 }
                 Switch { checked <=> root.create-pq; }
             }
@@ -6531,7 +6531,7 @@ export component AppWindow inherits Window {
             dismiss => { }
             Text {
                 text: root.verify-self ? "Verify this session" : "Verify " + root.verify-name;
-                font-size: 18px; font-weight: 800; color: Theme.text; wrap: word-wrap;
+                font-size: Theme.text-title; font-weight: 800; color: Theme.text; wrap: word-wrap;
             }
             if root.verify-state == "incoming": VerticalLayout {
                 spacing: 10px;
@@ -6572,13 +6572,13 @@ export component AppWindow inherits Window {
                         y: self.line * 78px;
                         width: 58px;
                         height: 74px;
-                        border-radius: 8px;
+                        border-radius: Theme.radius;
                         background: Theme.raised;
                         VerticalLayout {
                             alignment: center;
                             spacing: 4px;
                             Text { text: e.symbol; font-size: 26px; horizontal-alignment: center; }
-                            Text { text: e.name; font-size: 10px; font-weight: 700; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
+                            Text { text: e.name; font-size: Theme.text-tiny; font-weight: 700; color: Theme.text; horizontal-alignment: center; wrap: word-wrap; }
                         }
                     }
                 }
@@ -6596,7 +6596,7 @@ export component AppWindow inherits Window {
             }
             if root.verify-state == "done": VerticalLayout {
                 spacing: 10px;
-                Text { text: "✓ Verified"; font-size: 18px; font-weight: 800; color: Theme.ok; }
+                Text { text: "✓ Verified"; font-size: Theme.text-title; font-weight: 800; color: Theme.ok; }
                 Text { text: root.verify-self ? "This session is now trusted by your other sessions." : root.verify-name + " is verified. You'll be warned if their keys ever change."; wrap: word-wrap; color: Theme.muted; }
                 HorizontalLayout { alignment: end; Btn { text: "Done"; primary: true; clicked => { root.verify-action("close"); } } }
             }

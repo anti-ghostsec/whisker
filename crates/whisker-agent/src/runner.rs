@@ -1176,6 +1176,10 @@ impl AgentRunner {
             None => standing::gate_questions(&shown, &Default::default(), 1),
         };
         if can_reply && !shown.is_empty() && shown.trim_matches(|c: char| !c.is_alphanumeric() && c != '_') != "NO_REPLY" {
+            // In the account's writing style (its Writing style tab), with
+            // the names it pings kept as they are so they still link.
+            let keep: Vec<String> = members.iter().flat_map(|(n, id)| [format!("@{}", n.trim()), id.to_string()]).collect();
+            let shown = crate::styled(self.cfg.account, &shown, &keep);
             whisker_core::secure::send_content(room, agent_message(&shown, &members), None, None).await?;
             return Ok((true, state, asked));
         }

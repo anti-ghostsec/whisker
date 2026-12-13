@@ -93,6 +93,8 @@ impl Ctl {
             let kept = self.mgr.extra::<Vec<Sticker>>(v, stickers::VAULT_KEY).await.unwrap_or_default();
             let emoji = self.mgr.extra::<Vec<Sticker>>(v, stickers::EMOJI_KEY).await.unwrap_or_default();
             self.st.lock().unwrap().vault_stickers.insert(v.clone(), (kept, emoji));
+            let me = self.clone();
+            whisker_agent::set_styler(std::sync::Arc::new(move |account, text, keep| me.written_keeping(Some(account), text, keep)));
             handles.extend(whisker_agent::start_vault(&self.mgr, v).await);
         }
         self.note_account_vaults().await;

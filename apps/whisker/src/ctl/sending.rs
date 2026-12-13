@@ -63,6 +63,11 @@ impl Ctl {
     /// `text` as `account` sends it: Settings → Writing, and the account's
     /// own style and rules (see its page in Settings).
     pub(crate) fn written(&self, account: Option<AccountId>, text: &str) -> String {
+        let keep: Vec<String> = self.st.lock().unwrap().mentions.iter().map(|(n, _)| n.clone()).collect();
+        self.written_with(account, text, &keep)
+    }
+
+    fn written_with(&self, account: Option<AccountId>, text: &str, keep: &[String]) -> String {
         let (fix, unify) = {
             let st = self.settings.lock().unwrap();
             (st.light_fixes, st.unify_writing)
@@ -74,9 +79,13 @@ impl Ctl {
             let vault = account.and_then(|a| st.account_vaults.get(&a)).and_then(|v| st.own_words.get(v)).map(|t| writing::Words::parse(t)).unwrap_or_default();
             (w.style(unify), writing::Words::parse(&w.words).then(vault))
         };
-        // The names of people picked to mention stay as they are, so they're still linked.
-        let keep: Vec<String> = self.st.lock().unwrap().mentions.iter().map(|(n, _)| n.clone()).collect();
-        writing::tidy_keeping(text, fix, style.as_ref(), &own, &keep)
+        writing::tidy_keeping(text, fix, style.as_ref(), &own, keep)
+    }
+
+    /// [`Self::written`], keeping each of `keep` just as it is (an AI
+    /// account's reply, with the names it pings).
+    pub(crate) fn written_keeping(&self, account: Option<AccountId>, text: &str, keep: &[String]) -> String {
+        self.written_with(account, text, keep)
     }
 
     pub(crate) async fn send(&self, text: String) {

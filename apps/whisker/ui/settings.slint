@@ -1342,15 +1342,12 @@ component AccountPage inherits VerticalLayout {
             if root.rules-text == root.rules-seen { root.rules-text = root.account.style-rules; }
             root.rules-seen = root.account.style-rules;
         }
-        if root.account.is-agent && root.tab == "writing" { root.tab = "profile"; }
     }
     init => { root.rules-for = root.account.id; }
 
     TabStrip {
         current <=> root.tab;
-        tabs: root.account.is-agent
-            ? [{ id: "profile", label: "Profile" }, { id: "security", label: "Security" }]
-            : [{ id: "profile", label: "Profile" }, { id: "writing", label: "Writing style" }, { id: "security", label: "Security" }];
+        tabs: [{ id: "profile", label: "Profile" }, { id: "writing", label: "Writing style" }, { id: "security", label: "Security" }];
     }
 
     if root.tab == "profile": Card {
@@ -1403,7 +1400,9 @@ component AccountPage inherits VerticalLayout {
     }
     if root.tab == "writing": Card {
         title: "Writing style";
-        subtitle: "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
+        subtitle: root.account.is-agent
+            ? "How this AI's replies are written: its own words and habits, put on each reply as it goes out. Code, links and names are left alone."
+            : "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
         StylePick {
             label: "This account writes";
             model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];

@@ -132,6 +132,31 @@ fn tidy(text: &str) -> String {
 
 /// `text` cut to at most `max` characters (0: no limit), ending at the last
 /// sentence or line end that fits, so a long reply doesn't stop mid-word.
+/// HTML line breaks (`<br>`, `<br/>`, `<br />`, any case) as real ones.
+/// Models trained on web text write them, and chat shows them as text.
+/// Code is left alone.
+pub fn real_breaks(text: &str) -> String {
+    if text.contains("```") || text.contains('`') {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.to_ascii_lowercase().find("<br") {
+        let tail = &rest[i + 3..];
+        let close = tail.trim_start_matches(' ').trim_start_matches('/');
+        if let Some(after) = close.strip_prefix('>') {
+            out.push_str(rest[..i].trim_end_matches(' '));
+            out.push('\n');
+            rest = after.trim_start_matches(' ');
+        } else {
+            out.push_str(&rest[..i + 3]);
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn cap(text: &str, max: usize) -> String {
     if max == 0 || text.chars().count() <= max {
         return text.to_owned();
@@ -155,6 +180,14 @@ pub fn cap(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_breaks_become_line_breaks() {
+        assert_eq!(real_breaks("smile on him <br>and ghost"), "smile on him\nand ghost");
+        assert_eq!(real_breaks("a<BR/>b<br />c"), "a\nb\nc");
+        assert_eq!(real_breaks("<brave> stays"), "<brave> stays");
+        assert_eq!(real_breaks("`<br>` in code"), "`<br>` in code");
+    }
 
     #[test]
     fn cut_replies_end_on_a_finished_sentence() {

@@ -1157,7 +1157,7 @@ impl AgentRunner {
                 self.cfg.max_tokens
             );
         }
-        let shown = reply::cap(shown.trim(), self.cfg.reply_chars);
+        let shown = reply::cap(reply::real_breaks(shown.trim()).trim(), self.cfg.reply_chars);
         // A question it already asked here lately isn't asked again.
         let (shown, asked) = match mem {
             Some(m) => {

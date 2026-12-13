@@ -325,13 +325,24 @@ impl Ctl {
             w.changed = now_ms().max(w.changed + 1);
             w.clone()
         };
-        if let Err(e) = self.save_writing(&a, w).await {
+        if let Err(e) = self.save_writing(&a, w.clone()).await {
             return self.settings_msg(format!("Couldn't save it: {e:#}"));
         }
         let me = self.clone();
         self.spawn(async move { me.sync_writing(id).await });
-        // The page shows what was picked (a shuffle, say).
-        self.open_settings(format!("account:{id}")).await;
+        // The page shows what was picked (a shuffle, say). An AI's page
+        // isn't reopened: that would drop its unsaved settings.
+        if a.kind == AccountKind::Agent {
+            self.ui(move |u| {
+                let mut f = u.get_account_form();
+                if f.id.as_str() == id.to_string() {
+                    crate::ctl::apply_style(&mut f, &w);
+                    u.set_account_form(f);
+                }
+            });
+        } else {
+            self.open_settings(format!("account:{id}")).await;
+        }
     }
 
     /// What a vault keeps for each of its accounts by user id (its writing

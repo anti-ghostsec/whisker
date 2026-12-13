@@ -237,6 +237,8 @@ impl Ctl {
             *VISION.lock().unwrap() = None;
             agent = agent_form::to_form(aid, &a.display_name, cfg);
             agent.standing = self.standing_list(&a.vault, aid).await.into();
+            // For its writing style.
+            account_data = Some((a.clone(), None, None));
             // Opening the page again drops an import that wasn't saved.
             self.st.lock().unwrap().pending_cards.remove(&aid);
             // The card's picture is decoded after the page shows (it can be big).
@@ -263,6 +265,7 @@ impl Ctl {
         }
         let px = self.avatars.clone();
         let general = id == "general";
+        let account_page = id.starts_with("account:");
         let shown_account = account_data.as_ref().map(|(a, _, _)| a.id);
         let acct_writing = shown_account.and_then(|a| self.st.lock().unwrap().writing.get(&a).cloned()).unwrap_or_default();
         self.ui(move |u| {
@@ -307,26 +310,20 @@ impl Ctl {
                         recovery_key: s(""),
                         vault: vault_list.iter().position(|(v, _)| *v == a.vault).unwrap_or(0) as i32,
                         vaults: ModelRc::new(VecModel::from(vault_names.clone())),
-                        style_mode: acct_writing.mode as i32,
-                        style_lower: acct_writing.own.as_ref().is_some_and(|o| o.lowercase),
-                        style_stop: acct_writing.own.as_ref().is_some_and(|o| o.full_stop),
-                        style_uk: acct_writing.own.as_ref().is_some_and(|o| o.british),
-                        style_nose: acct_writing.own.as_ref().is_some_and(|o| o.nose),
-                        style_emoji: acct_writing.own.as_ref().is_some_and(|o| o.emoji),
-                        style_ellipsis: acct_writing.own.as_ref().is_some_and(|o| o.ellipsis),
-                        style_calm: acct_writing.own.as_ref().is_some_and(|o| o.calm),
-                        style_all_lower: acct_writing.own.as_ref().is_some_and(|o| o.all_lower),
-                        style_no_apostrophes: acct_writing.own.as_ref().is_some_and(|o| o.no_apostrophes),
-                        style_loud: acct_writing.own.as_ref().is_some_and(|o| o.loud),
-                        style_no_question: acct_writing.own.as_ref().is_some_and(|o| o.no_question),
-                        style_furry: acct_writing.own.as_ref().is_some_and(|o| o.furry),
-                        style_words: ModelRc::new(VecModel::from(style_words(acct_writing.own.as_ref()))),
-                        style_rules: s(&acct_writing.words),
+                        ..AccountForm::default()
                     }
                 }
                 None => AccountForm::default(),
             };
+            let mut account_form = account_form;
+            if account_data.is_some() {
+                apply_style(&mut account_form, &acct_writing);
+            }
             u.set_account_form(account_form);
+            // A new AI starts where its model is picked.
+            if !agent.exists {
+                u.set_ai_tab(s("model"));
+            }
             u.set_agent_form(agent);
             u.set_models(ModelRc::new(VecModel::from(models)));
             u.set_image_models(ModelRc::new(VecModel::from(image_models)));
@@ -337,7 +334,9 @@ impl Ctl {
             u.set_settings_message(s(""));
             u.set_screen(2);
         });
-        if let Some(aid) = shown_account {
+        if let Some(aid) = shown_account
+            && account_page
+        {
             self.load_devices(aid);
         }
         if general {
@@ -833,4 +832,23 @@ impl Ctl {
             }
         });
     }
+}
+
+/// Puts account writing style `w` on the account page's form.
+pub(crate) fn apply_style(f: &mut AccountForm, w: &writing::AccountWriting) {
+    f.style_mode = w.mode as i32;
+    f.style_lower = w.own.as_ref().is_some_and(|o| o.lowercase);
+    f.style_stop = w.own.as_ref().is_some_and(|o| o.full_stop);
+    f.style_uk = w.own.as_ref().is_some_and(|o| o.british);
+    f.style_nose = w.own.as_ref().is_some_and(|o| o.nose);
+    f.style_emoji = w.own.as_ref().is_some_and(|o| o.emoji);
+    f.style_ellipsis = w.own.as_ref().is_some_and(|o| o.ellipsis);
+    f.style_calm = w.own.as_ref().is_some_and(|o| o.calm);
+    f.style_all_lower = w.own.as_ref().is_some_and(|o| o.all_lower);
+    f.style_no_apostrophes = w.own.as_ref().is_some_and(|o| o.no_apostrophes);
+    f.style_loud = w.own.as_ref().is_some_and(|o| o.loud);
+    f.style_no_question = w.own.as_ref().is_some_and(|o| o.no_question);
+    f.style_furry = w.own.as_ref().is_some_and(|o| o.furry);
+    f.style_words = ModelRc::new(VecModel::from(style_words(w.own.as_ref())));
+    f.style_rules = s(&w.words);
 }

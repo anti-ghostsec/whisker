@@ -1308,6 +1308,133 @@ component DeviceView inherits VerticalLayout {
     }
 }
 
+// The writing style cards: on an account's Writing style tab, and on an AI's page.
+component WritingStyle inherits VerticalLayout {
+    in property <AccountForm> account;
+    callback profile-edit(string, string, string);
+    pure callback try-writing(string, string) -> string;
+    spacing: 14px;
+    // The account the rules box was filled for (so a toggle doesn't undo typing).
+    property <string> rules-for;
+    property <string> rules-text: account.style-rules;
+    property <string> try-text: "hey, I'm gonna be late tomorrow lol! is that ok?";
+    // The saved rules last shown: when they change (a template picked),
+    // the box shows them too, unless you'd edited it.
+    property <string> rules-seen;
+    changed account => {
+        if root.rules-for != root.account.id {
+            root.rules-for = root.account.id;
+            root.rules-text = root.account.style-rules;
+            root.rules-seen = root.account.style-rules;
+        } else if root.account.style-rules != root.rules-seen {
+            if root.rules-text == root.rules-seen { root.rules-text = root.account.style-rules; }
+            root.rules-seen = root.account.style-rules;
+        }
+    }
+    init => { root.rules-for = root.account.id; }
+    Card {
+        title: "Writing style";
+        subtitle: root.account.is-agent
+            ? "How this AI's replies are written: its own words and habits, put on each reply as it goes out. Code, links and names are left alone."
+            : "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
+        StylePick {
+            label: "This account writes";
+            model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];
+            index: root.account.style-mode;
+            picked(i) => { root.profile-edit("writing", root.account.id, "mode\n" + i); }
+        }
+        if root.account.style-mode == 1: Text {
+            text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
+        }
+        if root.account.style-mode != 2: Text {
+            text: "Pick \"In a style of its own\" for its own words and habits. Your own rules below work in every mode.";
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if root.account.style-mode == 2: Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
+        }
+        StylePick {
+            label: "Start from a template";
+            model: ["Pick one", "Furry (Awroof, oki, :3, xD)", "Gen Z (fr, ngl, bet, 💀)", "Gen Alpha (wsg, sigma, sus, 💀)", "Millennial (😂, yasss, omg)", "Boomer (Okay. Talk soon. :-)"];
+            index: 0;
+            picked(i) => { if i > 0 { root.profile-edit("writing", root.account.id, "template\n" + (i - 1)); } }
+        }
+        Text {
+            text: "A template sets this account's words and habits, and puts its slang in Your own rules (between its # lines). Change any of it after.";
+            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
+        }
+    }
+    if root.account.style-mode == 2: Card {
+        title: "Words";
+        subtitle: "Any of a word's forms you type is sent as the one picked here.";
+        for w in root.account.style-words: StyleRow {
+            label: w.label;
+            model: w.choices;
+            index: w.index;
+            picked(i) => { root.profile-edit("writing", root.account.id, w.key + "\n" + i); }
+        }
+    }
+    if root.account.style-mode == 2: Card {
+        title: "Habits";
+        subtitle: "Capitals, punctuation and smileys.";
+        UpSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Writes everything in lowercase, i too"; checked: root.account.style-all-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "all-lower\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Doubles ! and ? (great!! really??)"; checked: root.account.style-loud; toggled(b) => { root.profile-edit("writing", root.account.id, "loud\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Leaves the ? off the end"; checked: root.account.style-no-question; toggled(b) => { root.profile-edit("writing", root.account.id, "no-question\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Furry faces (:3, ;3, xD)"; checked: root.account.style-furry; toggled(b) => { root.profile-edit("writing", root.account.id, "furry\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
+        UpSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
+    }
+    Card {
+        title: "Your own rules";
+        subtitle: "Build this account's own way of talking: what you type, > (or =), then what it sends. One rule per line, for words, phrases and marks. Give a rule several answers with | between them, or more lines for the same word: one is picked at random each time. A word on its own line is never changed. [end] > xD | :3 adds one of them to the end of each message, [start] > … to the start, and [end 30%] only that often. Lines starting with # are notes. These come before the list in Settings → Spelling.";
+        Field {
+            label: "Rules";
+            hint: "For example:  so > anyways | any who   ·   going to > gonna   ·   awesome > sick | wild   ·   :) > :3   ·   ! > !!";
+            TextBox {
+                text <=> root.rules-text;
+                box-height: 150px;
+                vertical-stretch: 0;
+                font-size: Theme.text-note;
+                placeholder-text: "One rule per line";
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Btn { text: "Save rules"; primary: true; enabled: root.rules-text != root.account.style-rules; clicked => { root.profile-edit("writing", root.account.id, "rules\n" + root.rules-text); } }
+            Btn { text: "Undo changes"; enabled: root.rules-text != root.account.style-rules; clicked => { root.rules-text = root.account.style-rules; } }
+        }
+    }
+    Card {
+        title: "Try it";
+        subtitle: "Type anything to see how this account would send it. Saved rules and picks only.";
+        Input { text <=> root.try-text; placeholder: "Type a message"; }
+        Text { text: "Sent as"; font-size: Theme.text-note; font-weight: 600; color: Theme.muted; }
+        Rectangle {
+            background: Theme.panel;
+            border-radius: Theme.radius;
+            min-height: 40px;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.try-text == "" ? " " : root.try-writing(root.account.id, root.try-text);
+                    wrap: word-wrap;
+                    color: Theme.text;
+                }
+            }
+        }
+    }
+}
+
 component AccountPage inherits VerticalLayout {
     // Which tab shows: "profile", "writing" or "security".
     in-out property <string> tab: "profile";
@@ -1325,25 +1452,7 @@ component AccountPage inherits VerticalLayout {
     property <string> f-label: account.label;
     property <string> f-tags: account.tags;
     property <string> f-proxy: account.proxy;
-    // The account the rules box was filled for (so a toggle doesn't undo typing).
-    property <string> rules-for;
-    property <string> rules-text: account.style-rules;
-    property <string> try-text: "hey, I'm gonna be late tomorrow lol! is that ok?";
     spacing: 14px;
-    // The saved rules last shown: when they change (a template picked),
-    // the box shows them too, unless you'd edited it.
-    property <string> rules-seen;
-    changed account => {
-        if root.rules-for != root.account.id {
-            root.rules-for = root.account.id;
-            root.rules-text = root.account.style-rules;
-            root.rules-seen = root.account.style-rules;
-        } else if root.account.style-rules != root.rules-seen {
-            if root.rules-text == root.rules-seen { root.rules-text = root.account.style-rules; }
-            root.rules-seen = root.account.style-rules;
-        }
-    }
-    init => { root.rules-for = root.account.id; }
 
     TabStrip {
         current <=> root.tab;
@@ -1398,106 +1507,10 @@ component AccountPage inherits VerticalLayout {
             }
         }
     }
-    if root.tab == "writing": Card {
-        title: "Writing style";
-        subtitle: root.account.is-agent
-            ? "How this AI's replies are written: its own words and habits, put on each reply as it goes out. Code, links and names are left alone."
-            : "So a model that learns people by how they write can't tell this account and your others apart. Done quietly as each message goes out; code, links and names are left alone.";
-        StylePick {
-            label: "This account writes";
-            model: ["As Settings → Spelling says", "Like everyone else (plain)", "In a style of its own"];
-            index: root.account.style-mode;
-            picked(i) => { root.profile-edit("writing", root.account.id, "mode\n" + i); }
-        }
-        if root.account.style-mode == 1: Text {
-            text: "Plain hides you best when many people use it. With few, your accounts sharing it can look alike: give each its own style instead.";
-            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
-        }
-        if root.account.style-mode != 2: Text {
-            text: "Pick \"In a style of its own\" for its own words and habits. Your own rules below work in every mode.";
-            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
-        }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            if root.account.style-mode == 2: Btn { text: "Shuffle words and habits"; clicked => { root.profile-edit("writing", root.account.id, "shuffle\n"); } }
-        }
-        StylePick {
-            label: "Start from a template";
-            model: ["Pick one", "Furry (Awroof, oki, :3, xD)", "Gen Z (fr, ngl, bet, 💀)", "Gen Alpha (wsg, sigma, sus, 💀)", "Millennial (😂, yasss, omg)", "Boomer (Okay. Talk soon. :-)"];
-            index: 0;
-            picked(i) => { if i > 0 { root.profile-edit("writing", root.account.id, "template\n" + (i - 1)); } }
-        }
-        Text {
-            text: "A template sets this account's words and habits, and puts its slang in Your own rules (between its # lines). Change any of it after.";
-            font-size: Theme.text-small; color: Theme.muted; wrap: word-wrap;
-        }
-    }
-    if root.tab == "writing" && root.account.style-mode == 2: Card {
-        title: "Words";
-        subtitle: "Any of a word's forms you type is sent as the one picked here.";
-        for w in root.account.style-words: StyleRow {
-            label: w.label;
-            model: w.choices;
-            index: w.index;
-            picked(i) => { root.profile-edit("writing", root.account.id, w.key + "\n" + i); }
-        }
-    }
-    if root.tab == "writing" && root.account.style-mode == 2: Card {
-        title: "Habits";
-        subtitle: "Capitals, punctuation and smileys.";
-        UpSwitch { text: "Starts sentences in lowercase"; checked: root.account.style-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "lower\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Writes everything in lowercase, i too"; checked: root.account.style-all-lower; toggled(b) => { root.profile-edit("writing", root.account.id, "all-lower\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Ends messages with a full stop"; checked: root.account.style-stop; toggled(b) => { root.profile-edit("writing", root.account.id, "stop\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "No exclamation marks (great! → great.)"; checked: root.account.style-calm; toggled(b) => { root.profile-edit("writing", root.account.id, "calm\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Doubles ! and ? (great!! really??)"; checked: root.account.style-loud; toggled(b) => { root.profile-edit("writing", root.account.id, "loud\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Leaves the ? off the end"; checked: root.account.style-no-question; toggled(b) => { root.profile-edit("writing", root.account.id, "no-question\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "No apostrophes (don't → dont)"; checked: root.account.style-no-apostrophes; toggled(b) => { root.profile-edit("writing", root.account.id, "no-apostrophes\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "British spelling (colour, realise)"; checked: root.account.style-uk; toggled(b) => { root.profile-edit("writing", root.account.id, "uk\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Smileys with a nose :-)"; checked: root.account.style-nose; toggled(b) => { root.profile-edit("writing", root.account.id, "nose\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Furry faces (:3, ;3, xD)"; checked: root.account.style-furry; toggled(b) => { root.profile-edit("writing", root.account.id, "furry\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Smileys as emoji 🙂"; checked: root.account.style-emoji; toggled(b) => { root.profile-edit("writing", root.account.id, "emoji\n" + (b ? "1" : "0")); } }
-        UpSwitch { text: "Writes … rather than ..."; checked: root.account.style-ellipsis; toggled(b) => { root.profile-edit("writing", root.account.id, "ellipsis\n" + (b ? "1" : "0")); } }
-    }
-    if root.tab == "writing": Card {
-        title: "Your own rules";
-        subtitle: "Build this account's own way of talking: what you type, > (or =), then what it sends. One rule per line, for words, phrases and marks. Give a rule several answers with | between them, or more lines for the same word: one is picked at random each time. A word on its own line is never changed. [end] > xD | :3 adds one of them to the end of each message, [start] > … to the start, and [end 30%] only that often. Lines starting with # are notes. These come before the list in Settings → Spelling.";
-        Field {
-            label: "Rules";
-            hint: "For example:  so > anyways | any who   ·   going to > gonna   ·   awesome > sick | wild   ·   :) > :3   ·   ! > !!";
-            TextBox {
-                text <=> root.rules-text;
-                box-height: 150px;
-                vertical-stretch: 0;
-                font-size: Theme.text-note;
-                placeholder-text: "One rule per line";
-            }
-        }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            Btn { text: "Save rules"; primary: true; enabled: root.rules-text != root.account.style-rules; clicked => { root.profile-edit("writing", root.account.id, "rules\n" + root.rules-text); } }
-            Btn { text: "Undo changes"; enabled: root.rules-text != root.account.style-rules; clicked => { root.rules-text = root.account.style-rules; } }
-        }
-    }
-    if root.tab == "writing": Card {
-        title: "Try it";
-        subtitle: "Type anything to see how this account would send it. Saved rules and picks only.";
-        Input { text <=> root.try-text; placeholder: "Type a message"; }
-        Text { text: "Sent as"; font-size: Theme.text-note; font-weight: 600; color: Theme.muted; }
-        Rectangle {
-            background: Theme.panel;
-            border-radius: Theme.radius;
-            min-height: 40px;
-            HorizontalLayout {
-                padding: 10px;
-                Text {
-                    text: root.try-text == "" ? " " : root.try-writing(root.account.id, root.try-text);
-                    wrap: word-wrap;
-                    color: Theme.text;
-                }
-            }
-        }
+    if root.tab == "writing": WritingStyle {
+        account: root.account;
+        profile-edit(a, id, v) => { root.profile-edit(a, id, v); }
+        try-writing(id, t) => { return root.try-writing(id, t); }
     }
     if root.tab == "security": Card {
         title: "Verify this session";
@@ -1717,6 +1730,12 @@ component ModelPicker inherits Rectangle {
 }
 
 component AgentPage inherits VerticalLayout {
+    // Which tab shows: "model", "character", "writing" or "permissions".
+    in-out property <string> tab: "model";
+    // The AI account itself, for its writing style.
+    in property <AccountForm> account;
+    callback profile-edit(string, string, string);
+    pure callback try-writing(string, string) -> string;
     in property <AgentForm> agent;
     in property <[string]> models;
     in property <string> detect-status;
@@ -1848,13 +1867,18 @@ component AgentPage inherits VerticalLayout {
 
     spacing: 14px;
 
-    Card {
+    TabStrip {
+        current <=> root.tab;
+        tabs: [{ id: "model", label: "Model" }, { id: "character", label: "Character" }, { id: "writing", label: "Writing style" }, { id: "permissions", label: "Permissions" }];
+    }
+
+    if root.tab == "model": Card {
         title: root.agent.name;
         subtitle: root.agent.exists ? "Changes take effect when you save; the AI restarts with them." : "This AI account has no model yet. Connect one below and save.";
         Toggle { text: "Running"; hint: "Turn off to keep the account logged in but silent."; checked <=> root.a-enabled; }
     }
 
-    Card {
+    if root.tab == "model": Card {
         title: "AI API";
         subtitle: "Paste the address of any AI API: OpenAI-style (Venice at api.venice.ai, OpenRouter, Groq, Mistral, DeepSeek, Gemini, LM Studio, llama.cpp, vLLM…), Anthropic-style, or Ollama. Whisker works out which kind it is.";
         Field { label: "API address"; Input { text <=> root.a-url; placeholder: "e.g. openrouter.ai/api   or   localhost:11434"; } }
@@ -1944,7 +1968,7 @@ component AgentPage inherits VerticalLayout {
         }
     }
 
-    Card {
+    if root.tab == "character": Card {
         title: "Character card";
         subtitle: root.a-has-card
             ? "The AI plays this character. Its system prompt can include your instructions below with {{original}}; {{char}} and {{user}} are filled in."
@@ -2000,7 +2024,7 @@ component AgentPage inherits VerticalLayout {
         if root.a-has-card: Field { label: "Creator's notes (not sent to the AI)"; TextBox { text <=> root.c-notes; box-height: 50px; wrap: word-wrap; } }
     }
 
-    Card {
+    if root.tab == "character": Card {
         title: "Behaviour";
         Field { label: "Personality and instructions"; TextBox { text <=> root.a-prompt; box-height: 100px; wrap: word-wrap; } }
         Field {
@@ -2034,7 +2058,13 @@ component AgentPage inherits VerticalLayout {
         Number { text: "Actions per message"; hint: "How many tool steps (actions, page reads) it may take before answering. On the last one it answers with what it has; if it still runs out, it says so. More lets it read bigger things (a repository) but costs more."; minimum: 1; maximum: 20; value <=> root.a-steps; }
     }
 
-    Card {
+    if root.tab == "writing" && root.account.id != "": WritingStyle {
+        account: root.account;
+        profile-edit(a, id, v) => { root.profile-edit(a, id, v); }
+        try-writing(id, t) => { return root.try-writing(id, t); }
+    }
+
+    if root.tab == "model": Card {
         title: "Memory";
         subtitle: "What it remembers of each room, saved in this vault so restarts don't wipe it.";
         Number { text: "Messages kept word for word"; hint: "Per room. Older ones are folded into the summary (or dropped)."; minimum: 2; maximum: 200; value <=> root.a-history; }
@@ -2057,14 +2087,14 @@ component AgentPage inherits VerticalLayout {
         }
     }
 
-    Card {
+    if root.tab == "character": Card {
         title: "Bot loops";
         subtitle: "It never answers your other AI accounts or bot notices. Against other bots, it drops out of rapid back-and-forth until the room goes quiet.";
         Number { text: "Quiet gap (seconds)"; hint: "Messages closer together than this count as a rapid exchange."; minimum: 1; maximum: 600; value <=> root.a-yield; }
         Number { text: "Rapid replies before waiting"; hint: "How many quick replies in a row before it waits for a quiet gap."; minimum: 1; maximum: 50; value <=> root.a-rapid; }
     }
 
-    Card {
+    if root.tab == "permissions": Card {
         title: "Permissions";
         subtitle: "Moderation actions are only offered to the AI when a commander asks, unless autonomous mode is on. It can never act against your own accounts.";
         Toggle { text: "Post replies"; checked <=> root.a-reply; }
@@ -2077,7 +2107,7 @@ component AgentPage inherits VerticalLayout {
         if root.a-power: Number { text: "Highest level it may give"; value <=> root.a-max-grant; }
     }
 
-    Card {
+    if root.tab == "permissions": Card {
         title: "Who can give it orders";
         Number { text: "Room members at or above power level"; value <=> root.a-min-level; }
         Field { label: "Plus these users"; Input { text <=> root.a-commanders; placeholder: "e.g. @you:anoncat.org"; } }
@@ -2209,6 +2239,7 @@ export component SettingsPage inherits Rectangle {
     pure callback try-writing(string, string) -> string;
     // The account page's tab, kept while moving between accounts.
     in-out property <string> account-tab: "profile";
+    in-out property <string> ai-tab: "model";
     callback recover(string);
     callback logout(string);
     in property <[DeviceRow]> devices;
@@ -2373,6 +2404,10 @@ export component SettingsPage inherits Rectangle {
                             card-action(a, f) => { root.card-action(a, f); }
                             filter-models(q) => { root.filter-models(q); }
                             filter-image-models(q) => { root.filter-image-models(q); }
+                            account: root.account;
+                            profile-edit(a, id, v) => { root.profile-edit(a, id, v); }
+                            try-writing(id, t) => { return root.try-writing(id, t); }
+                            tab <=> root.ai-tab;
                         }
                     }
                 }

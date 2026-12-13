@@ -3162,6 +3162,7 @@ export component AppWindow inherits Window {
     callback explore-join(string);
     // The account page's tab in Settings ("profile", "writing", "security").
     in-out property <string> account-tab: "profile";
+    in-out property <string> ai-tab: "model";
     callback open-settings(string);
     callback set-theme(int);
     callback set-auto-lock(int);
@@ -5243,6 +5244,7 @@ export component AppWindow inherits Window {
             close => { root.settings-message = ""; root.screen = 1; }
             navigate(id) => { root.activity(); root.open-settings(id); }
             account-tab <=> root.account-tab;
+            ai-tab <=> root.ai-tab;
             set-theme(t) => { root.set-theme(t); }
             set-auto-lock(i) => { root.set-auto-lock(i); }
             set-show-events(b) => { root.set-show-events(b); }

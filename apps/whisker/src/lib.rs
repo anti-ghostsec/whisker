@@ -2599,6 +2599,45 @@ mod tests {
         assert_eq!(asked.get(), 1, "the blocked list is asked for");
     }
 
+    /// An AI's page has tabs like an account's, its writing style among them.
+    #[test]
+    fn an_ais_page_has_its_writing_style() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(900.0, 9000.0));
+        w.show().unwrap();
+        w.set_agent_form(AgentForm { account: "7".into(), ..AgentForm::default() });
+        w.set_account_form(AccountForm { id: "7".into(), is_agent: true, style_mode: 2, ..AccountForm::default() });
+        w.set_screen(2);
+        w.set_nav_selected("ai:7".into());
+        let settle = || {
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                let _ = ElementHandle::find_by_element_type_name(&w, "Text").count();
+            }
+        };
+        settle();
+        let text = |t: &str| ElementHandle::find_by_element_type_name(&w, "Text").any(|e| e.accessible_label().as_deref() == Some(t));
+        assert!(text("AI API"), "build with SLINT_EMIT_DEBUG_INFO=1 to run window tests; the AI page opens on Model");
+        assert!(!text("Behaviour") && !text("Habits") && !text("Who can give it orders"), "other tabs' cards are hidden");
+        for (tab, shows) in [("Character", "Behaviour"), ("Writing style", "Habits"), ("Permissions", "Who can give it orders"), ("Model", "AI API")] {
+            let t = ElementHandle::find_by_element_type_name(&w, "Text").find(|e| e.accessible_label().as_deref() == Some(tab)).expect("the tab");
+            let (at, size) = (t.absolute_position(), t.size());
+            let pos = slint::LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: pos, button: slint::platform::PointerEventButton::Left });
+            w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: pos, button: slint::platform::PointerEventButton::Left });
+            settle();
+            assert!(text(shows), "the {tab} tab shows {shows}");
+        }
+        w.set_ai_tab("writing".into());
+        settle();
+        for t in ["Your own rules", "Try it"] {
+            assert!(text(t), "{t} is on the AI's Writing style tab");
+        }
+    }
+
     /// In the real window: rows coming in above what's read, or going at
     /// the bottom with `anchor-top`, don't move what's on screen, and
     /// scrolling near either end of the drawn rows asks for more.

@@ -18,4 +18,5 @@ mod composing;
 mod prefs_more;
 mod threads;
 mod accounts;
+pub(crate) use accounts::apply_style;
 mod events;

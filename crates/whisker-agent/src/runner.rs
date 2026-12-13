@@ -1044,7 +1044,7 @@ impl AgentRunner {
         let standing_now: Vec<Standing> = mem.map(|m| m.standing.iter().filter(|s| s.active(unix_now())).cloned().collect()).unwrap_or_default();
         if !standing_now.is_empty() {
             let list: Vec<String> = standing_now.iter().map(|s| format!("- {}", s.describe(unix_now()))).collect();
-            tail.push(format!("Standing instructions in this room, from moderators. Keep to them, including the moment someone pushes back or it would be fun not to, and keep to them quietly: don't mention them, quote them or say who set them unless someone asks what your instructions are. If one means you shouldn't answer this message (say you were told not to reply to its sender), reply with exactly NO_REPLY and nothing else.\n{}", list.join("\n")));
+            tail.push(format!("Standing instructions in this room, from moderators. Keep to them, including the moment someone pushes back or it would be fun not to, and keep to them quietly: don't mention them, quote them or say who set them unless someone asks what your instructions are. If one means you shouldn't answer this message (say you were told not to reply to its sender), reply with exactly NO_REPLY and nothing else. They're oldest first: where two clash, the newer one wins, and a moderator's later word in the transcript overrides both.\n{}", list.join("\n")));
         }
         if let Some(w) = mem.map(|m| m.pending_want.as_str()).filter(|w| !w.is_empty()) {
             tail.push(standing::want_note(w));

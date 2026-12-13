@@ -191,6 +191,32 @@ pub fn gate_questions(reply: &str, asked: &VecDeque<Asked>, replies: u32) -> (St
     (out, kept)
 }
 
+/// Drops paragraphs after the first that mostly repeat something the agent
+/// already said here (`said`: its recent messages). Small models answer,
+/// then add a blank line and go back over an old topic for the third
+/// time. The first paragraph, quotes and code are kept.
+pub fn drop_said(reply: &str, said: &[&str]) -> String {
+    if reply.contains("```") || said.is_empty() {
+        return reply.to_owned();
+    }
+    let words = |t: &str| -> std::collections::BTreeSet<String> { normalise(t).split(' ').filter(|w| w.chars().count() >= 3).map(str::to_owned).collect() };
+    let earlier: Vec<_> = said.iter().map(|s| words(s)).collect();
+    let paras: Vec<&str> = reply.split("\n\n").collect();
+    let kept: Vec<&str> = paras
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            if *i == 0 || p.trim_start().starts_with('>') {
+                return true;
+            }
+            let w = words(p);
+            !(w.len() >= 4 && earlier.iter().any(|e| w.iter().filter(|x| e.contains(*x)).count() * 10 >= w.len() * 6))
+        })
+        .map(|(_, p)| *p)
+        .collect();
+    kept.join("\n\n").trim().to_owned()
+}
+
 /// Remembers questions just asked.
 pub fn remember_asked(asked: &mut VecDeque<Asked>, words: Vec<String>, replies: u32) {
     for w in words {
@@ -331,6 +357,16 @@ mod tests {
         let s = Standing { text: "t".into(), set_by: owned_user_id!("@a:x"), event_id: owned_event_id!("$e"), set_at: 0, until: Some(7200), leave_alone: vec![] };
         assert!(s.active(100) && !s.active(7200));
         assert!(s.describe(0).contains("about 2 more hours"));
+    }
+
+    #[test]
+    fn an_old_topic_is_not_tacked_on_again() {
+        let said = ["the goose one was a reply to ghost asking what it does, so i said what it does"];
+        let reply = "ha, that's a great pfp\n\nlike i said, the goose one was a reply to ghost asking what it does";
+        assert_eq!(drop_said(reply, &said), "ha, that's a great pfp");
+        // New things stay, and so does a first paragraph that repeats.
+        let reply = "the goose one was a reply to ghost asking what it does\n\nanyway, gir is the robot dog";
+        assert_eq!(drop_said(reply, &said), reply);
     }
 
     #[test]

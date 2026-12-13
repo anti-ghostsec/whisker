@@ -32,16 +32,28 @@ pub struct Line {
     pub name: Option<String>,
     pub event_id: OwnedEventId,
     pub body: String,
+    /// The message this one replies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<OwnedEventId>,
 }
 
 impl Line {
     pub fn new(sender: OwnedUserId, name: Option<String>, event_id: OwnedEventId, body: &str) -> Self {
-        Self { sender, name, event_id, body: truncate(body, MAX_BODY) }
+        Self { sender, name, event_id, body: truncate(body, MAX_BODY), reply_to: None }
+    }
+
+    pub fn replying_to(mut self, to: Option<OwnedEventId>) -> Self {
+        self.reply_to = to;
+        self
     }
 
     /// The line as the model sees it: JSON, so its text can't break out.
     pub fn to_json(&self) -> serde_json::Value {
-        json!({ "id": self.event_id, "from": self.sender, "name": self.name, "text": self.body })
+        let mut v = json!({ "id": self.event_id, "from": self.sender, "name": self.name, "text": self.body });
+        if let Some(to) = &self.reply_to {
+            v["reply_to"] = json!(to);
+        }
+        v
     }
 }
 
@@ -296,6 +308,16 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_says_what_it_replies_to() {
+        let l = Line::new(owned_user_id!("@a:x"), None, owned_event_id!("$b"), "milo this").replying_to(Some(owned_event_id!("$a")));
+        assert_eq!(l.to_json()["reply_to"], "$a");
+        assert!(Line::new(owned_user_id!("@a:x"), None, owned_event_id!("$b"), "hi").to_json().get("reply_to").is_none());
+        // Memory saved before replies were kept still loads.
+        let old: Line = serde_json::from_str(r#"{"sender":"@a:x","name":null,"event_id":"$b","body":"hi"}"#).unwrap();
+        assert_eq!(old.reply_to, None);
+    }
     use matrix_sdk::ruma::{owned_event_id, owned_room_id, owned_user_id};
 
     fn line(text: &str) -> Line {

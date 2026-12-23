@@ -73,7 +73,7 @@ pub(crate) fn scheme_for(server: &str) -> &'static str {
 
 /// Lists a remote server's public rooms with its client API, anonymously.
 async fn directly(client: &Client, server: &str, search: &str, since: Option<String>) -> Result<(Vec<PublicRoom>, Option<String>)> {
-    let http = client.http_client();
+    let http = client.http_client().raw();
     let origin = format!("{}://{server}", scheme_for(server));
     let base = crate::well_known::homeserver(&http, &origin).await.unwrap_or_else(|| origin.clone());
     // GET doesn't need a login (POST, which can search, does), so search

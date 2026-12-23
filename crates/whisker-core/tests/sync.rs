@@ -68,6 +68,8 @@ async fn rooms_show_up_after_first_sync() {
     .await
     .expect("no sync within 20s");
     assert!(saw_message, "message handler didn't fire");
+    // Messages aren't also kept by the SDK, in a database of its own.
+    assert!(mgr.client(id).await.unwrap().event_cache().is_none());
 
     let rooms = mgr.rooms(id).await;
     assert_eq!(rooms.len(), 1, "{rooms:?}");

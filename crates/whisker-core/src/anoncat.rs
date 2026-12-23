@@ -40,7 +40,7 @@ impl ServerExtensions {
     /// the extension API yields an empty set, not an error.
     pub async fn discover(client: &Client) -> Result<Self> {
         let url = format!("{}{BASE}/plugins", base(client));
-        let mut req = client.http_client().get(url);
+        let mut req = client.http_client().raw().get(url);
         if let Some(t) = client.access_token() {
             req = req.bearer_auth(t);
         }
@@ -72,7 +72,7 @@ impl ServerExtensions {
             bail!("plugin {id} has no method {method}");
         }
         let url = format!("{}{BASE}/plugins/{}/call/{}", base(client), enc(id), enc(method));
-        let mut req = client.http_client().post(url).json(body);
+        let mut req = client.http_client().raw().post(url).json(body);
         if let Some(t) = client.access_token() {
             req = req.bearer_auth(t);
         }
@@ -200,7 +200,7 @@ pub async fn delete_files(client: &Client, mxcs: &[String]) {
             tracing::debug!("kept {mxc}: it's a saved sticker or emoji");
             continue;
         }
-        let mut req = client.http_client().post(&url).json(&serde_json::json!({ "mxc": mxc }));
+        let mut req = client.http_client().raw().post(&url).json(&serde_json::json!({ "mxc": mxc }));
         if let Some(t) = client.access_token() {
             req = req.bearer_auth(t);
         }

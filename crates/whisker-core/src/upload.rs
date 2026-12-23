@@ -1183,6 +1183,7 @@ async fn put_once(
     let kind = if encrypt { "application/octet-stream".to_owned() } else { mime.essence_str().to_owned() };
     let res = client
         .http_client()
+        .raw()
         .post(url)
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, kind)

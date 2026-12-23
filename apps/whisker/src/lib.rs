@@ -1840,7 +1840,10 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_room_menu, |a, id| room_menu);
     {
         let c = ctl.clone();
-        ui.on_set_pq_off(move |off| c.set_pq_off(off));
+        ui.on_set_pq_off(move |off| {
+            let c2 = c.clone();
+            c.spawn(async move { c2.set_pq_off(off).await });
+        });
     }
     {
         let c = ctl.clone();

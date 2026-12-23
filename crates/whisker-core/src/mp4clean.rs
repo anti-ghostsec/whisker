@@ -392,11 +392,15 @@ fn chunks_of(trak: &[u8]) -> Option<Vec<Range<u64>>> {
     } else {
         return Some(Vec::new());
     };
-    // Sample sizes.
+    // Sample sizes. One size for all is only a number and a count, and the
+    // count is whatever the file says: never made into a list of its own (a
+    // tiny file could ask for tens of gigabytes).
+    let mut same: Option<(u64, usize)> = None;
     let sizes: Vec<u64> = if let Some(b) = find(stbl, b"stsz") {
         let (fixed, n) = (be32(b, 4)?, be32(b, 8)? as usize);
         if fixed != 0 {
-            vec![u64::from(fixed); n]
+            same = Some((u64::from(fixed), n));
+            Vec::new()
         } else {
             (0..n).map(|i| be32(b, 12 + i * 4).map(u64::from)).collect::<Option<_>>()?
         }
@@ -421,7 +425,11 @@ fn chunks_of(trak: &[u8]) -> Option<Vec<Range<u64>>> {
         let chunk = i as u64 + 1;
         let per = runs.iter().rev().find(|(first, _)| *first <= chunk).map(|r| r.1)?;
         let end = sample.checked_add(per as usize)?;
-        let len: u64 = sizes.get(sample..end)?.iter().sum();
+        let len: u64 = match same {
+            Some((size, n)) if end <= n => size.checked_mul(per)?,
+            Some(_) => return None,
+            None => sizes.get(sample..end)?.iter().sum(),
+        };
         sample = end;
         if len > 0 {
             out.push(at..at.checked_add(len)?);
@@ -524,6 +532,20 @@ mod tests {
         if no_pic.len() == src.len() {
             assert!(plan(&mut io::Cursor::new(&no_pic), true).is_none());
         }
+    }
+
+    /// One size for every sample, and a count of them the file makes up.
+    #[test]
+    fn a_made_up_sample_count_costs_nothing() {
+        let track = |size: u32, count: u32, per: u32| {
+            let stco = full(b"stco", &[1u32.to_be_bytes(), 40u32.to_be_bytes()].concat());
+            let stsz = full(b"stsz", &[size.to_be_bytes(), count.to_be_bytes()].concat());
+            let stsc = full(b"stsc", &[1u32, 1, per, 1].map(u32::to_be_bytes).concat());
+            bx(b"mdia", &bx(b"minf", &bx(b"stbl", &[stsc, stsz, stco].concat())))
+        };
+        assert_eq!(chunks_of(&track(4, u32::MAX, 2)), Some(vec![40..48]));
+        // A chunk can't hold more samples than there are.
+        assert_eq!(chunks_of(&track(4, 1, 2)), None);
     }
 
     #[test]

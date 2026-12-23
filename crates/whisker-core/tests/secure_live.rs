@@ -102,7 +102,7 @@ async fn first_message_and_hidden_name_reach_those_invited() {
     eprintln!("bob sees the hidden name");
 
     // A message sent without the lock by choice is still read, as such.
-    whisker_core::secure::set_lock_off(room.room_id(), true);
+    whisker_core::secure::set_lock_off(room.own_user_id(), room.room_id(), true);
     let open = whisker_core::timeline::send_text(&room, "an open message", None, &[]).await.unwrap();
     until("bob to read the open message", || {
         let theirs = theirs.clone();

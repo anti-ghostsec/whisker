@@ -81,6 +81,9 @@ impl ModAction {
                 room.update_power_levels(vec![(user, level)]).await?;
             }
         }
+        if matches!(self, Self::Kick { .. } | Self::Ban { .. } | Self::Unban { .. } | Self::Invite { .. }) {
+            crate::secure::members_changed(room.room_id());
+        }
         Ok(())
     }
 }

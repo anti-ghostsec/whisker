@@ -276,7 +276,7 @@ pub async fn reset_identity(client: &Client, password: &str) -> Result<()> {
     use matrix_sdk::encryption::CrossSigningResetAuthType;
     let Some(handle) = client.encryption().recovery().reset_identity().await? else { return Ok(()) };
     let auth = match handle.auth_type() {
-        CrossSigningResetAuthType::Uiaa(info) => Some(password_auth(client, password, info.session.clone())?),
+        CrossSigningResetAuthType::Uiaa(info) => password_auth(client, password, Some(info.session().to_owned()))?,
         CrossSigningResetAuthType::OAuth(o) => bail!("approve the reset at {} first, then try again", o.approval_url),
     };
     handle.reset(auth).await?;

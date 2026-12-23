@@ -1031,6 +1031,9 @@ impl AccountManager {
         // take that long to come on a slow connection, and were cut off
         // halfway ("error decoding response body").
         b = b.request_config(matrix_sdk::config::RequestConfig::default().timeout(std::time::Duration::from_secs(90)));
+        // The SDK's event cache is on by default since 0.20 and would keep
+        // every message it sees in one more database: Whisker doesn't use it.
+        b = b.with_event_cache(false);
         let mut b = b.sqlite_store_with_cache_path(self.store_dir(id), self.cache_dir(id), Some(store_pass));
         if let Some(p) = proxy {
             // Its own Tor circuit (see `crate::circuit`).

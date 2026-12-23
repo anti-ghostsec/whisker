@@ -2,7 +2,10 @@
 
 Two options when creating a private, encrypted room. Both are fixed when the
 room is made and can't be turned off later, so nobody can quietly downgrade a
-room.
+room. Each device remembers what a room was made with: a server that later
+shows the room as made without them isn't believed, not even after saying
+you left it. A server that lies the first time a device sees the room can
+still pass it off as an ordinary one, which shows no lock.
 
 - **Hide the room's name, topic and picture** from servers (MSC4362,
   "encrypted state events"). Element can read these rooms with its labs

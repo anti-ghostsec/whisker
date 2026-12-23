@@ -47,7 +47,10 @@ computer breaks, so nothing in this section may rest on it alone.
 |---|---|---|---|
 | E1 | A device keeps sending with its current room secret only while all of these hold: every device it was handed to is still in the room; it is at most a week old; it has sealed fewer than 100 messages; and either nobody new has joined, or the room lets new members read what came before they joined. Otherwise a new secret is made. | `Keyring::sending` | spec.rs `secret_rotation_table` |
 | E2 | A secret is handed again to a device that asks only if it was made for that exact key, or the asking person was a member when it was made and that device existed then (or none of that person's devices were known then). Anyone else is refused. | `Keyring::again` | spec.rs `secrets_are_handed_again_only_to_who_had_them` |
-| E3 | Leaving a room forgets everything kept for it. | `Keyring::forget_room` | spec.rs `leaving_forgets_the_room` |
+| E3 | Leaving a room forgets everything kept for it, except that it was made with the lock or a hidden name (E4). That is kept as a keyed fingerprint, which doesn't say which room it is. | `Keyring::forget_room` | spec.rs `leaving_forgets_the_room` |
+| E4 | Once a room's creation event has said it has the lock or a hidden name, the room has it for good on that device. A later creation event without it changes nothing, nor does being told the account left. | `secure::settle`, `Keyring::made` | spec.rs `a_room_made_with_the_lock_keeps_it`, secure.rs `a_server_cannot_take_the_lock_away` |
+| E5 | Someone who left or was removed counts as gone from the next message on, as soon as this device or the server's own list says so. | `secure::member_ids` | secure.rs `removed_members_are_out_at_once` |
+| E6 | Turning the padlock off counts for one account in one room, never for another account. | `secure::lock_off` | secure.rs `the_padlock_is_each_accounts_own` |
 
 ## V. Vaults
 

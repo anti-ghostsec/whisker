@@ -129,10 +129,11 @@ impl Ctl {
     }
 
     /// Messages in the open room go without the post-quantum lock (other
-    /// apps can read them), or with it again.
-    pub(crate) fn set_pq_off(&self, off: bool) {
-        let Some((_, room_id)) = self.current() else { return };
-        whisker_core::secure::set_lock_off(&room_id, off);
+    /// apps can read them), or with it again. This account's only: another
+    /// of yours in the same room keeps its own padlock.
+    pub(crate) async fn set_pq_off(&self, off: bool) {
+        let Some((_, room)) = self.current_room().await else { return };
+        whisker_core::secure::set_lock_off(room.own_user_id(), room.room_id(), off);
         self.ui(move |u| u.set_pq_off(off));
         self.status(if off {
             "Messages here now go without the post-quantum lock (only the usual encryption), so other apps can read them. Tap the padlock to lock them again; it's on again after a restart."
@@ -193,7 +194,7 @@ impl Ctl {
         }
         let joined = room.state() == matrix_sdk::RoomState::Joined;
         let pq = joined && whisker_core::secure::kind(&room).await.pq;
-        let off = whisker_core::secure::lock_off(&room_id);
+        let off = whisker_core::secure::lock_off(room.own_user_id(), &room_id);
         let encrypted = room.latest_encryption_state().await.map(|e| e.is_encrypted()).unwrap_or(false);
         let ecc_only = joined && encrypted && !pq && !self.st.lock().unwrap().ecc_hidden.contains(&key);
         let can_seal = joined && encrypted && !pq;

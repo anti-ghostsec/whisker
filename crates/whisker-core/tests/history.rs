@@ -198,7 +198,7 @@ async fn room_admins_may_change_the_picture() {
     let f = EventFactory::new().room(id).sender(matrix_sdk::ruma::user_id!("@bob:localhost"));
     let me = client.user_id().unwrap().to_owned();
     let room = server
-        .sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(f.create(matrix_sdk::ruma::user_id!("@bob:localhost"), matrix_sdk::ruma::RoomVersionId::V11)).add_state_event(f.power_levels(&mut std::collections::BTreeMap::from([(me, 100.into())]))))
+        .sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(f.create(matrix_sdk::ruma::user_id!("@bob:localhost"), matrix_sdk::ruma::RoomVersionId::V11)).add_state_event(f.power_levels().set_users([(me, 100)])))
         .await;
     let d = whisker_core::rooms::details(&room).await;
     assert!(d.can_set_avatar, "admin can't change the picture");

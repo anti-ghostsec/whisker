@@ -125,7 +125,7 @@ struct Address {
 
 impl Address {
     fn get(&self, client: &Client) -> reqwest::RequestBuilder {
-        let req = client.http_client().get(self.url.clone());
+        let req = client.http_client().raw().get(self.url.clone());
         match (self.auth, client.access_token()) {
             (true, Some(token)) => req.bearer_auth(token),
             _ => req,

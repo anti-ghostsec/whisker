@@ -71,7 +71,7 @@ impl Ring {
 }
 
 static RINGS: LazyLock<Mutex<HashMap<String, Arc<Ring>>>> = LazyLock::new(Default::default);
-static KINDS: LazyLock<Mutex<HashMap<OwnedRoomId, Kind>>> = LazyLock::new(Default::default);
+static KINDS: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), Kind>>> = LazyLock::new(Default::default);
 
 fn me(client: &Client) -> Option<(String, String)> {
     Some((client.user_id()?.to_string(), client.device_id()?.to_string()))
@@ -150,16 +150,33 @@ pub async fn kind(room: &Room) -> Kind {
 }
 
 fn seen_pq(room: &Room) -> bool {
-    ring(&room.client()).is_ok_and(|r| r.keys.lock().unwrap().is_pq(room.room_id().as_str()))
+    ring(&room.client()).is_ok_and(|r| {
+        let keys = r.keys.lock().unwrap();
+        keys.is_pq(room.room_id().as_str()) || keys.made(room.room_id().as_str()).0
+    })
 }
 
-fn mark_pq(room: &Room) {
-    if let Ok(r) = ring(&room.client()) {
-        let news = r.keys.lock().unwrap().mark_pq(room.room_id().as_str());
-        if news {
-            r.persist();
-        }
-    }
+/// This account and the room: what's remembered of a room for one account
+/// never decides for another.
+fn mine(room: &Room) -> (OwnedUserId, OwnedRoomId) {
+    (room.own_user_id().to_owned(), room.room_id().to_owned())
+}
+
+/// What a creation event says (`said`), held against what this device saw
+/// one say before. A room can't be made twice, so the lock and a hidden
+/// name only ever count as added: a server that shows the room again
+/// without them isn't believed. The kind to go by, and whether there's
+/// something new to save.
+fn settle(keys: &mut Keyring, room: &str, said: Kind) -> (Kind, bool) {
+    let (locked, hidden) = keys.made(room);
+    let k = Kind { pq: said.pq || locked, hidden_state: said.hidden_state || hidden };
+    let news = keys.note_made(room, k.pq, k.hidden_state);
+    // A mark no creation event ever stood behind (Whisker up to 0.41.71
+    // marked a room on any post-quantum event seen there) gives way to the
+    // creation event: rooms made without the lock were hiding every message
+    // as "came without the lock".
+    let moved = if k.pq { keys.mark_pq(room) } else { keys.unmark_pq(room) };
+    (k, news || moved)
 }
 
 /// [`kind`], or an error when the creation event can't be read: what's
@@ -167,8 +184,8 @@ fn mark_pq(room: &Room) {
 /// that. Only the joined room's own state counts (an invitation's is made
 /// by the inviter's server).
 pub async fn known_kind(room: &Room) -> Result<Kind> {
-    let cached = KINDS.lock().unwrap().get(room.room_id()).copied();
-    let k = match cached {
+    let cached = KINDS.lock().unwrap().get(&mine(room)).copied();
+    let said = match cached {
         Some(k) => k,
         None => {
             use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState as S;
@@ -176,33 +193,33 @@ pub async fn known_kind(room: &Room) -> Result<Kind> {
             let raw = room.get_state_event(StateEventType::RoomCreate, "").await?.context("the room's creation event isn't known yet")?;
             let S::Sync(r) = &raw else { bail!("only an invitation's account of the room is known") };
             let v = serde_json::from_str::<Value>(r.json().get())?;
-            let k = Kind::from_creation(&v["content"]);
-            KINDS.lock().unwrap().insert(room.room_id().to_owned(), k);
-            k
+            Kind::from_creation(&v["content"])
         }
     };
-    // The creation event decides. A mark kept from before (when it wasn't
-    // known yet, or from older versions, which marked a room on any
-    // post-quantum event seen there) gives way to it: rooms made without
-    // the lock were hiding every message as "came without the lock".
-    if k.pq {
-        mark_pq(room);
-    } else if let Ok(r) = ring(&room.client()) {
-        let was = r.keys.lock().unwrap().unmark_pq(room.room_id().as_str());
-        if was {
-            tracing::info!("{} was made without the post-quantum lock; no longer treated as one with it", room.room_id());
+    Ok(note(room, said))
+}
+
+/// Keeps what a room was made with, and gives the kind to go by
+/// ([`settle`]).
+fn note(room: &Room, said: Kind) -> Kind {
+    let mut k = said;
+    if let Ok(r) = ring(&room.client()) {
+        let (settled, changed) = settle(&mut r.keys.lock().unwrap(), room.room_id().as_str(), said);
+        if settled != said {
+            tracing::warn!("the server now shows {} as made without its post-quantum lock or hidden name; not believed", room.room_id());
+        }
+        k = settled;
+        if changed {
             r.persist();
         }
     }
-    Ok(k)
+    KINDS.lock().unwrap().insert(mine(room), k);
+    k
 }
 
 /// Notes how a room was made, as it's created (before its state syncs).
 pub fn note_kind(room: &Room, k: Kind) {
-    KINDS.lock().unwrap().insert(room.room_id().to_owned(), k);
-    if k.pq {
-        mark_pq(room);
-    }
+    note(room, k);
 }
 
 /// A hidden name or topic whose key hadn't arrived when it synced: the
@@ -321,23 +338,24 @@ pub async fn repair_all_hidden_state(client: &Client) -> bool {
 /// Marks a message sent in a room with the lock without it, by choice.
 pub const OFF_KEY: &str = "org.whisker.pq.off";
 
-static LOCK_OFF: LazyLock<Mutex<BTreeSet<OwnedRoomId>>> = LazyLock::new(Default::default);
+static LOCK_OFF: LazyLock<Mutex<BTreeSet<(OwnedUserId, OwnedRoomId)>>> = LazyLock::new(Default::default);
 
-/// Sends this room's messages without the post-quantum lock (Megolm only),
+/// Sends this account's messages in the room without the post-quantum lock (Megolm only),
 /// so other apps can read them, until turned back on. For this run only:
 /// the lock is always on again after a restart. Reactions, votes and calls
-/// stay locked.
-pub fn set_lock_off(room: &RoomId, off: bool) {
+/// stay locked, and so does what your other accounts send there.
+pub fn set_lock_off(user: &UserId, room: &RoomId, off: bool) {
     let mut l = LOCK_OFF.lock().unwrap();
+    let key = (user.to_owned(), room.to_owned());
     if off {
-        l.insert(room.to_owned());
+        l.insert(key);
     } else {
-        l.remove(room);
+        l.remove(&key);
     }
 }
 
-pub fn lock_off(room: &RoomId) -> bool {
-    LOCK_OFF.lock().unwrap().contains(room)
+pub fn lock_off(user: &UserId, room: &RoomId) -> bool {
+    LOCK_OFF.lock().unwrap().contains(&(user.to_owned(), room.to_owned()))
 }
 
 /// Whether this device seals its messages in `room`, made without the lock
@@ -392,7 +410,7 @@ pub async fn send(room: &Room, event_type: &str, content: Value, txn: Option<&Tr
     // The lock turned off for this room's messages (see `set_lock_off`):
     // still Megolm-encrypted, marked so Whisker shows them (with a note)
     // instead of as something a server put in.
-    let (pq, content) = if pq && encrypted && lock_off(room.room_id()) && SHOWN.contains(&event_type) {
+    let (pq, content) = if pq && encrypted && lock_off(room.own_user_id(), room.room_id()) && SHOWN.contains(&event_type) {
         let mut content = content;
         content[OFF_KEY] = true.into();
         if let Some(new) = content.get_mut("m.new_content").filter(|n| n.is_object()) {
@@ -739,8 +757,12 @@ async fn hand_out_soon(room: Room) {
 
 /// This account left a room (or was removed): what's kept for it goes.
 pub fn left(client: &Client, room: &RoomId) {
-    KINDS.lock().unwrap().remove(room);
-    LOCK_OFF.lock().unwrap().remove(room);
+    if let Some(user) = client.user_id() {
+        let key = (user.to_owned(), room.to_owned());
+        KINDS.lock().unwrap().remove(&key);
+        LOCK_OFF.lock().unwrap().remove(&key);
+        MEMBERS_ASKED.lock().unwrap().remove(&key);
+    }
     if let Ok(r) = ring(client)
         && r.keys.lock().unwrap().forget_room(room.as_str())
     {
@@ -2232,41 +2254,182 @@ pub async fn published_devices(client: &Client, user: &UserId) -> Vec<String> {
     published_of(client, user).await.into_iter().map(|(d, _, _)| d).collect()
 }
 
+/// The server's own list of a room's people, as last asked for.
+#[derive(Clone)]
+struct MembersAsked {
+    at: std::time::Instant,
+    /// Who this device knew to be in the room then: once that changes
+    /// (someone left, was removed or joined), the list is out of date.
+    local: BTreeSet<OwnedUserId>,
+    /// Joined or invited, says the server.
+    here: BTreeSet<OwnedUserId>,
+    /// Left, removed or banned, says the server.
+    gone: BTreeSet<OwnedUserId>,
+}
+
+impl MembersAsked {
+    fn fresh(&self, local: &BTreeSet<OwnedUserId>) -> bool {
+        self.at.elapsed() < std::time::Duration::from_secs(60) && self.local == *local
+    }
+}
+
+static MEMBERS_ASKED: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), MembersAsked>>> = LazyLock::new(Default::default);
+
+/// This device just removed, banned or invited someone: who's in the room
+/// is asked afresh before the next secret is used, not once that syncs.
+pub fn members_changed(room: &RoomId) {
+    MEMBERS_ASKED.lock().unwrap().retain(|(_, r), _| r != room);
+}
+
 /// Who's in the room (joined or invited), as the server says now as well as
 /// this device knows: right after a room is made, the invitations haven't
-/// synced yet, and its first secret left out everyone invited. Asked of the
-/// server at most once a minute per room.
-type MembersAsked = HashMap<OwnedRoomId, (std::time::Instant, BTreeSet<matrix_sdk::ruma::OwnedUserId>)>;
-static MEMBERS_ASKED: LazyLock<Mutex<MembersAsked>> = LazyLock::new(Default::default);
-
-async fn member_ids(room: &Room) -> Result<BTreeSet<matrix_sdk::ruma::OwnedUserId>> {
+/// synced yet, and its first secret left out everyone invited. Someone the
+/// server says has left is out at once, though this device hasn't synced
+/// that yet. Asked of the server at most once a minute per room, unless
+/// someone came or went.
+async fn member_ids(room: &Room) -> Result<BTreeSet<OwnedUserId>> {
     use matrix_sdk::ruma::api::client::membership::get_member_events;
     use matrix_sdk::ruma::events::room::member::MembershipState;
     let mut out: BTreeSet<_> = room.members(RoomMemberships::JOIN | RoomMemberships::INVITE).await?.iter().map(|m| m.user_id().to_owned()).collect();
-    let cached = MEMBERS_ASKED.lock().unwrap().get(room.room_id()).filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60)).map(|(_, s)| s.clone());
-    let server = match cached {
-        Some(s) => s,
+    let cached = MEMBERS_ASKED.lock().unwrap().get(&mine(room)).filter(|a| a.fresh(&out)).cloned();
+    let asked = match cached {
+        Some(a) => a,
         None => {
             let req = get_member_events::v3::Request::new(room.room_id().to_owned());
             match room.client().send(req).await {
                 Ok(res) => {
-                    let s: BTreeSet<_> = res
-                        .chunk
-                        .iter()
-                        .filter_map(|e| e.deserialize().ok())
-                        .filter(|e| matches!(e.membership(), MembershipState::Join | MembershipState::Invite))
-                        .filter_map(|e| matrix_sdk::ruma::OwnedUserId::try_from(e.state_key().as_str()).ok())
-                        .collect();
-                    MEMBERS_ASKED.lock().unwrap().insert(room.room_id().to_owned(), (std::time::Instant::now(), s.clone()));
-                    s
+                    let mut a = MembersAsked { at: std::time::Instant::now(), local: out.clone(), here: BTreeSet::new(), gone: BTreeSet::new() };
+                    for e in res.chunk.iter().filter_map(|e| e.deserialize().ok()) {
+                        let Ok(user) = OwnedUserId::try_from(e.state_key().as_str()) else { continue };
+                        if matches!(e.membership(), MembershipState::Join | MembershipState::Invite) { a.here.insert(user) } else { a.gone.insert(user) };
+                    }
+                    MEMBERS_ASKED.lock().unwrap().insert(mine(room), a.clone());
+                    a
                 }
                 Err(e) => {
                     tracing::debug!("couldn't ask the server who's in a room: {e:#}");
-                    BTreeSet::new()
+                    return Ok(out);
                 }
             }
         }
     };
-    out.extend(server);
+    out.retain(|u| !asked.gone.contains(u));
+    out.extend(asked.here);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use matrix_sdk::ruma::events::AnySyncStateEvent;
+    use matrix_sdk::ruma::{room_id, user_id};
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use matrix_sdk_test::JoinedRoomBuilder;
+
+    fn state(id: &str, kind: &str, key: &str, sender: &str, content: Value) -> Raw<AnySyncStateEvent> {
+        Raw::from_json_string(json!({ "type": kind, "state_key": key, "event_id": id, "sender": sender, "origin_server_ts": 1, "content": content }).to_string()).unwrap()
+    }
+
+    fn created(id: &str, kind: Option<Kind>) -> Raw<AnySyncStateEvent> {
+        let mut content = json!({ "room_version": "11" });
+        if let Some(k) = kind {
+            content[CREATE_KEY] = k.creation();
+        }
+        state(id, "m.room.create", "", "@alice:x.org", content)
+    }
+
+    fn member(id: &str, user: &str, membership: &str) -> Raw<AnySyncStateEvent> {
+        state(id, "m.room.member", user, user, json!({ "membership": membership }))
+    }
+
+    /// As after a restart: only what was saved is known.
+    fn restart(client: &Client, saved: &Arc<Mutex<String>>) {
+        KINDS.lock().unwrap().retain(|(u, _), _| Some(u.as_ref()) != client.user_id());
+        let (json, save) = (saved.lock().unwrap().clone(), saved.clone());
+        install(client, Some(json.as_str()).filter(|j| !j.is_empty()), move |j| *save.lock().unwrap() = j.to_owned(), |_| ());
+    }
+
+    #[tokio::test]
+    async fn a_server_cannot_take_the_lock_away() {
+        let mock = MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let id = room_id!("!made-locked:x.org");
+        let made = Kind { pq: true, hidden_state: true };
+        let saved = Arc::new(Mutex::new(String::new()));
+        restart(&client, &saved);
+        let room = mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(created("$1", Some(made)))).await;
+        assert_eq!(known_kind(&room).await.unwrap(), made);
+
+        // The server makes up another creation event, without either.
+        mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(created("$2", None))).await;
+        restart(&client, &saved);
+        let raw = room.get_state_event(matrix_sdk::ruma::events::StateEventType::RoomCreate, "").await.unwrap().unwrap();
+        let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = raw else { panic!("a joined room") };
+        assert!(raw.json().get().contains("$2"), "the made-up event isn't what the store gives: this tests nothing");
+        assert_eq!(known_kind(&room).await.unwrap(), made);
+
+        // Nor by saying this account left first.
+        left(&client, id);
+        restart(&client, &saved);
+        assert_eq!(known_kind(&room).await.unwrap(), made);
+        assert!(seen_pq(&room));
+    }
+
+    #[tokio::test]
+    async fn a_room_made_without_the_lock_stays_ordinary() {
+        let mock = MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let id = room_id!("!made-plain:x.org");
+        restart(&client, &Arc::default());
+        let room = mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(created("$1", None))).await;
+        // Marked by an old Whisker, wrongly.
+        ring(&client).unwrap().keys.lock().unwrap().mark_pq(id.as_str());
+        assert_eq!(known_kind(&room).await.unwrap(), Kind::default());
+        assert!(!seen_pq(&room));
+    }
+
+    #[test]
+    fn the_padlock_is_each_accounts_own() {
+        let (a, b, room) = (user_id!("@a:x.org"), user_id!("@b:x.org"), room_id!("!padlock:x.org"));
+        set_lock_off(a, room, true);
+        assert!(lock_off(a, room) && !lock_off(b, room) && !lock_off(a, room_id!("!other:x.org")));
+        set_lock_off(b, room, false);
+        assert!(lock_off(a, room));
+        set_lock_off(a, room, false);
+        assert!(!lock_off(a, room));
+    }
+
+    #[tokio::test]
+    async fn removed_members_are_out_at_once() {
+        let mock = MatrixMockServer::new().await;
+        let client = mock.client_builder().build().await;
+        let id = room_id!("!members:x.org");
+        let list = Arc::new(Mutex::new(Value::Null));
+        let serve = |bob: &str, carol: &str| {
+            let one = |user: &str, m: &str| json!({ "type": "m.room.member", "room_id": id, "state_key": user, "sender": user, "event_id": format!("${m}{}", &user[1..4]), "origin_server_ts": 1, "content": { "membership": m } });
+            *list.lock().unwrap() = json!({ "chunk": [one("@bob:x.org", bob), one("@carol:x.org", carol)] });
+        };
+        serve("join", "join");
+        let now = list.clone();
+        wiremock::Mock::given(wiremock::matchers::path_regex("/members$"))
+            .respond_with(move |_: &wiremock::Request| wiremock::ResponseTemplate::new(200).set_body_json(&*now.lock().unwrap()))
+            .mount(mock.server())
+            .await;
+        let (bob, carol) = (user_id!("@bob:x.org"), user_id!("@carol:x.org"));
+        let room = mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(member("$b", bob.as_str(), "join")).add_state_event(member("$c", carol.as_str(), "join"))).await;
+        let who = member_ids(&room).await.unwrap();
+        assert!(who.contains(bob) && who.contains(carol));
+
+        // Bob is removed, and that syncs: well within the minute.
+        serve("leave", "join");
+        mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(member("$b2", bob.as_str(), "leave"))).await;
+        let who = member_ids(&room).await.unwrap();
+        assert!(!who.contains(bob) && who.contains(carol));
+
+        // Carol is removed by this device, before that syncs.
+        serve("leave", "ban");
+        members_changed(id);
+        let who = member_ids(&room).await.unwrap();
+        assert!(!who.contains(bob) && !who.contains(carol));
+    }
 }

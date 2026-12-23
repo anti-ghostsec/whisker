@@ -275,6 +275,12 @@ impl MediaFetcher for WithFallback {
             }
         })
     }
+
+    /// The same: how long to wait and when to try again are decided here,
+    /// for files of any size, not by what the SDK would have used.
+    fn fetch_media_content_with_config<'a>(&'a self, client: &'a Client, request: &'a MediaRequestParameters, _config: matrix_sdk::config::RequestConfig) -> BoxFuture<'a, Result<Vec<u8>, matrix_sdk::Error>> {
+        self.fetch_media_content(client, request)
+    }
 }
 
 /// Why a try didn't give the file.
@@ -492,7 +498,7 @@ impl WithFallback {
         }
         let fallback = reqwest::Url::parse(&format!("https://{server}/")).ok();
         let found = async {
-            let base = crate::well_known::homeserver(&client.http_client(), &format!("https://{server}")).await?;
+            let base = crate::well_known::homeserver(client.http_client().raw(), &format!("https://{server}")).await?;
             let mut url = reqwest::Url::parse(&base).ok().filter(|u| u.scheme() == "https" && u.host_str().is_some())?;
             if !url.path().ends_with('/') {
                 url.set_path(&format!("{}/", url.path()));
@@ -561,7 +567,7 @@ async fn get_once(
     // The SDK's connection gives every request 30 seconds in all, which cut
     // off any file that took longer (videos: "error decoding response
     // body"). The waits below already catch a dead or stalled server.
-    let mut req = client.http_client().get(url.clone()).timeout(WHOLE);
+    let mut req = client.http_client().raw().get(url.clone()).timeout(WHOLE);
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }
@@ -663,7 +669,7 @@ async fn get_once(
         resumed += 1;
         resumed_at = out.len();
         tracing::debug!("{}: {broke} after {} bytes; carrying on", crate::short(url.path()), out.len());
-        let mut again = client.http_client().get(url.clone()).timeout(WHOLE).header(reqwest::header::RANGE, format!("bytes={}-", out.len()));
+        let mut again = client.http_client().raw().get(url.clone()).timeout(WHOLE).header(reqwest::header::RANGE, format!("bytes={}-", out.len()));
         if let Some(t) = token {
             again = again.bearer_auth(t);
         }

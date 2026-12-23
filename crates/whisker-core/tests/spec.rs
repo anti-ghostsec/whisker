@@ -292,6 +292,28 @@ fn leaving_forgets_the_room() {
     assert!(!ring.is_pq(ROOM));
 }
 
+// E4 ------------------------------------------------------------------------
+
+#[test]
+fn a_room_made_with_the_lock_keeps_it() {
+    const ROOM: &str = "!r:x.org";
+    let mut ring = Keyring::new();
+    // A mark no creation event stood behind can still be taken back.
+    ring.mark_pq(ROOM);
+    assert!(ring.unmark_pq(ROOM));
+    assert!(ring.note_made(ROOM, true, true) && !ring.note_made(ROOM, true, true));
+    ring.mark_pq(ROOM);
+    assert!(!ring.unmark_pq(ROOM) && ring.is_pq(ROOM));
+    assert!(!ring.note_made(ROOM, false, false));
+    // Kept after leaving and across a restart, without naming the room.
+    ring.forget_room(ROOM);
+    let json = ring.to_json();
+    assert!(!json.contains(ROOM));
+    let kept = Keyring::from_json(&json).unwrap();
+    assert_eq!(kept.made(ROOM), (true, true));
+    assert_eq!(kept.made("!other:x.org"), (false, false));
+}
+
 // V1-V5 ---------------------------------------------------------------------
 
 fn temp_dir(name: &str) -> PathBuf {

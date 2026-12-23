@@ -350,6 +350,16 @@ pub struct Keyring {
     /// device of a verified person would bring the forger's identity).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     identity_changes: BTreeMap<String, String>,
+    /// Rooms whose creation event said they have the lock, as fingerprints
+    /// only this device can make ([`Keyring::made_mark`]). Kept for good,
+    /// after leaving too: a server that shows such a room again without the
+    /// lock isn't believed. They don't say which rooms they are; someone
+    /// with the unlocked vault can only check a room id they already have.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    made_locked: BTreeSet<String>,
+    /// The same for rooms made with a hidden name and topic.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    made_hidden: BTreeSet<String>,
 }
 
 impl Drop for Keyring {
@@ -365,7 +375,7 @@ fn epoch_key(owner: &str, epoch: &str) -> String {
 
 impl Keyring {
     pub fn new() -> Keyring {
-        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new(), identity: None, identity_pins: BTreeMap::new(), identity_changes: BTreeMap::new() }
+        Keyring { seed: B64.encode(*DeviceKey::generate().seed), rooms: BTreeMap::new(), pins: BTreeMap::new(), kem: 1024, device_pins: BTreeMap::new(), identity: None, identity_pins: BTreeMap::new(), identity_changes: BTreeMap::new(), made_locked: BTreeSet::new(), made_hidden: BTreeSet::new() }
     }
 
     pub fn from_json(json: &str) -> Result<Keyring> {
@@ -416,12 +426,37 @@ impl Keyring {
         self.rooms.get(room).is_some_and(|r| r.pq)
     }
 
+    /// The fingerprint a room made with the lock (or a hidden name) is
+    /// remembered by.
+    fn made_mark(&self, what: &str, room: &str) -> String {
+        let mut out = [0u8; 32];
+        hkdf::Hkdf::<sha2::Sha256>::new(Some(b"whisker room made v1"), self.seed.as_bytes())
+            .expand_multi_info(&[what.as_bytes(), b"\0", room.as_bytes()], &mut out)
+            .expect("32 bytes is a valid HKDF length");
+        B64.encode(out)
+    }
+
+    /// Notes what a room's creation event said it was made with: the lock,
+    /// a hidden name. Only ever adds. Whether that's news.
+    pub fn note_made(&mut self, room: &str, locked: bool, hidden: bool) -> bool {
+        let (l, h) = (self.made_mark("lock", room), self.made_mark("hidden", room));
+        let news = locked && self.made_locked.insert(l);
+        (hidden && self.made_hidden.insert(h)) || news
+    }
+
+    /// Whether the room's creation event ever said it has the lock, and
+    /// whether it said its name is hidden.
+    pub fn made(&self, room: &str) -> (bool, bool) {
+        (self.made_locked.contains(&self.made_mark("lock", room)), self.made_hidden.contains(&self.made_mark("hidden", room)))
+    }
+
     /// Takes back [`Keyring::mark_pq`]: the room's creation event says it
-    /// was made without the lock. (Whisker up to 0.41.71 also marked a room
+    /// was made without the lock, and never said otherwise
+    /// ([`Keyring::made`]). (Whisker up to 0.41.71 also marked a room
     /// on any post-quantum event seen there, which a room made without the
     /// lock carries too.) Whether it had been marked.
     pub fn unmark_pq(&mut self, room: &str) -> bool {
-        self.rooms.get_mut(room).is_some_and(|r| std::mem::replace(&mut r.pq, false))
+        !self.made(room).0 && self.rooms.get_mut(room).is_some_and(|r| std::mem::replace(&mut r.pq, false))
     }
 
     /// Whether this device seals its messages in a room made without the
@@ -734,8 +769,11 @@ impl Keyring {
     }
 
     /// Forgets everything kept for a room left: its secrets (its messages
-    /// can't be read here again), its members' keys, and that it was one,
-    /// so an unlocked vault doesn't list every secure room ever joined.
+    /// can't be read here again), its members' keys, and its id, so an
+    /// unlocked vault doesn't list every secure room ever joined. That it
+    /// was made with the lock stays, as a fingerprint ([`Keyring::made`]):
+    /// else a server could say this account left, and then show the room
+    /// again without it.
     /// Whether there was anything.
     pub fn forget_room(&mut self, room: &str) -> bool {
         self.rooms.remove(room).is_some()

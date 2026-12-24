@@ -10997,7 +10997,7 @@ dependencies = [
 
 [[package]]
 name = "whisker"
-version = "0.41.122"
+version = "0.41.123"
 dependencies = [
  "anyhow",
  "arboard",
@@ -11038,7 +11038,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-agent"
-version = "0.41.122"
+version = "0.41.123"
 dependencies = [
  "anyhow",
  "image",
@@ -11056,7 +11056,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-agentd"
-version = "0.41.122"
+version = "0.41.123"
 dependencies = [
  "anyhow",
  "clap",
@@ -11072,7 +11072,7 @@ dependencies = [
 
 [[package]]
 name = "whisker-core"
-version = "0.41.122"
+version = "0.41.123"
 dependencies = [
  "aes 0.9.4",
  "anyhow",

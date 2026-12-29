@@ -237,12 +237,12 @@ pub async fn repair_hidden_state(room: &Room) -> Result<bool> {
     {
         // At most once a minute per room: keys arriving in a burst, or a
         // name that really is unset, don't ask the server each time.
-        static TRIED: LazyLock<Mutex<HashMap<OwnedRoomId, std::time::Instant>>> = LazyLock::new(Default::default);
+        static TRIED: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), std::time::Instant>>> = LazyLock::new(Default::default);
         let mut tried = TRIED.lock().unwrap();
-        if tried.get(room.room_id()).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+        if tried.get(&mine(room)).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
             return Ok(false);
         }
-        tried.insert(room.room_id().to_owned(), std::time::Instant::now());
+        tried.insert(mine(room), std::time::Instant::now());
     }
     let state = room.client().send(get_state_events::v3::Request::new(room.room_id().to_owned())).await?.room_state;
     let mut opened = Vec::new();
@@ -301,12 +301,12 @@ pub async fn resay_hidden_state(room: &Room) -> Result<()> {
         return Ok(());
     }
     {
-        static SAID: LazyLock<Mutex<HashMap<OwnedRoomId, std::time::Instant>>> = LazyLock::new(Default::default);
+        static SAID: LazyLock<Mutex<HashMap<(OwnedUserId, OwnedRoomId), std::time::Instant>>> = LazyLock::new(Default::default);
         let mut said = SAID.lock().unwrap();
-        if said.get(room.room_id()).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(300)) {
+        if said.get(&mine(room)).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(300)) {
             return Ok(());
         }
-        said.insert(room.room_id().to_owned(), std::time::Instant::now());
+        said.insert(mine(room), std::time::Instant::now());
     }
     if !room.encryption_state().is_state_encrypted() {
         return Ok(());
@@ -516,7 +516,9 @@ async fn vouched(room: &Room, info: Option<&EncryptionInfo>, user: &str, device:
     key_matches && !dev.is_blacklisted() && dev.is_cross_signed_by_owner()
 }
 
-/// Keys and secrets being looked at again (by event id).
+/// Keys and secrets being looked at again (by account and event id: your
+/// other accounts in the room see the same event, and look again for
+/// themselves).
 static RETRYING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// A key or secret refused because its device wasn't known as signed (yet):
@@ -529,6 +531,7 @@ fn retry_later(room: &Room, raw: &Raw<AnySyncTimelineEvent>, info: Option<&Encry
         return;
     }
     let Some(id) = raw.get_field::<String>("event_id").ok().flatten() else { return };
+    let id = format!("{}|{id}", room.own_user_id());
     if !RETRYING.lock().unwrap().insert(id.clone()) {
         return;
     }
@@ -628,8 +631,10 @@ const ANNOUNCE_BUDGET: usize = 3;
 const CONTROL_BUDGET: usize = 20;
 const CONTROL_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
-/// Post-quantum housekeeping sent lately, by room and kind: when.
-static CONTROL_SENT: LazyLock<Mutex<HashMap<(OwnedRoomId, &'static str), Vec<std::time::Instant>>>> = LazyLock::new(Default::default);
+/// Post-quantum housekeeping sent lately, by account, room and kind: when.
+/// Each account is a device of its own, with its own budget.
+type ControlSent = HashMap<(OwnedUserId, OwnedRoomId, &'static str), Vec<std::time::Instant>>;
+static CONTROL_SENT: LazyLock<Mutex<ControlSent>> = LazyLock::new(Default::default);
 
 /// Sends a post-quantum housekeeping event (`kind`: announcement or handed-
 /// out secret), unless this device already sent `budget` of that kind, or
@@ -640,15 +645,15 @@ async fn send_control(room: &Room, kind: &'static str, content: Value, budget: u
     {
         let mut sent = CONTROL_SENT.lock().unwrap();
         let now = std::time::Instant::now();
-        let room_id = room.room_id().to_owned();
+        let (me, room_id) = mine(room);
         let mut total = 0;
-        for ((r, _), times) in sent.iter_mut() {
+        for ((u, r, _), times) in sent.iter_mut() {
             times.retain(|t| now.duration_since(*t) < CONTROL_WINDOW);
-            if *r == room_id {
+            if *r == room_id && *u == me {
                 total += times.len();
             }
         }
-        let mine = sent.entry((room_id, kind)).or_default();
+        let mine = sent.entry((me, room_id, kind)).or_default();
         if mine.len() >= budget || total >= CONTROL_BUDGET {
             tracing::warn!("not sending more post-quantum housekeeping in {} for now ({} lately)", room.room_id(), total);
             bail!("too many post-quantum housekeeping events in this room lately; tried again later");
@@ -742,8 +747,8 @@ pub async fn someone_joined(room: Room, who: Vec<matrix_sdk::ruma::OwnedUserId>)
 /// event goes to the room unless a device is owed a secret. One run per
 /// room at a time.
 async fn hand_out_soon(room: Room) {
-    static RUNNING: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
-    if !RUNNING.lock().unwrap().insert(room.room_id().to_owned()) {
+    static RUNNING: LazyLock<Mutex<HashSet<(OwnedUserId, OwnedRoomId)>>> = LazyLock::new(Default::default);
+    if !RUNNING.lock().unwrap().insert(mine(&room)) {
         return;
     }
     for wait in [3u64, 10, 30, 90] {
@@ -752,7 +757,7 @@ async fn hand_out_soon(room: Room) {
             tracing::info!("couldn't hand post-quantum room secrets to devices found since: {e:#}");
         }
     }
-    RUNNING.lock().unwrap().remove(room.room_id());
+    RUNNING.lock().unwrap().remove(&mine(&room));
 }
 
 /// This account left a room (or was removed): what's kept for it goes.
@@ -911,7 +916,7 @@ static ASKED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::n
 /// device that was locked away or offline, a to-device message lost. At
 /// most once every 10 minutes for the same secret.
 fn ask_for(room: &Room, sender: &str, device: Option<String>, epoch: &str) {
-    let job = format!("{}|{sender}|{epoch}", room.room_id());
+    let job = format!("{}|{}|{sender}|{epoch}", room.own_user_id(), room.room_id());
     {
         let mut asked = ASKED.lock().unwrap();
         asked.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(600));
@@ -985,7 +990,7 @@ async fn answer(client: &Client, v: &Value, info: Option<&EncryptionInfo>) {
     let (Some(user), Some(device), Some(epoch), Some(room_id)) = (v["sender"].as_str(), content["requesting_device"].as_str(), content["epoch"].as_str(), content["room_id"].as_str()) else { return };
     let Ok(room_id) = RoomId::parse(room_id) else { return };
     let Some(room) = client.get_room(&room_id) else { return };
-    let job = format!("{room_id}|{user}|{device}|{epoch}");
+    let job = format!("{}|{room_id}|{user}|{device}|{epoch}", room.own_user_id());
     {
         let mut answered = ANSWERED.lock().unwrap();
         answered.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(300));
@@ -1206,7 +1211,7 @@ static HANDING: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Default::defau
 /// device of a member). The same checks as for any reader: a member now,
 /// an owner identity that can be trusted, the device cross-signed by it.
 pub async fn hand_earlier(room: &Room, user: &str, device: &str) -> Result<usize> {
-    let job = format!("{}|{user}|{device}", room.room_id());
+    let job = format!("{}|{}|{user}|{device}", room.own_user_id(), room.room_id());
     if !HANDING.lock().unwrap().insert(job.clone()) {
         return Ok(0);
     }
@@ -1259,11 +1264,11 @@ pub async fn announce_again(client: &Client) {
 /// Rooms where an event couldn't be decrypted as it synced: when its key
 /// comes, [`reread`] looks there too (it may be someone's first key for the
 /// lock in a room made without it).
-static UNDECRYPTED: LazyLock<Mutex<HashSet<OwnedRoomId>>> = LazyLock::new(Default::default);
+static UNDECRYPTED: LazyLock<Mutex<HashSet<(OwnedUserId, OwnedRoomId)>>> = LazyLock::new(Default::default);
 
-/// An event in `room` couldn't be decrypted as it synced.
-pub fn note_undecryptable(room: &RoomId) {
-    UNDECRYPTED.lock().unwrap().insert(room.to_owned());
+/// An event in `room` couldn't be decrypted as it synced, for this account.
+pub fn note_undecryptable(room: &Room) {
+    UNDECRYPTED.lock().unwrap().insert(mine(room));
 }
 
 /// Room keys came for `room`: its latest keys and secrets are read again.
@@ -1271,7 +1276,7 @@ pub fn note_undecryptable(room: &RoomId) {
 /// that opens it, and the sync doesn't go back to it: the sender then
 /// never handed that device its secrets, and the device never read them.
 pub async fn reread(room: &Room) {
-    let undecrypted = UNDECRYPTED.lock().unwrap().remove(room.room_id());
+    let undecrypted = UNDECRYPTED.lock().unwrap().remove(&mine(room));
     if !undecrypted && !in_use(room).await {
         return;
     }
@@ -2140,7 +2145,7 @@ fn ask_keys(room: &Room, users: Vec<matrix_sdk::ruma::OwnedUserId>) {
         users
             .into_iter()
             .filter(|u| {
-                let job = format!("{}|{u}", room.room_id());
+                let job = format!("{}|{}|{u}", room.own_user_id(), room.room_id());
                 if asked.len() >= 4096 || asked.contains_key(&job) {
                     return false;
                 }
@@ -2222,7 +2227,7 @@ async fn take_key(client: &Client, v: &Value, info: Option<&EncryptionInfo>, req
         tokio::spawn(hand_earlier_soon(room.clone(), user.to_owned(), device.to_owned()));
     }
     if request {
-        let job = format!("{room_id}|{user}|{device}");
+        let job = format!("{}|{room_id}|{user}|{device}", room.own_user_id());
         {
             let mut offered = KEYS_OFFERED.lock().unwrap();
             offered.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(600));
@@ -2349,10 +2354,17 @@ mod tests {
         install(client, Some(json.as_str()).filter(|j| !j.is_empty()), move |j| *save.lock().unwrap() = j.to_owned(), |_| ());
     }
 
+    /// A client of its own user: post-quantum keyrings are kept by user,
+    /// so tests running side by side don't share one.
+    async fn account(mock: &MatrixMockServer, user: &str) -> Client {
+        use matrix_sdk::ruma::{device_id, OwnedUserId};
+        mock.client_builder().logged_in_with_token("t".into(), OwnedUserId::try_from(user).unwrap(), device_id!("D").to_owned()).build().await
+    }
+
     #[tokio::test]
     async fn a_server_cannot_take_the_lock_away() {
         let mock = MatrixMockServer::new().await;
-        let client = mock.client_builder().build().await;
+        let client = account(&mock, "@server:x.org").await;
         let id = room_id!("!made-locked:x.org");
         let made = Kind { pq: true, hidden_state: true };
         let saved = Arc::new(Mutex::new(String::new()));
@@ -2378,7 +2390,7 @@ mod tests {
     #[tokio::test]
     async fn a_room_made_without_the_lock_stays_ordinary() {
         let mock = MatrixMockServer::new().await;
-        let client = mock.client_builder().build().await;
+        let client = account(&mock, "@room:x.org").await;
         let id = room_id!("!made-plain:x.org");
         restart(&client, &Arc::default());
         let room = mock.sync_room(&client, JoinedRoomBuilder::new(id).add_state_event(created("$1", None))).await;
@@ -2399,10 +2411,32 @@ mod tests {
         assert!(!lock_off(a, room));
     }
 
+    /// Two of your accounts in one room each ask for, and look again for,
+    /// the secrets they lack: one asking doesn't stop the other. (Each then
+    /// had a different person's secrets, and neither had both.)
+    #[tokio::test]
+    async fn each_account_asks_for_itself() {
+        let mock = MatrixMockServer::new().await;
+        let (a, b) = (account(&mock, "@one:x.org").await, account(&mock, "@two:x.org").await);
+        let id = room_id!("!both:x.org");
+        let ra = mock.sync_room(&a, JoinedRoomBuilder::new(id)).await;
+        let rb = mock.sync_room(&b, JoinedRoomBuilder::new(id)).await;
+        let asked = || ASKED.lock().unwrap().keys().filter(|j| j.contains("!both:x.org")).count();
+        ask_for(&ra, "@carol:x.org", None, "e1");
+        ask_for(&rb, "@carol:x.org", None, "e1");
+        assert_eq!(asked(), 2, "both accounts ask");
+        ask_for(&ra, "@carol:x.org", None, "e1");
+        assert_eq!(asked(), 2, "an account doesn't ask twice");
+        note_undecryptable(&ra);
+        note_undecryptable(&rb);
+        assert!(UNDECRYPTED.lock().unwrap().remove(&mine(&ra)));
+        assert!(UNDECRYPTED.lock().unwrap().contains(&mine(&rb)), "one account reading again leaves the other's to do");
+    }
+
     #[tokio::test]
     async fn removed_members_are_out_at_once() {
         let mock = MatrixMockServer::new().await;
-        let client = mock.client_builder().build().await;
+        let client = account(&mock, "@members:x.org").await;
         let id = room_id!("!members:x.org");
         let list = Arc::new(Mutex::new(Value::Null));
         let serve = |bob: &str, carol: &str| {

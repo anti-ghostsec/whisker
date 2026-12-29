@@ -22,8 +22,11 @@ pub type Frames = (Arc<Vec<Pixels>>, u32);
 /// rest behind "Show N more changes").
 const DETAIL_LINES: usize = 8;
 
-/// Most frames kept of one animation (the rest are dropped).
+/// Most frames kept of one animation. A longer one keeps every second
+/// (fourth, …) frame instead, shown for longer, so it still plays to the end.
 const MAX_FRAMES: usize = 150;
+/// Most frames read from one file, so a few bytes can't keep it busy.
+const MAX_FRAMES_READ: usize = 5000;
 
 /// The frames of an animated GIF or WebP, shrunk to fit; `None` for still
 /// pictures (and anything that isn't one of those).
@@ -48,16 +51,27 @@ pub fn decode_frames(bytes: &[u8], max_w: u32, max_h: u32) -> Option<Frames> {
     } else {
         return None;
     };
-    // One frame at a time, shrunk as it comes, so only the small copies pile up.
+    // One frame at a time, shrunk as it comes, so only the small copies pile
+    // up. Every `step`th frame is kept: when MAX_FRAMES are kept, every
+    // second one goes and `step` doubles.
     let mut out: Vec<Pixels> = Vec::new();
-    let mut ms = 100;
-    for f in frames.take(MAX_FRAMES) {
+    let (mut step, mut read, mut total_ms) = (1usize, 0usize, 0u64);
+    for f in frames.take(MAX_FRAMES_READ) {
         // A broken frame ends it: the ones before it still play.
         let Ok(f) = f else { break };
-        if out.is_empty() {
-            let (num, den) = f.delay().numer_denom_ms();
-            // Browsers treat very short delays as 100 ms; so do we.
-            ms = num.checked_div(den).filter(|ms| *ms > 10).unwrap_or(100);
+        let (num, den) = f.delay().numer_denom_ms();
+        // Browsers treat very short delays as 100 ms; so do we.
+        total_ms += u64::from(num.checked_div(den).filter(|ms| *ms > 10).unwrap_or(100));
+        read += 1;
+        if (read - 1) % step != 0 {
+            continue;
+        }
+        if out.len() == MAX_FRAMES {
+            out = out.into_iter().step_by(2).collect();
+            step *= 2;
+            if (read - 1) % step != 0 {
+                continue;
+            }
         }
         let img = image::DynamicImage::ImageRgba8(f.into_buffer());
         let img = if img.width() > max_w || img.height() > max_h { img.resize(max_w, max_h, image::imageops::FilterType::Triangle) } else { img };
@@ -67,6 +81,9 @@ pub fn decode_frames(bytes: &[u8], max_w: u32, max_h: u32) -> Option<Frames> {
     if out.len() < 2 {
         return None;
     }
+    // Each kept frame stands for `step` of the file's, so the whole thing
+    // takes as long as it should.
+    let ms = u32::try_from(total_ms / read as u64 * step as u64).unwrap_or(u32::MAX).max(10);
     Some((Arc::new(out), ms))
 }
 
@@ -711,6 +728,22 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(ms, 50);
         assert_eq!((frames[0].width(), frames[0].height()), (20, 10));
+        // A long one plays to its end: frames are skipped evenly and the
+        // rest shown for longer, so it lasts as long as it should.
+        let mut long = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut long);
+            for i in 0..400u32 {
+                let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([(i % 256) as u8, (i / 256) as u8, 0, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(30, 1))).unwrap();
+            }
+        }
+        let (frames, ms) = decode_frames(&long, 20, 20).unwrap();
+        assert!(frames.len() <= MAX_FRAMES && frames.len() > MAX_FRAMES / 2, "{} frames", frames.len());
+        let last = frames.last().unwrap().as_bytes();
+        assert!(last[1] == 1 && last[0] >= 128, "the last kept frame is from the end: {:?}", &last[..2]);
+        let played = frames.len() as u32 * ms;
+        assert!((11_500..=12_500).contains(&played), "plays for {played} ms, not 12 s");
         // A still picture isn't an animation.
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbaImage::new(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();

@@ -152,6 +152,10 @@ pub struct AccountManager {
     /// Held while accounts are put in a new order, so two drags in a row
     /// don't each start from the other's half-saved order.
     order_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held while stores are copied into their vault: two copies at once
+    /// (the regular save and the one on lock) could each put an older one
+    /// in the other's place.
+    pack_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub struct LoginRequest<'a> {
@@ -243,6 +247,7 @@ impl AccountManager {
             addresses: Arc::default(),
             address_checks: Arc::default(),
             order_lock: Arc::default(),
+            pack_lock: Arc::default(),
             data_dir,
             inner: Arc::default(),
             latest: Arc::default(),
@@ -421,7 +426,11 @@ impl AccountManager {
     /// [`Self::persist`]; with `media`, also packs the media caches in (when
     /// they're kept in the vault). That's a big copy, so it's done on lock
     /// only: other saves keep the copy from the last lock.
+    ///
+    /// An error also when only some stores couldn't be copied (the others
+    /// are saved): [`Self::lock`] then keeps the running ones.
     async fn persist_with(&self, vault: &str, media: bool) -> Result<()> {
+        let _one = self.pack_lock.lock().await;
         let ids: Vec<AccountId> = {
             let inner = self.inner.read().await;
             let Some(ov) = inner.vaults.get(vault) else { return Ok(()) };
@@ -432,13 +441,17 @@ impl AccountManager {
         // How long saving takes and how much it writes (RUST_LOG=debug), to
         // judge whether copying whole stores needs replacing.
         let started = std::time::Instant::now();
-        let (packed, medias) = tokio::task::spawn_blocking(move || {
+        let (packed, medias, missed) = tokio::task::spawn_blocking(move || {
+            let mut missed = None;
             let mut packed = Vec::new();
             let mut medias = Vec::new();
             for (id, d, cache) in dirs.into_iter().filter(|(_, d, _)| stores::has_store(d)) {
                 match stores::snapshot(&d) {
                     Ok(p) => packed.push((id, p)),
-                    Err(e) => tracing::warn!("couldn't snapshot store of {id}: {e:#}"),
+                    Err(e) => {
+                        tracing::warn!("couldn't snapshot store of {id}: {e:#}");
+                        missed = Some(e);
+                    }
                 }
                 if media && keeps_media {
                     match stores::snapshot_media(&cache) {
@@ -448,7 +461,7 @@ impl AccountManager {
                     }
                 }
             }
-            (packed, medias)
+            (packed, medias, missed)
         })
         .await?;
         let copied = started.elapsed();
@@ -493,6 +506,9 @@ impl AccountManager {
             if changed_any { "changed" } else { "unchanged" },
             started.elapsed()
         );
+        if let Some(e) = missed {
+            return Err(e.context("couldn't copy an account's store"));
+        }
         for id in ids {
             let legacy = self.legacy_store_dir(id);
             if legacy.exists() && self.inner.read().await.vaults.get(vault).is_some_and(|ov| ov.attachments.contains_key(&store_key(id))) {
@@ -556,7 +572,11 @@ impl AccountManager {
                         Ok(()) => {
                             seen.insert(v, (std::time::Instant::now(), now));
                         }
-                        Err(e) => tracing::warn!("couldn't save stores: {e:#}"),
+                        Err(e) => {
+                            tracing::warn!("couldn't save stores: {e:#}");
+                            // Again after the usual gap, not at every check.
+                            seen.insert(v, (std::time::Instant::now(), Vec::new()));
+                        }
                     }
                 }
                 let open = mgr.open_vaults().await;
@@ -736,10 +756,14 @@ impl AccountManager {
         for (id, vault, profile, attachments) in opened {
             let records = profile.accounts.clone();
             let mut migrated = false;
+            let mut unready = HashMap::new();
             for rec in &records {
                 match self.prepare_store(rec, attachments.get(&store_key(rec.id)).map(Vec::as_slice), attachments.get(&media_key(rec.id)).map(Vec::as_slice)) {
                     Ok(m) => migrated |= m,
-                    Err(e) => tracing::warn!("couldn't prepare store of {}: {e:#}", rec.user_id),
+                    Err(e) => {
+                        tracing::warn!("couldn't prepare store of {}: {e:#}", rec.user_id);
+                        unready.insert(rec.id, format!("couldn't put its saved data back: {e:#}"));
+                    }
                 }
             }
             if let Some(kept) = profile.extras.get(crate::addresses::VAULT_KEY) {
@@ -753,7 +777,15 @@ impl AccountManager {
             let many = records.len() > 1;
             futures_util::future::join_all(records.into_iter().map(|rec| {
                 let id = &id;
+                let unready = unready.remove(&rec.id);
                 async move {
+                    // Not started without its store: it would run on a new,
+                    // empty one, which then replaces the copy in the vault
+                    // and with it the account's keys.
+                    if let Some(message) = unready {
+                        let _ = self.events.send(ClientEvent::AccountError { account: rec.id, message });
+                        return;
+                    }
                     if many {
                         tokio::time::sleep(jitter(if rec.proxy.is_some() { 15_000 } else { 3_000 })).await;
                     }
@@ -783,6 +815,37 @@ impl AccountManager {
         }
         self.ensure_snapshotter();
         Ok(ids)
+    }
+
+    /// Accounts of open vaults that aren't running because they couldn't be
+    /// started (or not yet): vault, account and user id.
+    pub async fn not_loaded(&self) -> Vec<(VaultId, AccountId, String)> {
+        let inner = self.inner.read().await;
+        let mut out = Vec::new();
+        for (v, ov) in &inner.vaults {
+            for r in ov.profile.accounts.iter().filter(|r| !inner.live.contains_key(&r.id)) {
+                out.push((v.clone(), r.id, r.user_id.clone()));
+            }
+        }
+        out
+    }
+
+    /// Tries again to start an account [`Self::unlock`] couldn't.
+    pub async fn load_again(&self, id: AccountId) -> Result<()> {
+        let (vault, record, packed, media) = {
+            let inner = self.inner.read().await;
+            if inner.live.contains_key(&id) {
+                return Ok(());
+            }
+            let (v, ov, r) = inner
+                .vaults
+                .iter()
+                .find_map(|(v, ov)| ov.profile.accounts.iter().find(|r| r.id == id).map(|r| (v, ov, r)))
+                .ok_or_else(|| anyhow!("the account's vault is locked"))?;
+            (v.clone(), r.clone(), ov.attachments.get(&store_key(id)).cloned(), ov.attachments.get(&media_key(id)).cloned())
+        };
+        self.prepare_store(&record, packed.as_deref(), media.as_deref()).context("couldn't put its saved data back")?;
+        self.restore(&vault, record).await
     }
 
     /// Stops every account in `vault` and forgets its key. Its accounts
@@ -1159,7 +1222,9 @@ impl AccountManager {
             return;
         }
         let profile = self.inner.read().await.live.get(&account).map(|a| (a.profile_name.clone(), a.avatar.clone()));
-        self.go_live(&vault, record, client).await;
+        if self.go_live(&vault, record, client).await.is_err() {
+            return;
+        }
         if let Some((name, avatar)) = profile
             && let Some(a) = self.inner.write().await.live.get_mut(&account)
         {
@@ -1259,7 +1324,9 @@ impl AccountManager {
                     r.proxy = proxy;
                 }
             })
-            .await?;
+            .await
+            // Saved with the vault's next save; no reason not to start.
+            .unwrap_or_else(|e| tracing::warn!("couldn't save an account's proxy address: {e:#}"));
         }
         // Servers move (the saved URL can go dead), so ask the server name
         // where it lives now, but don't let a slow answer hold up unlocking.
@@ -1272,7 +1339,9 @@ impl AccountManager {
             let better = crate::moves::better(&named, &record.homeserver);
             for now in crate::moves::candidates(Some(&better), &server, &record.homeserver, &record.homeservers_used) {
                 if crate::moves::confirm(&now, &record.user_id, &record.session.tokens.access_token, record.circuit().as_deref()).await {
-                    self.save_move(vault, &mut record, now).await?;
+                    if let Err(e) = self.save_move(vault, &mut record, now).await {
+                        tracing::warn!("couldn't save an account's new server address: {e:#}");
+                    }
                     break;
                 }
             }
@@ -1281,11 +1350,12 @@ impl AccountManager {
             .build_client(record.id, &record.homeserver, &record.store_passphrase, record.proxy.as_deref())
             .await?;
         client.restore_session(record.session.clone()).await?;
-        self.go_live(vault, record, client).await;
-        Ok(())
+        self.go_live(vault, record, client).await
     }
 
-    async fn go_live(&self, vault: &str, record: AccountRecord, client: Client) {
+    /// Starts syncing `client` and lists the account; an error (and nothing
+    /// left running) if its vault was locked in the meantime.
+    async fn go_live(&self, vault: &str, record: AccountRecord, client: Client) -> Result<()> {
         let account = record.id;
         self.start_address_checks();
         self.load_secure_keys(vault, account, &client).await;
@@ -1600,7 +1670,9 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // After a failure the next try doesn't wait for news (a long poll
             // can sit 30 seconds when nothing's said): one quick sync shows
             // at once that the server's back, then the usual waiting ones.
-            let mut quick = false;
+            // The first one too: after unlocking, an account with nothing
+            // new showed "Syncing rooms…" for those 30 seconds.
+            let mut quick = true;
             loop {
                 let (tx2, c2, worked2) = (tx.clone(), sync_client.clone(), worked.clone());
                 let these = if quick { settings.clone().timeout(std::time::Duration::ZERO) } else { settings.clone() };
@@ -1713,10 +1785,27 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             }
         });
 
-        self.inner.write().await.live.insert(
-            account,
-            LiveAccount { record, profile_name: None, avatar: None, vault: vault.to_owned(), client: client.clone(), sync: Some(sync) },
-        );
+        let live = LiveAccount { record, profile_name: None, avatar: None, vault: vault.to_owned(), client: client.clone(), sync: Some(sync) };
+        let locked = {
+            let mut inner = self.inner.write().await;
+            if inner.vaults.contains_key(vault) {
+                inner.live.insert(account, live);
+                None
+            } else {
+                Some(live)
+            }
+        };
+        if let Some(live) = locked {
+            // Locked while it was starting: nothing of it stays.
+            crate::secure::forget(&live.client);
+            drop(live);
+            let dir = self.run_dir(account);
+            if let Some(name) = self.run_names.lock().unwrap().remove(&account) {
+                stores::let_go(&name);
+            }
+            let _ = tokio::task::spawn_blocking(move || stores::shred_dir(&dir)).await;
+            bail!("the vault was locked");
+        }
         let _ = self.events.send(ClientEvent::AccountsChanged);
 
         // A new account gets cross-signing keys so its session counts as
@@ -1761,6 +1850,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                 wait = (wait * 2).min(300);
             }
         });
+        Ok(())
     }
 
     /// Re-reads an account's server profile (after changing it).
@@ -1829,7 +1919,7 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             homeservers_used: Vec::new(),
         };
         self.mutate_profile(req.vault, |p| p.accounts.push(record.clone())).await?;
-        self.go_live(req.vault, record, client.clone()).await;
+        self.go_live(req.vault, record, client.clone()).await?;
         // Signed in through a relay: the server's direct address, if it
         // names one and it can be reached from here, is faster.
         let mgr = self.clone();

@@ -207,8 +207,13 @@ pub fn snapshot(store: &Path) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
-/// Unpacks a [`snapshot`] into `store`.
+/// Unpacks a [`snapshot`] into `store`: all of it or, on an error, nothing
+/// (half a store would pass for a whole one the next time).
 pub fn unpack(packed: &[u8], store: &Path) -> Result<()> {
+    unpack_files(packed, store).inspect_err(|_| shred_dir(store))
+}
+
+fn unpack_files(packed: &[u8], store: &Path) -> Result<()> {
     let mut raw = Vec::new();
     flate2::read::DeflateDecoder::new(packed).read_to_end(&mut raw).context("damaged store snapshot")?;
     let mut r = &raw[..];
@@ -267,6 +272,10 @@ pub fn unpack_media(bytes: &[u8], cache: &Path) -> Result<()> {
 /// Copies the kept databases (with their write-ahead logs) from a store
 /// folder made by an older version.
 pub fn copy_legacy(legacy: &Path, store: &Path) -> Result<()> {
+    copy_legacy_files(legacy, store).inspect_err(|_| shred_dir(store))
+}
+
+fn copy_legacy_files(legacy: &Path, store: &Path) -> Result<()> {
     make_private_dir(store)?;
     for name in KEPT {
         for suffix in ["", "-wal"] {
@@ -666,6 +675,29 @@ mod tests {
         assert!(claim(&root).is_some());
         assert!(!left.exists());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A damaged copy leaves no half-unpacked store behind, and a database
+    /// that can't be copied is an error, not a copy without it.
+    #[test]
+    fn damaged_stores_are_errors_and_leave_nothing() {
+        let dir = std::env::temp_dir().join(format!("whisker-store-{}", crate::vault::random_secret()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        make_private_dir(&a).unwrap();
+        for name in KEPT {
+            rusqlite::Connection::open(a.join(name)).unwrap().execute_batch("CREATE TABLE k(v TEXT);").unwrap();
+        }
+        // The first file whole, the second cut short.
+        let mut raw = Vec::new();
+        flate2::read::DeflateDecoder::new(&snapshot(&a).unwrap()[..]).read_to_end(&mut raw).unwrap();
+        raw.truncate(raw.len() - 10);
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(3));
+        z.write_all(&raw).unwrap();
+        assert!(unpack(&z.finish().unwrap(), &b).is_err());
+        assert!(!has_store(&b));
+        std::fs::write(a.join(KEYS_DB), b"not a database at all, just some text").unwrap();
+        assert!(snapshot(&a).is_err());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -229,7 +229,9 @@ impl Ctl {
     /// vanish, the others keep running.
     pub(crate) async fn close_vaults(&self, hidden: &[VaultId], delete: bool) -> anyhow::Result<()> {
         let hidden = hidden.to_vec();
-        let gone: HashSet<AccountId> = self.mgr.accounts().await.into_iter().filter(|a| hidden.contains(&a.vault)).map(|a| a.id).collect();
+        let mut gone: HashSet<AccountId> = self.mgr.accounts().await.into_iter().filter(|a| hidden.contains(&a.vault)).map(|a| a.id).collect();
+        // Those that never loaded too.
+        gone.extend(self.mgr.not_loaded().await.into_iter().filter(|(v, ..)| hidden.contains(v)).map(|(_, id, _)| id));
         // Their AI agents stop first.
         {
             let mut st = self.st.lock().unwrap();
@@ -274,6 +276,7 @@ impl Ctl {
             st.trust.retain(|k, _| !gone.contains(&k.0));
             st.synced.retain(|a| !gone.contains(a));
             st.offline.retain(|a| !gone.contains(a));
+            st.failed.retain(|a, _| !gone.contains(a));
             st.detected.retain(|a, _| !gone.contains(a));
             st.pending_cards.retain(|a, _| !gone.contains(a));
             st.twin_queue.retain(|(a, b), _| !gone.contains(a) && !gone.contains(b));
@@ -403,6 +406,13 @@ impl Ctl {
             u.set_pending_files(ModelRc::default());
             u.set_editing(s(""));
             u.set_pane(1);
+            // On a phone an open side panel hides the accounts' pictures.
+            u.set_profile_open(false);
+            u.set_room_info_open(false);
+            u.set_thread_open(false);
+            u.set_exploring(false);
+            u.set_account_problem(s(""));
+            u.set_account_unloaded(false);
             u.set_share_open(false);
             u.set_share_what(s(""));
         });

@@ -283,6 +283,9 @@ struct State {
     left_rooms: std::collections::VecDeque<RoomKey>,
     /// Accounts whose last sync couldn't reach their server.
     offline: HashSet<AccountId>,
+    /// What last went wrong with an account, until it syncs: shown above
+    /// the room list (see `Ctl::show_account_problem`).
+    failed: HashMap<AccountId, String>,
     /// A sign-up step waiting for the person: where the answer goes, the
     /// server's page for it (if it's done there), and whether the account
     /// being made uses a proxy (then that page is copied, not opened).
@@ -1682,6 +1685,13 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
     on!(on_select_account, |id| select_account);
     on!(on_select_room, |id| select_room);
     on!(on_search_rooms, |q| search_rooms);
+    {
+        let c = ctl.clone();
+        ui.on_load_accounts_again(move || {
+            let c2 = c.clone();
+            c.spawn(async move { c2.load_accounts_again().await });
+        });
+    }
     on!(on_send, |t| send);
     on!(on_message_action, |a, id| message_action);
     on!(on_clear_messages, |n| clear_messages);

@@ -2704,6 +2704,13 @@ export component AppWindow inherits Window {
     in property <string> current-account-name;
     in property <string> current-account-user;
     in property <bool> loading-rooms;
+    // What's wrong with an account, said above the room list; `unloaded`:
+    // it isn't in the list at all, and can be tried again.
+    in property <string> account-problem;
+    // The one closed with ✕: not shown again until it's something else.
+    property <string> account-problem-closed;
+    in property <bool> account-unloaded;
+    in property <bool> account-loading;
     in property <bool> loading-history;
     // The open room is an invitation: show Accept / Decline instead of chat.
     in property <bool> current-invite;
@@ -3085,6 +3092,7 @@ export component AppWindow inherits Window {
     callback select-account(string);
     callback select-room(string);
     callback search-rooms(string);
+    callback load-accounts-again();
     callback send(string);
     callback attach();
     // Files or a picture on the clipboard queued to send: true if there
@@ -3513,11 +3521,26 @@ export component AppWindow inherits Window {
                         padding-bottom: 8px;
                         Input { placeholder: "Search rooms"; text <=> root.room-search; edited(t) => { root.search-rooms(t); } }
                     }
+                    if root.account-problem != "" && root.account-problem != root.account-problem-closed: HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+                        Text { text: root.account-problem; color: Theme.muted; font-size: Theme.text-note; wrap: char-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                        if root.account-unloaded: VerticalLayout {
+                            alignment: center;
+                            Btn { text: root.account-loading ? "Loading…" : "Try again"; enabled: !root.account-loading; clicked => { root.activity(); root.load-accounts-again(); } }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconBtn { icon: "✕"; clicked => { root.account-problem-closed = root.account-problem; } }
+                        }
+                    }
                     if root.loading-rooms && root.rooms.length == 0: Text { text: "Syncing rooms…"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.text-note; }
                     if !root.loading-rooms && root.current-account != "" && root.rooms.length == 0: Text {
                         text: root.room-search == "" ? "No rooms yet" : "No rooms match"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.text-note;
                     }
-                    if root.current-account == "": VerticalLayout {
+                    if root.current-account == "" && !root.account-unloaded: VerticalLayout {
                         alignment: center;
                         vertical-stretch: 1;
                         padding: 20px;

@@ -12,8 +12,12 @@ impl Ctl {
         let own: HashSet<String> = self.mgr.accounts().await.into_iter().map(|a| a.user_id).collect();
         self.st.lock().unwrap().own_ids = own;
         let filter = self.st.lock().unwrap().tag_filter.clone();
+        let tags = self.mgr.all_tags().await;
+        // A filter kept from before locking, for a tag no account here has:
+        // it would hide them all, with no button left to clear it.
+        let filter = filter.filter(|t| tags.contains(t));
         let list = self.mgr.accounts_tagged(filter.as_deref()).await;
-        let tags: Vec<SharedString> = self.mgr.all_tags().await.iter().map(s).collect();
+        let tags: Vec<SharedString> = tags.iter().map(s).collect();
 
         let current = {
             let mut st = self.st.lock().unwrap();
@@ -44,6 +48,7 @@ impl Ctl {
                 ui::sync_rows(&m.accounts, items, |a, b| a.id == b.id);
             });
             u.set_tags(ModelRc::new(VecModel::from(tags)));
+            u.set_tag_filter(s(filter.unwrap_or_default()));
             let (id, name, user) = match &sel {
                 Some(a) => (a.id.to_string(), a.display_name.clone(), a.user_id.clone()),
                 None => Default::default(),
@@ -52,6 +57,55 @@ impl Ctl {
             u.set_current_account_name(s(name));
             u.set_current_account_user(s(user));
         });
+        self.show_account_problem().await;
+    }
+
+    /// Says above the room list what's wrong: accounts that didn't load
+    /// (they're in no list, so nothing else would say so), else why the
+    /// account shown doesn't sync.
+    pub(crate) async fn show_account_problem(&self) {
+        let missing = self.mgr.not_loaded().await;
+        let (text, unloaded) = {
+            let st = self.st.lock().unwrap();
+            let missing: Vec<(&str, &str)> = missing.iter().filter_map(|(_, id, user)| st.failed.get(id).map(|m| (user.as_str(), m.as_str()))).collect();
+            match problem_text(&missing) {
+                Some(t) => (t, true),
+                None => (st.account.and_then(|a| st.failed.get(&a).cloned()).unwrap_or_default(), false),
+            }
+        };
+        self.ui(move |u| {
+            u.set_account_problem(s(text));
+            u.set_account_unloaded(unloaded);
+        });
+    }
+
+    /// "Try again" on accounts that didn't load.
+    pub(crate) async fn load_accounts_again(&self) {
+        self.ui(|u| u.set_account_loading(true));
+        for (vault, id, user) in self.mgr.not_loaded().await {
+            // One that's still starting isn't started twice.
+            if !self.st.lock().unwrap().failed.contains_key(&id) {
+                continue;
+            }
+            match self.mgr.load_again(id).await {
+                Ok(()) => {
+                    self.st.lock().unwrap().failed.remove(&id);
+                    // Its AI gave up when the account wasn't there.
+                    let cfg = whisker_agent::agents_in(&self.mgr, &vault).await.into_iter().find(|c| c.account == id && c.enabled);
+                    if let Some(Ok(h)) = cfg.map(|c| whisker_agent::spawn(c, self.mgr.clone()))
+                        && let Some(old) = self.st.lock().unwrap().agents.insert(id, h)
+                    {
+                        old.abort();
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("{user} still doesn't load: {e:#}");
+                    self.st.lock().unwrap().failed.insert(id, tidy_error(&format!("{e:#}")));
+                }
+            }
+        }
+        self.ui(|u| u.set_account_loading(false));
+        self.refresh_accounts().await;
     }
 
     /// Refreshes the room list soon, at most a few times a second.
@@ -289,4 +343,28 @@ impl Ctl {
     }
 
     // ---- messages ----
+}
+
+/// What's said about accounts that didn't load (user id and why), if any.
+fn problem_text(missing: &[(&str, &str)]) -> Option<String> {
+    let (user, why) = missing.first()?;
+    let more = match missing.len() - 1 {
+        0 => String::new(),
+        1 => " (and 1 more account)".to_owned(),
+        n => format!(" (and {n} more accounts)"),
+    };
+    Some(format!("{user} didn't load{more}: {why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::problem_text;
+
+    #[test]
+    fn accounts_that_did_not_load_are_named() {
+        assert_eq!(problem_text(&[]), None);
+        assert_eq!(problem_text(&[("@a:x", "disk full")]).unwrap(), "@a:x didn't load: disk full");
+        assert_eq!(problem_text(&[("@a:x", "disk full"), ("@b:x", "no")]).unwrap(), "@a:x didn't load (and 1 more account): disk full");
+        assert!(problem_text(&[("a", "w"), ("b", "w"), ("c", "w")]).unwrap().contains("2 more accounts"));
+    }
 }

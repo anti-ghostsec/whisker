@@ -54,6 +54,9 @@ impl Ctl {
                         st.offline.remove(&account);
                         st.account.is_some_and(|a| st.offline.contains(&a))
                     };
+                    if self.st.lock().unwrap().failed.remove(&account).is_some() {
+                        self.show_account_problem().await;
+                    }
                     if !still {
                         self.ui(|u| {
                             if u.get_status() == OFFLINE {
@@ -246,6 +249,8 @@ impl Ctl {
                 }
                 ClientEvent::AccountError { account, message } => {
                     let message = tidy_error(&message);
+                    self.st.lock().unwrap().failed.insert(account, message.clone());
+                    self.show_account_problem().await;
                     if message == OFFLINE {
                         // Said only for the account being looked at: another
                         // account's server (or proxy) being out of reach kept

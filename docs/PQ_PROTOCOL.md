@@ -55,7 +55,9 @@ keyed by device id:
   key) over the entry's canonical JSON, with `signatures` and `unsigned`
   removed. This is the same signing method Matrix uses for device keys.
 - When publishing, read the field first and change only your own entry.
-  **Don't remove other devices' entries just because you don't know those
+  **Write the field only after reading it.** If reading fails with anything
+  but "not found", don't write: you would wipe the other devices' keys.
+- **Don't remove other devices' entries just because you don't know those
   devices yet.** A brand-new sibling device may not have reached you, and
   removing its entry hides it from everyone. Whisker prunes entries of
   removed devices only once the object reaches 8 entries (entries are
@@ -260,7 +262,10 @@ never have seen this device's key (their server couldn't fetch your
 profile field, and a device whose key is published doesn't say it in
 rooms), and then left this device out of every secret.
 
-Ask at most once every 10 minutes for the same secret.
+Ask again until the copy comes: at most once every 10 minutes for the same
+secret, and less and less often (Whisker doubles the wait each time, up to
+6 hours). An ask that couldn't be sent, because this device was offline,
+doesn't count: send it as soon as the connection is back.
 
 **On receipt, answer only if all of these hold.** Then send the copy as an
 ordinary `org.whisker.pq.keys` to-device message:
@@ -283,7 +288,9 @@ ML-KEM-1024, is signed by the device's Matrix key, and is vouched for by
 `identity` under the pin of section 1). A key learned this way counts as
 said in the room, so later secrets include that device.
 
-Answer the same request at most once every 5 minutes. A request never
+If the asking device or its owner can't be vouched for yet, look at the
+request again over the next few minutes, since it comes only once. Answer
+the same request at most once every 5 minutes. A request never
 gets anyone a secret that a late hand-out wouldn't give them.
 
 ### Handing it out: in the room (old Whisker, still accepted)

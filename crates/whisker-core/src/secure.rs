@@ -124,6 +124,7 @@ pub fn forget_all() {
     PUBLISHED_HERE.lock().unwrap().clear();
     KEYS_ASKED.lock().unwrap().clear();
     KEYS_OFFERED.lock().unwrap().clear();
+    LOOKED.lock().unwrap().clear();
     MEMBERS_ASKED.lock().unwrap().clear();
 }
 
@@ -131,6 +132,7 @@ pub fn forget_all() {
 pub fn forget(client: &Client) {
     if let Some((user, device)) = me(client) {
         RINGS.lock().unwrap().remove(&pq::device_name(&user, &device));
+        ASKED.lock().unwrap().retain(|k, _| k.0 != pq::device_name(&user, &device));
     }
 }
 
@@ -558,6 +560,12 @@ async fn sender_trusted(room: &Room, sender: &str) -> bool {
 /// secrets: verified, or the one first seen (a reset nobody approved, as a
 /// server could make, isn't).
 async fn trusted_owner(client: &Client, ring: &Ring, user: &UserId) -> bool {
+    owner_trust(client, ring, user).await == Some(true)
+}
+
+/// [`trusted_owner`], or `None` while their identity isn't known here and
+/// couldn't be fetched (offline, say): not a no, only not yet.
+async fn owner_trust(client: &Client, ring: &Ring, user: &UserId) -> Option<bool> {
     let enc = client.encryption();
     // Not downloaded yet (someone who just joined): asked for now, rather
     // than taken as untrusted.
@@ -565,18 +573,28 @@ async fn trusted_owner(client: &Client, ring: &Ring, user: &UserId) -> bool {
         Ok(Some(i)) => Some(i),
         _ => enc.request_user_identity(user).await.ok().flatten(),
     };
-    let Some(identity) = identity else { return false };
+    let identity = identity?;
     if identity.has_verification_violation() {
-        return false;
+        return Some(false);
     }
-    let Some(master) = identity.master_key().get_first_key().map(|k| k.to_base64()) else { return false };
+    let Some(master) = identity.master_key().get_first_key().map(|k| k.to_base64()) else { return Some(false) };
     let ok = ring.keys.lock().unwrap().pinned(user.as_str(), &master, identity.is_verified());
     if ok {
         ring.persist();
     } else {
         tracing::warn!("{}'s cross-signing identity changed and wasn't verified: their devices don't get secure rooms' secrets", crate::short(&user));
     }
-    ok
+    Some(ok)
+}
+
+/// Whether `user` is joined to or invited in `room`. Members come with the
+/// sync only as they speak, so someone not known here (after a while
+/// offline, say) is looked for in the server's list, not taken as outside.
+async fn in_room(room: &Room, user: &UserId) -> bool {
+    match room.get_member_no_sync(user).await {
+        Ok(Some(m)) => matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite),
+        _ => member_ids(room).await.is_ok_and(|m| m.contains(user)),
+    }
 }
 
 /// Says this device's key in the room, once (again after someone new
@@ -589,9 +607,14 @@ pub async fn announce(room: &Room) -> Result<()> {
     let room_id = room.room_id().as_str();
     // Said in the room only when the server can't keep it in the profile
     // (where every device finds it without anything sent to the room).
-    if published_here(&room.client()).await {
-        ring.keys.lock().unwrap().set_announced(room_id, true);
-        return Ok(());
+    match published_here(&room.client()).await {
+        Some(true) => {
+            ring.keys.lock().unwrap().set_announced(room_id, true);
+            return Ok(());
+        }
+        Some(false) => {}
+        // Offline: seen to once it's back.
+        None => return Ok(()),
     }
     // Marked said before it's sent, under the lock: many events seen at
     // once each start an announcement, and checking first and marking after
@@ -831,6 +854,8 @@ fn keep_copy(room: &Room, ring: &Ring, sender: &str, epoch: &str, copies: &Value
             let new = ring.keys.lock().unwrap().keep(room_id, sender, epoch, secret, now());
             if new {
                 ring.persist();
+                // Here now: if it's ever lost again, it's asked for anew.
+                ASKED.lock().unwrap().remove(&(pq::device_name(&my_user, &my_device), room.room_id().to_owned(), sender.to_owned(), epoch.to_owned()));
                 (ring.unlocked)(room.room_id());
             }
         }
@@ -878,21 +903,23 @@ pub async fn take_to_device(client: &Client, raw: &Raw<matrix_sdk::ruma::events:
                 Some(false) => continue,
                 None => return,
             }
-            if !sender_trusted(&room, &sender).await {
-                tracing::warn!("a room secret from {}, whose identity changed unverified; not used", crate::short(&sender));
-                return;
+            let (Ok(uid), Ok(ring)) = (UserId::parse(&sender), ring(&room.client())) else { return };
+            match owner_trust(&room.client(), &ring, &uid).await {
+                Some(true) => {}
+                Some(false) => {
+                    tracing::warn!("a room secret from {}, whose identity changed unverified; not used", crate::short(&sender));
+                    return;
+                }
+                None => continue,
             }
-            let Ok(uid) = UserId::parse(&sender) else { return };
-            let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
-            if !member {
-                tracing::warn!("a room secret from {}, who isn't in that room; not used", crate::short(&sender));
-                return;
+            if !in_room(&room, &uid).await {
+                tracing::info!("a room secret from {}, not known to be in that room; looked at again shortly", crate::short(&sender));
+                continue;
             }
-            let Ok(ring) = ring(&room.client()) else { return };
             keep_copy(&room, &ring, &sender, &epoch, &copies);
             return;
         }
-        tracing::info!("a room secret from {}'s {from_device}, never known as signed by them; not used", crate::short(&sender));
+        tracing::info!("a room secret from {}'s {from_device}, never known as signed by them or in the room; not used", crate::short(&sender));
     };
     tokio::spawn(task);
 }
@@ -906,36 +933,126 @@ pub fn lose_secrets_from(client: &Client, room: &RoomId, owner: &str) {
     }
 }
 
-/// Copies asked for lately (`room|user|epoch`), so a room of sealed
-/// messages waiting for the same one asks once.
-static ASKED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+/// A room secret this device is missing: whose device to ask, and when.
+struct Wanted {
+    device: Option<String>,
+    due: std::time::Instant,
+    /// Times asked, and tries in a row that didn't get out.
+    asked: u32,
+    failed: u32,
+}
+
+impl Wanted {
+    /// Notes a try, and when the next is due. An ask waits with the server
+    /// until its maker is back, so those get rarer (10 minutes, doubling to
+    /// 6 hours); one that never left is tried again sooner.
+    fn tried(&mut self, went: bool, now: std::time::Instant) {
+        let secs = if went {
+            self.failed = 0;
+            self.asked += 1;
+            600u64 << (self.asked - 1).min(6)
+        } else {
+            self.failed += 1;
+            30u64 << (self.failed - 1).min(7)
+        };
+        self.due = now + std::time::Duration::from_secs(secs.min(if went { 6 * 3600 } else { 3600 }));
+    }
+}
+
+/// Secrets missing, by device (each has its own), room, maker and epoch:
+/// asked for until they come ([`keep_asking`]). One ask wasn't enough: made while offline, or
+/// lost, nothing asked again until the message was next read.
+static ASKED: LazyLock<Mutex<HashMap<(String, OwnedRoomId, String, String), Wanted>>> = LazyLock::new(Default::default);
+/// Something in [`ASKED`] is new or due sooner.
+static ASKING: LazyLock<tokio::sync::watch::Sender<()>> = LazyLock::new(|| tokio::sync::watch::channel(()).0);
+/// Most secrets one account asks for at a time.
+const MAX_WANTED: usize = 256;
+
+/// A client's device, as [`ASKED`] names it.
+fn whose(client: &Client) -> Option<String> {
+    me(client).map(|(user, device)| pq::device_name(&user, &device))
+}
 
 /// A sealed message from `sender` (their `device`, as Megolm says) waits
 /// for `epoch`: if it's still missing a little later (it may be on its
-/// way), its maker is asked for a copy. A copy can go missing for good: a
-/// device that was locked away or offline, a to-device message lost. At
-/// most once every 10 minutes for the same secret.
+/// way), its maker is asked for a copy, and again until it comes. A copy
+/// can go missing for good: a device that was locked away or offline, a
+/// to-device message lost.
 fn ask_for(room: &Room, sender: &str, device: Option<String>, epoch: &str) {
-    let job = format!("{}|{}|{sender}|{epoch}", room.own_user_id(), room.room_id());
+    let Some(me) = whose(&room.client()) else { return };
+    let job = (me.clone(), room.room_id().to_owned(), sender.to_owned(), epoch.to_owned());
     {
         let mut asked = ASKED.lock().unwrap();
-        asked.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(600));
-        if asked.len() >= 256 || asked.contains_key(&job) {
+        if asked.contains_key(&job) {
             return;
         }
-        asked.insert(job, std::time::Instant::now());
+        if asked.keys().filter(|k| k.0 == me).count() >= MAX_WANTED {
+            // The one tried most in vain makes way (not one tried only a few
+            // times: its message, read again, would have it asked anew).
+            let Some(old) = asked.iter().filter(|(k, w)| k.0 == me && w.asked + w.failed >= 4).max_by_key(|(_, w)| w.asked + w.failed).map(|(k, _)| k.clone()) else { return };
+            asked.remove(&old);
+        }
+        asked.insert(job, Wanted { device, due: std::time::Instant::now() + std::time::Duration::from_secs(15), asked: 0, failed: 0 });
     }
-    let (room, sender, epoch) = (room.clone(), sender.to_owned(), epoch.to_owned());
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-        let Ok(ring) = ring(&room.client()) else { return };
-        if ring.keys.lock().unwrap().epoch(room.room_id().as_str(), &sender, &epoch).is_some() {
-            return;
+    ASKING.send_replace(());
+}
+
+/// Asks for this account's missing secrets as they fall due, for as long as
+/// it's syncing.
+pub async fn keep_asking(client: Client) {
+    let Some(me) = whose(&client) else { return };
+    let mut news = ASKING.subscribe();
+    loop {
+        let next = ASKED.lock().unwrap().iter().filter(|(k, _)| k.0 == me).map(|(_, w)| w.due).min();
+        let wait = async {
+            match next {
+                Some(at) => tokio::time::sleep_until(at.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = news.changed() => continue,
+            () = wait => {}
         }
-        if let Err(e) = ask(&room, &sender, device.as_deref(), &epoch).await {
-            tracing::info!("couldn't ask {} for a post-quantum room secret: {e:#}", crate::short(&sender));
+        let now = std::time::Instant::now();
+        let due: Vec<_> = ASKED.lock().unwrap().iter().filter(|(k, w)| k.0 == me && w.due <= now).map(|(k, w)| (k.clone(), w.device.clone())).collect();
+        for (job, device) in due {
+            let (_, room_id, sender, epoch) = &job;
+            let missing = ring(&client).is_ok_and(|r| r.keys.lock().unwrap().epoch(room_id.as_str(), sender, epoch).is_none());
+            let Some(room) = client.get_room(room_id).filter(|r| missing && r.state() == matrix_sdk::RoomState::Joined) else {
+                ASKED.lock().unwrap().remove(&job);
+                continue;
+            };
+            let r = ask(&room, sender, device.as_deref(), epoch).await;
+            if let Err(e) = &r {
+                tracing::info!("couldn't ask {} for a post-quantum room secret: {e:#}", crate::short(sender));
+            }
+            if let Some(w) = ASKED.lock().unwrap().get_mut(&job) {
+                w.tried(r.is_ok(), std::time::Instant::now());
+            }
         }
-    });
+    }
+}
+
+/// This account syncs again: asks that didn't get out go now.
+pub fn ask_now(client: &Client) {
+    let Some(me) = whose(client) else { return };
+    let now = std::time::Instant::now();
+    for (_, w) in ASKED.lock().unwrap().iter_mut().filter(|(k, w)| k.0 == me && w.failed > 0) {
+        w.due = now;
+    }
+    ASKING.send_replace(());
+}
+
+/// This account syncs again after being offline a while (or starting):
+/// this device's key is published if it wasn't, keys that couldn't be
+/// looked up are looked up afresh, and what it owes others is handed out.
+pub async fn back_online(client: Client) {
+    // The sync that just came back is still being read.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    PUBLISHED.lock().unwrap().retain(|_, (_, keys, _)| !keys.is_empty());
+    let _ = published_here(&client).await;
+    catch_up_all(&client).await;
 }
 
 async fn ask(room: &Room, sender: &str, device: Option<&str>, epoch: &str) -> Result<()> {
@@ -943,16 +1060,22 @@ async fn ask(room: &Room, sender: &str, device: Option<&str>, epoch: &str) -> Re
     let enc = client.encryption();
     let uid = UserId::parse(sender)?;
     let my_device = client.device_id().context("not logged in")?.to_string();
-    let devices = enc.get_user_devices(&uid).await?;
     // The device that sent the message made its secret; any of the
     // sender's devices when Megolm can't say which.
-    let targets: Vec<matrix_sdk::encryption::identities::Device> = match device {
-        Some(d) => devices.get(&matrix_sdk::ruma::OwnedDeviceId::from(d)).into_iter().collect(),
-        None => devices.devices().collect(),
+    let pick = |devices: matrix_sdk::encryption::identities::UserDevices| -> Vec<matrix_sdk::encryption::identities::Device> {
+        devices
+            .devices()
+            .filter(|d| device.is_none_or(|id| d.device_id().as_str() == id) && !d.is_blacklisted() && !(Some(d.user_id()) == client.user_id() && d.device_id().as_str() == my_device))
+            .collect()
     };
-    let targets: Vec<_> = targets.into_iter().filter(|d| !d.is_blacklisted() && !(d.user_id() == client.user_id().expect("logged in") && d.device_id().as_str() == my_device)).collect();
+    let mut targets = pick(enc.get_user_devices(&uid).await?);
     if targets.is_empty() {
-        return Ok(());
+        // Their devices may not be known here yet.
+        enc.request_user_identity(&uid).await?;
+        targets = pick(enc.get_user_devices(&uid).await?);
+    }
+    if targets.is_empty() {
+        bail!("the device that made it isn't known");
     }
     let mut content = json!({ "v": pq::VERSION, "room_id": room.room_id(), "epoch": epoch, "requesting_device": my_device });
     // This device's key, signed as when published: the sender may never
@@ -997,33 +1120,54 @@ async fn answer(client: &Client, v: &Value, info: Option<&EncryptionInfo>) {
         if answered.len() >= 1024 || answered.contains_key(&job) {
             return;
         }
-        answered.insert(job, std::time::Instant::now());
+        answered.insert(job.clone(), std::time::Instant::now());
     }
     let me = room.own_user_id().to_string();
-    let Ok(ring) = ring(client) else { return };
     // Not one of this device's secrets: nothing to do (no event is sent).
-    if !ring.keys.lock().unwrap().has_own(room_id.as_str(), &me, epoch) {
+    if !ring(client).is_ok_and(|r| r.keys.lock().unwrap().has_own(room_id.as_str(), &me, epoch)) {
         return;
     }
-    if olm_vouched(&room.client(), info, user, device).await != Some(true) {
-        tracing::info!("a request for a post-quantum room secret not from the device it names; ignored");
-        return;
-    }
-    if let Err(e) = send_again(&room, &ring, user, device, epoch, content).await {
-        tracing::info!("couldn't send a post-quantum room secret again: {e:#}");
-    }
+    let (info, user, device, epoch, content) = (info.clone(), user.to_owned(), device.to_owned(), epoch.to_owned(), content.clone());
+    // The request comes once: the asker's device or identity may only be
+    // news to this one (both were away), so it's looked at again a few times.
+    tokio::spawn(async move {
+        for wait in [0u64, 5, 20, 60, 180] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            match olm_vouched(&room.client(), &info, &user, &device).await {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    tracing::info!("a request for a post-quantum room secret not from the device it names; ignored");
+                    return;
+                }
+            }
+            // Looked up each time: locked meanwhile, its keys are gone.
+            let Ok(ring) = ring(&room.client()) else { return };
+            match send_again(&room, &ring, &user, &device, &epoch, &content).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => tracing::info!("couldn't send a post-quantum room secret again: {e:#}"),
+            }
+        }
+        // Not answered after all: the next request is looked at.
+        ANSWERED.lock().unwrap().remove(&job);
+    });
 }
 
-async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &str, request: &Value) -> Result<()> {
+/// Whether that settles it: sent, or refused for good. Else it's worth
+/// another try once more is known of the asker.
+async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &str, request: &Value) -> Result<bool> {
     let client = room.client();
     let room_id = room.room_id().as_str();
     let me = room.own_user_id().to_string();
     let uid = UserId::parse(user)?;
-    if room.get_member_no_sync(&uid).await?.is_none_or(|m| !matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite)) {
-        return Ok(());
+    if !in_room(room, &uid).await {
+        return Ok(false);
     }
-    if !trusted_owner(&client, ring, &uid).await {
-        return Ok(());
+    match owner_trust(&client, ring, &uid).await {
+        Some(true) => {}
+        Some(false) => return Ok(true),
+        None => return Ok(false),
     }
     // Its key may be new to this device (published since).
     if ring.keys.lock().unwrap().keys(room_id).get(&pq::device_name(user, device)).is_none() {
@@ -1037,20 +1181,21 @@ async fn send_again(room: &Room, ring: &Ring, user: &str, device: &str, epoch: &
         learn_offered(room, ring, &uid, device, entry, request["identity"].as_str()).await;
     }
     let name = pq::device_name(user, device);
-    let Some(key) = ring.keys.lock().unwrap().keys(room_id).get(&name).cloned() else { return Ok(()) };
-    let Some(dev) = client.encryption().get_device(&uid, device.into()).await? else { return Ok(()) };
+    let Some(key) = ring.keys.lock().unwrap().keys(room_id).get(&name).cloned() else { return Ok(false) };
+    let Some(dev) = client.encryption().get_device(&uid, device.into()).await? else { return Ok(false) };
     if dev.is_blacklisted() || !dev.is_cross_signed_by_owner() {
-        return Ok(());
+        return Ok(false);
     }
     let reader = format!("{name}#{}", pq::fingerprint(&key));
-    let Some(secret) = ring.keys.lock().unwrap().again(room_id, &me, user, &reader, epoch) else { return Ok(()) };
+    let Some(secret) = ring.keys.lock().unwrap().again(room_id, &me, user, &reader, epoch) else { return Ok(true) };
     let copy = pq::wrap(room_id, epoch, &me, user, device, &key, &secret)?;
-    if deliver(room, epoch, vec![copy]).await?.is_empty() {
-        ring.keys.lock().unwrap().handed(room_id, &me, epoch, &reader);
-        ring.persist();
-        tracing::info!("sent a post-quantum room secret again to a device that asked for it");
+    if !deliver(room, epoch, vec![copy]).await?.is_empty() {
+        return Ok(false);
     }
-    Ok(())
+    ring.keys.lock().unwrap().handed(room_id, &me, epoch, &reader);
+    ring.persist();
+    tracing::info!("sent a post-quantum room secret again to a device that asked for it");
+    Ok(true)
 }
 
 /// Whether Olm's `info` shows `user`'s `device` sent it, and that device is
@@ -1305,9 +1450,29 @@ pub async fn catch_up(room: &Room) -> Result<usize> {
     let mut n = 0;
     for name in names {
         let Some((user, device)) = name.split_once('|') else { continue };
-        n += hand_earlier(room, user, device).await?;
+        // One that can't be reached doesn't hold up the others.
+        match hand_earlier(room, user, device).await {
+            Ok(k) => n += k,
+            Err(e) => tracing::info!("couldn't hand a device earlier post-quantum room secrets: {e:#}"),
+        }
     }
     Ok(n)
+}
+
+/// When each device last asked for someone's devices afresh.
+static LOOKED: LazyLock<Mutex<HashMap<(String, String), std::time::Instant>>> = LazyLock::new(Default::default);
+
+/// Whether `user`'s devices may be asked for again now: at most once a
+/// minute, as some devices are never verified.
+fn look_again(client: &Client, user: &str) -> bool {
+    let Some(me) = whose(client) else { return false };
+    let mut looked = LOOKED.lock().unwrap();
+    looked.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(60));
+    if looked.contains_key(&(me.clone(), user.to_owned())) {
+        return false;
+    }
+    looked.insert((me, user.to_owned()), std::time::Instant::now());
+    true
 }
 
 async fn hand_earlier_now(room: &Room, user: &str, device: &str) -> Result<usize> {
@@ -1327,14 +1492,20 @@ async fn hand_earlier_now(room: &Room, user: &str, device: &str) -> Result<usize
         return Ok(0);
     }
     let uid = UserId::parse(user)?;
-    if room.get_member_no_sync(&uid).await?.is_none_or(|m| !matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite)) {
+    if !in_room(room, &uid).await {
         return Ok(0);
     }
     if !trusted_owner(&client, &ring, &uid).await {
         return Ok(0);
     }
-    let Some(dev) = client.encryption().get_device(&uid, device.into()).await? else { return Ok(0) };
-    if dev.is_blacklisted() || !dev.is_cross_signed_by_owner() {
+    let enc = client.encryption();
+    let mut dev = enc.get_device(&uid, device.into()).await?;
+    // Verified since, maybe, with no word of it here: the server is asked
+    // before the device is passed over.
+    if dev.as_ref().is_none_or(|d| !d.is_cross_signed_by_owner()) && look_again(&client, user) && enc.request_user_identity(&uid).await.is_ok() {
+        dev = enc.get_device(&uid, device.into()).await?;
+    }
+    if !dev.is_some_and(|d| !d.is_blacklisted() && d.is_cross_signed_by_owner()) {
         return Ok(0);
     }
     let mut n = 0;
@@ -1754,7 +1925,11 @@ pub async fn publish(client: &Client) -> Result<bool> {
     let field = matrix_sdk::ruma::api::client::profile::ProfileFieldName::from(PUBLISHED_FIELD);
     let current = match account.fetch_profile_field_of(uid.clone(), field).await {
         Ok(Some(v)) => v.value().into_owned(),
-        _ => json!({}),
+        Ok(None) => json!({}),
+        Err(e) if e.as_client_api_error().is_some_and(|e| e.status_code.as_u16() == 404) => json!({}),
+        // Not known what's there: writing now would wipe the keys the
+        // account's other devices published.
+        Err(e) => return Err(e.into()),
     };
     let mut map = current.as_object().cloned().unwrap_or_default();
     let identity = ring.keys.lock().unwrap().identity_public();
@@ -1787,21 +1962,32 @@ pub async fn publish(client: &Client) -> Result<bool> {
 /// that hasn't been tried in this run): then nothing needs saying in rooms.
 static PUBLISHED_HERE: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
 
-async fn published_here(client: &Client) -> bool {
-    let Some((user, device)) = me(client) else { return false };
+/// `None` when that can't be told now (offline, say).
+async fn published_here(client: &Client) -> Option<bool> {
+    let (user, device) = me(client)?;
     let who = format!("{user}|{device}");
     if let Some(ok) = PUBLISHED_HERE.lock().unwrap().get(&who) {
-        return *ok;
+        return Some(*ok);
     }
     let ok = match publish(client).await {
         Ok(_) => true,
+        Err(e) if !refused(&e) => {
+            tracing::info!("couldn't publish this device's post-quantum key now, tried again later: {e:#}");
+            return None;
+        }
         Err(e) => {
             tracing::info!("this server doesn't keep the post-quantum key in the profile, so it's said in rooms instead: {e:#}");
             false
         }
     };
     PUBLISHED_HERE.lock().unwrap().insert(who, ok);
-    ok
+    Some(ok)
+}
+
+/// Whether the server itself said no (it won't keep the field), rather than
+/// being out of reach, overloaded or asking to wait.
+fn refused(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<matrix_sdk::Error>().and_then(|e| e.as_client_api_error()).is_some_and(|e| e.status_code.is_client_error() && e.status_code.as_u16() != 429)
 }
 
 /// Whether `raw` is the lock's housekeeping (a key said, a secret handed
@@ -1819,16 +2005,30 @@ pub async fn catch_up_all(client: &Client) {
     }
 }
 
-/// [`publish`] soon after starting, then every few hours.
+/// [`publish`] soon after starting, then every few hours: again soon if it
+/// failed, and a minute after writing (another device of the account may
+/// have written the field at the same moment, over this one's entry).
 pub async fn keep_published(client: Client) {
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let mut wait = 1u64;
+    let mut failed = 0u32;
     loop {
-        if let Err(e) = publish(&client).await {
-            tracing::info!("couldn't publish this device's post-quantum key (the server may not keep custom profile fields): {e:#}");
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(3 * 3600)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        wait = match publish(&client).await {
+            Ok(wrote) => {
+                failed = 0;
+                if wrote { 60 } else { PUBLISH_EVERY }
+            }
+            Err(e) => {
+                tracing::info!("couldn't publish this device's post-quantum key (the server may not keep custom profile fields): {e:#}");
+                failed += 1;
+                if refused(&e) { PUBLISH_EVERY } else { (30u64 << failed.min(9)).min(PUBLISH_EVERY) }
+            }
+        };
     }
 }
+
+/// How often the published key is checked, in seconds.
+const PUBLISH_EVERY: u64 = 3 * 3600;
 
 /// A user's published keys, each checked: the entry names this user and
 /// device, the device signed it with its Matrix device key, and the key is
@@ -2162,6 +2362,11 @@ fn ask_keys(room: &Room, users: Vec<matrix_sdk::ruma::OwnedUserId>) {
     tokio::spawn(async move {
         if let Err(e) = send_key_message(&room, &users, None, pq::KEY_REQUEST_TYPE).await {
             tracing::info!("couldn't ask for post-quantum keys their profiles don't give: {e:#}");
+            // Never asked, then: not held back for six hours.
+            let mut asked = KEYS_ASKED.lock().unwrap();
+            for u in &users {
+                asked.remove(&format!("{}|{}|{u}", room.own_user_id(), room.room_id()));
+            }
         }
     });
 }
@@ -2203,20 +2408,51 @@ static KEYS_OFFERED: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = Lazy
 /// room, and the entry checks out as a published one would. Secrets this
 /// device owes it then go out; a request is answered with this device's
 /// own key (once every 10 minutes).
+///
+/// It comes once, so a device that can't be vouched for yet is looked at
+/// again a few times.
 async fn take_key(client: &Client, v: &Value, info: Option<&EncryptionInfo>, request: bool) {
     let Some(info) = info else { return };
-    let content = &v["content"];
-    let (Some(user), Some(device), Some(room_id)) = (v["sender"].as_str(), content["device_id"].as_str(), content["room_id"].as_str()) else { return };
-    let (Ok(room_id), Ok(uid)) = (RoomId::parse(room_id), UserId::parse(user)) else { return };
-    let Some(room) = client.get_room(&room_id) else { return };
-    let Ok(ring) = ring(client) else { return };
-    if !in_use(&room).await {
+    if take_key_now(client, v, info, request).await {
         return;
     }
-    let member = room.get_member_no_sync(&uid).await.ok().flatten().is_some_and(|m| matches!(m.membership(), matrix_sdk::ruma::events::room::member::MembershipState::Join | matrix_sdk::ruma::events::room::member::MembershipState::Invite));
-    if !member || olm_vouched(client, info, user, device).await != Some(true) || !trusted_owner(client, &ring, &uid).await {
+    let job = format!("{}|key|{}|{}|{}", client.user_id().map_or("", |u| u.as_str()), v["sender"], v["content"]["device_id"], v["content"]["room_id"]);
+    {
+        let mut retrying = RETRYING.lock().unwrap();
+        if retrying.len() >= 1024 || !retrying.insert(job.clone()) {
+            return;
+        }
+    }
+    let (client, v, info) = (client.clone(), v.clone(), info.clone());
+    tokio::spawn(async move {
+        for wait in [5u64, 20, 60, 180] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            if take_key_now(&client, &v, &info, request).await {
+                break;
+            }
+        }
+        RETRYING.lock().unwrap().remove(&job);
+    });
+}
+
+/// Whether that settles it (used, or never will be).
+async fn take_key_now(client: &Client, v: &Value, info: &EncryptionInfo, request: bool) -> bool {
+    let content = &v["content"];
+    let (Some(user), Some(device), Some(room_id)) = (v["sender"].as_str(), content["device_id"].as_str(), content["room_id"].as_str()) else { return true };
+    let (Ok(room_id), Ok(uid)) = (RoomId::parse(room_id), UserId::parse(user)) else { return true };
+    let Some(room) = client.get_room(&room_id) else { return true };
+    let Ok(ring) = ring(client) else { return true };
+    if !in_use(&room).await {
+        return true;
+    }
+    let vouched = olm_vouched(client, info, user, device).await;
+    if vouched.is_none() {
+        return true;
+    }
+    let trust = owner_trust(client, &ring, &uid).await;
+    if vouched != Some(true) || trust != Some(true) || !in_room(&room, &uid).await {
         tracing::info!("a post-quantum key sent by {}'s {device} not used (not vouched for, or not in the room)", crate::short(&user));
-        return;
+        return trust == Some(false);
     }
     let name = pq::device_name(user, device);
     let had = ring.keys.lock().unwrap().keys(room_id.as_str()).contains_key(&name);
@@ -2232,14 +2468,16 @@ async fn take_key(client: &Client, v: &Value, info: Option<&EncryptionInfo>, req
             let mut offered = KEYS_OFFERED.lock().unwrap();
             offered.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(600));
             if offered.len() >= 1024 || offered.contains_key(&job) {
-                return;
+                return true;
             }
-            offered.insert(job, std::time::Instant::now());
+            offered.insert(job.clone(), std::time::Instant::now());
         }
         if let Err(e) = send_key_message(&room, &[uid], Some(device), pq::KEY_OFFER_TYPE).await {
             tracing::info!("couldn't send this device's post-quantum key back: {e:#}");
+            KEYS_OFFERED.lock().unwrap().remove(&job);
         }
     }
+    true
 }
 
 /// Forgets a user's fetched published keys (a device of theirs changed).
@@ -2421,7 +2659,7 @@ mod tests {
         let id = room_id!("!both:x.org");
         let ra = mock.sync_room(&a, JoinedRoomBuilder::new(id)).await;
         let rb = mock.sync_room(&b, JoinedRoomBuilder::new(id)).await;
-        let asked = || ASKED.lock().unwrap().keys().filter(|j| j.contains("!both:x.org")).count();
+        let asked = || ASKED.lock().unwrap().keys().filter(|j| j.1.as_str() == "!both:x.org").count();
         ask_for(&ra, "@carol:x.org", None, "e1");
         ask_for(&rb, "@carol:x.org", None, "e1");
         assert_eq!(asked(), 2, "both accounts ask");
@@ -2431,6 +2669,58 @@ mod tests {
         note_undecryptable(&rb);
         assert!(UNDECRYPTED.lock().unwrap().remove(&mine(&ra)));
         assert!(UNDECRYPTED.lock().unwrap().contains(&mine(&rb)), "one account reading again leaves the other's to do");
+    }
+
+    /// A missing secret is asked for until it comes, never given up on.
+    #[test]
+    fn a_missing_secret_is_asked_for_until_it_comes() {
+        let now = std::time::Instant::now();
+        let mut w = Wanted { device: None, due: now, asked: 0, failed: 0 };
+        let mut next = |went| {
+            w.tried(went, now);
+            (w.due - now).as_secs()
+        };
+        // Offline: soon again, then a little less often, at least hourly.
+        assert_eq!([next(false), next(false), next(false)], [30, 60, 120]);
+        assert_eq!((0..50).map(|_| next(false)).max(), Some(3600));
+        // Asked: the server holds it for its maker; again if none comes.
+        assert_eq!([next(true), next(true), next(true)], [600, 1200, 2400]);
+        assert_eq!((0..50).map(|_| next(true)).max(), Some(6 * 3600));
+        assert_eq!(next(false), 30);
+    }
+
+    /// Back online: what couldn't be asked goes at once, for that account.
+    #[tokio::test]
+    async fn asks_that_failed_go_once_back_online() {
+        let mock = MatrixMockServer::new().await;
+        let (a, b) = (account(&mock, "@back:x.org").await, account(&mock, "@away:x.org").await);
+        let id = room_id!("!back:x.org");
+        for c in [&a, &b] {
+            let room = mock.sync_room(c, JoinedRoomBuilder::new(id)).await;
+            ask_for(&room, "@carol:x.org", None, "e1");
+            ASKED.lock().unwrap().get_mut(&(whose(c).unwrap(), id.to_owned(), "@carol:x.org".into(), "e1".into())).unwrap().tried(false, std::time::Instant::now());
+        }
+        ask_now(&a);
+        let due = |c: &Client| ASKED.lock().unwrap().iter().any(|(k, w)| Some(&k.0) == whose(c).as_ref() && w.due <= std::time::Instant::now());
+        assert!(due(&a), "asked again at once");
+        assert!(!due(&b), "the other account isn't back yet");
+        forget(&a);
+        assert!(!ASKED.lock().unwrap().keys().any(|k| Some(&k.0) == whose(&a).as_ref()), "nothing kept of a locked account");
+    }
+
+    /// The profile couldn't be read: it isn't taken as empty and written
+    /// over, which wiped the account's other devices' published keys.
+    #[tokio::test]
+    async fn a_failed_look_never_wipes_published_keys() {
+        use wiremock::matchers::method;
+        let mock = MatrixMockServer::new().await;
+        let client = account(&mock, "@publish:x.org").await;
+        restart(&client, &Arc::new(Mutex::new(String::new())));
+        wiremock::Mock::given(method("GET")).respond_with(wiremock::ResponseTemplate::new(502)).mount(mock.server()).await;
+        wiremock::Mock::given(method("PUT")).respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({}))).expect(0).mount(mock.server()).await;
+        let e = publish(&client).await.unwrap_err();
+        assert!(!refused(&e), "a failing server hasn't refused: {e:#}");
+        assert_eq!(published_here(&client).await, None, "not remembered as a server that can't keep it");
     }
 
     #[tokio::test]

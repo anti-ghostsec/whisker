@@ -3,7 +3,7 @@
 
 use crate::events::ClientEvent;
 use crate::profile::AccountId;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use matrix_sdk::Client;
 use matrix_sdk::encryption::verification::{SasState, SasVerification, VerificationRequest, VerificationRequestState};
@@ -243,6 +243,34 @@ pub async fn ensure_identity(client: &Client, password: Option<&str>) -> Result<
     let Some(pw) = password else { return Ok(false) };
     enc.bootstrap_cross_signing_if_needed(Some(password_auth(client, pw, info.session.clone())?)).await?;
     Ok(true)
+}
+
+/// Signs this session with the account's keys (it has them, from the
+/// recovery key) and sees that the signature holds. The SDK signs once, and
+/// says nothing if the session's own keys hadn't reached the server yet
+/// (the recovery key entered right after signing in): the signature was
+/// lost, and the session stayed unverified and was left out of keys.
+pub async fn sign_own_session(client: &Client) -> Result<()> {
+    let me = client.user_id().context("not logged in")?;
+    let enc = client.encryption();
+    for wait in [0u64, 1, 1, 2, 4, 8] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        // The server's word on it, signatures included.
+        if enc.request_user_identity(me).await.is_err() {
+            continue;
+        }
+        let Some(device) = enc.get_own_device().await? else { continue };
+        if device.is_cross_signed_by_owner() {
+            return Ok(());
+        }
+        if let Err(e) = device.verify().await {
+            tracing::info!("couldn't sign this session yet: {e}");
+        }
+        if enc.request_user_identity(me).await.is_ok() && enc.get_own_device().await?.is_some_and(|d| d.is_cross_signed_by_owner()) {
+            return Ok(());
+        }
+    }
+    bail!("the recovery key is right, but the server didn't take this session's signature. Try again in a moment")
 }
 
 /// Whether this device already knows the account's cross-signing keys,

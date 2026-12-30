@@ -259,6 +259,11 @@ Now secrets come to each device directly, a device that can't be vouched
 for yet is tried again over the next few minutes, and each device's key is
 in its account's profile, where your other devices find it.
 
+A device that was offline catches up by itself. Once it's back it asks for
+every secret it finds missing, and keeps asking until each one comes, and it
+hands out what it owes. A secret can only come from the device that made it,
+so while that one is switched off, its message goes on waiting.
+
 Messages are sent to the devices their owner has signed (the default key
 sharing), and that includes your own: a device you signed in on but haven't
 verified (with the recovery key or another device) gets no keys for what

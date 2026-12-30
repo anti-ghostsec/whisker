@@ -5,7 +5,10 @@
 //! server that hands out accounts with a registration token:
 //!
 //! WHISKER_LIVE_HS=http://127.0.0.1:6167 WHISKER_LIVE_TOKEN=… \
-//!   cargo test -p whisker-core --test secure_live -- --ignored --nocapture
+//!   cargo test -p whisker-core --test secure_live -- --ignored --nocapture --test-threads=1
+//!
+//! One at a time: each ends by locking everything, which forgets what the
+//! whole process knows of secure rooms.
 
 #![recursion_limit = "256"]
 
@@ -390,33 +393,41 @@ async fn published_keys_reach_offline_devices() {
     // The phone: verified, publishes, goes offline.
     let phone_mgr = AccountManager::new(base.join("phone"));
     let phone_vault = phone_mgr.create_vault("phone vault pass").await.unwrap();
-    let phone_id = login(&phone_mgr, phone_vault, name.clone(), false).await;
+    // (A second vault stays open while one's away: locking the last one
+    // forgets the secure rooms' keys of the whole process, the PC's too.)
+    phone_mgr.create_vault("spare vault pass").await.unwrap();
+    let phone_id = login(&phone_mgr, phone_vault.clone(), name.clone(), false).await;
     let phone = phone_mgr.client(phone_id).await.unwrap();
     let _ = whisker_core::verify::ensure_identity(&phone, Some("a long test password")).await;
     // As the app does it: the account's post-quantum identity comes too,
     // and the phone's key is published signed by it.
     phone_mgr.recover(phone_id, &key).await.unwrap();
+    // Right after signing in, before the phone's keys were surely up.
+    assert_eq!(whisker_core::verify::own_session(&phone).await, 2, "the recovery key verified it");
     assert!(!whisker_core::secure::publish(&phone).await.unwrap(), "published once is enough");
     let phone_device = phone.device_id().unwrap().to_owned();
     drop(phone);
-    phone_mgr.lock_all().await;
+    phone_mgr.lock_vault(&phone_vault).await;
 
     // Gus: another person, publishes, goes offline.
     let gus_mgr = AccountManager::new(base.join("gus"));
     let gus_vault = gus_mgr.create_vault("gus vault pass").await.unwrap();
-    let gus = gus_mgr.client(login(&gus_mgr, gus_vault, gus_name.clone(), true).await).await.unwrap();
+    gus_mgr.create_vault("spare vault pass").await.unwrap();
+    let gus = gus_mgr.client(login(&gus_mgr, gus_vault.clone(), gus_name.clone(), true).await).await.unwrap();
     assert!(whisker_core::verify::ensure_identity(&gus, Some("a long test password")).await.unwrap());
-    assert!(whisker_core::secure::publish(&gus).await.unwrap());
+    // (Signing in publishes it too, a second later: whichever came first.)
+    whisker_core::secure::publish(&gus).await.unwrap();
+    assert!(!whisker_core::secure::publish(&gus).await.unwrap(), "it's there");
     let gus_id = gus.user_id().unwrap().to_owned();
     drop(gus);
-    gus_mgr.lock_all().await;
+    gus_mgr.lock_vault(&gus_vault).await;
 
     // The PC has seen the phone's signature on its device (as it would
     // have long before a real message), and Gus's identity.
     until("the PC to see the phone verified", || {
         let pc = pc.clone();
         let (user, device) = (pc.user_id().unwrap().to_owned(), phone_device.clone());
-        async move { pc.encryption().get_device(&user, &device).await.ok().flatten().is_some_and(|d| d.is_cross_signed_by_owner()) }
+        async move { pc.encryption().request_user_identity(&user).await.is_ok() && pc.encryption().get_device(&user, &device).await.ok().flatten().is_some_and(|d| d.is_cross_signed_by_owner()) }
     })
     .await;
     // The PC makes the room and sends while both are away.
@@ -434,7 +445,6 @@ async fn published_keys_reach_offline_devices() {
     eprintln!("sent {msg}; the PC is offline");
 
     // The phone comes back and reads it.
-    let phone_mgr = AccountManager::new(base.join("phone"));
     phone_mgr.unlock("phone vault pass").await.unwrap();
     let phone = phone_mgr.client(phone_mgr.accounts().await[0].id).await.unwrap();
     assert_eq!(phone.device_id(), Some(&*phone_device));
@@ -457,7 +467,6 @@ async fn published_keys_reach_offline_devices() {
     eprintln!("the phone read it");
 
     // Gus comes back, joins, and reads it.
-    let gus_mgr = AccountManager::new(base.join("gus"));
     gus_mgr.unlock("gus vault pass").await.unwrap();
     let gus = gus_mgr.client(gus_mgr.accounts().await[0].id).await.unwrap();
     until("gus's invitation", || async { gus.get_room(&room_id).is_some() }).await;
@@ -545,6 +554,68 @@ async fn a_lost_secret_is_asked_for() {
     let amy_id = amy.user_id().unwrap().to_string();
     whisker_core::secure::lose_secrets_from(&bo, &room_id, &amy_id);
     assert!(!opens(msg.clone(), "lost and found").await, "the secret wasn't forgotten");
+    until("bo to get it again", || opens(msg.clone(), "lost and found")).await;
+    eprintln!("bo asked and got it again");
+    amy_mgr.lock_all().await;
+    bo_mgr.lock_all().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A lost room secret is asked for while its maker is offline: it comes
+/// once the maker is back, with nobody doing anything.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn a_secret_lost_while_its_maker_is_away_comes_back() {
+    let (Ok(hs), Ok(token)) = (std::env::var("WHISKER_LIVE_HS"), std::env::var("WHISKER_LIVE_TOKEN")) else {
+        eprintln!("WHISKER_LIVE_* not set: skipped");
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("whisker-ask-away-{}", whisker_core::vault::random_secret()));
+    let tag = &whisker_core::vault::random_secret()[..8];
+    let login = |mgr: &AccountManager, vault: whisker_core::VaultId, user: String| {
+        let (hs, token, mgr) = (hs.clone(), token.clone(), mgr.clone());
+        async move { mgr.login(LoginRequest { vault: &vault, register: true, token: Some(token.as_str()), homeserver: &hs, username: &user, password: "a long test password", kind: AccountKind::Human, tags: Default::default(), proxy: None, ask: None }).await.unwrap() }
+    };
+    let amy_mgr = AccountManager::new(base.join("amy"));
+    let amy_vault = amy_mgr.create_vault("amy vault pass").await.unwrap();
+    // A second vault stays open: locking the last one forgets the secure
+    // rooms' keys of the whole process, bo's too here.
+    amy_mgr.create_vault("amy spare pass").await.unwrap();
+    let amy = amy_mgr.client(login(&amy_mgr, amy_vault.clone(), format!("amy{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&amy, Some("a long test password")).await.unwrap());
+    let bo_mgr = AccountManager::new(base.join("bo"));
+    let bo_vault = bo_mgr.create_vault("bo vault pass").await.unwrap();
+    let bo = bo_mgr.client(login(&bo_mgr, bo_vault, format!("bo{tag}")).await).await.unwrap();
+    assert!(whisker_core::verify::ensure_identity(&bo, Some("a long test password")).await.unwrap());
+    let room = whisker_core::rooms::create_room(
+        &amy,
+        whisker_core::rooms::NewRoom { name: "Lost".into(), topic: String::new(), public: false, alias: String::new(), encrypted: true, invite: vec![bo.user_id().unwrap().to_owned()], secure: whisker_core::secure::Kind { pq: true, hidden_state: false }, direct: true, space: false },
+    )
+    .await
+    .unwrap();
+    let room_id = room.room_id().to_owned();
+    until("bo's invitation", || async { bo.get_room(&room_id).is_some() }).await;
+    bo.join_room_by_id(&room_id).await.unwrap();
+    let opens = |id: matrix_sdk::ruma::OwnedEventId, text: &'static str| {
+        let (bo, room_id) = (bo.clone(), room_id.clone());
+        async move {
+            let Some(r) = bo.get_room(&room_id) else { return false };
+            let Ok(ev) = r.event(&id, None).await else { return false };
+            whisker_core::secure::opened(&r, &ev).await.is_ok_and(|raw| raw.json().get().contains(text))
+        }
+    };
+    let msg = whisker_core::timeline::send_text(&room, "lost and found", None, &[]).await.unwrap();
+    until("bo to read it", || opens(msg.clone(), "lost and found")).await;
+    let amy_id = amy.user_id().unwrap().to_string();
+    whisker_core::secure::lose_secrets_from(&bo, &room_id, &amy_id);
+    assert!(!opens(msg.clone(), "lost and found").await, "the secret wasn't forgotten");
+    // Amy goes offline before bo asks (15 seconds on).
+    drop(room);
+    drop(amy);
+    amy_mgr.lock_vault(&amy_vault).await;
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    assert!(!opens(msg.clone(), "lost and found").await, "nobody was there to send it");
+    amy_mgr.unlock("amy vault pass").await.unwrap();
     until("bo to get it again", || opens(msg.clone(), "lost and found")).await;
     eprintln!("bo asked and got it again");
     amy_mgr.lock_all().await;

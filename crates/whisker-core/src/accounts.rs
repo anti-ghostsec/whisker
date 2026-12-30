@@ -1593,6 +1593,8 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // This device's post-quantum key, published in the profile so
             // senders include it in rooms it hasn't opened (or while it's off).
             let _published = AbortOnDrop(tokio::spawn(crate::secure::keep_published(sync_client.clone())));
+            // Room secrets this device is missing, asked for until they come.
+            let _asking = AbortOnDrop(tokio::spawn(crate::secure::keep_asking(sync_client.clone())));
             // Whose identity changed, so the verified marks on their
             // messages are looked up again rather than kept for the run.
             let (ids_client, ids_tx) = (sync_client.clone(), tx.clone());
@@ -1673,6 +1675,11 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
             // The first one too: after unlocking, an account with nothing
             // new showed "Syncing rooms…" for those 30 seconds.
             let mut quick = true;
+            // Failed syncs since one worked: once one does, keys missed or
+            // owed meanwhile are seen to (all of it after starting or a real
+            // absence; a single dropped connection only sends what waited).
+            let mut away = 2u32;
+            let mut _back: Option<AbortOnDrop> = None;
             loop {
                 let (tx2, c2, worked2) = (tx.clone(), sync_client.clone(), worked.clone());
                 let these = if quick { settings.clone().timeout(std::time::Duration::ZERO) } else { settings.clone() };
@@ -1755,8 +1762,16 @@ client.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, room: Room, inf
                     delay = 1;
                     down_since = None;
                     misses = 0;
+                    let failed = std::mem::take(&mut away);
+                    if failed > 0 {
+                        crate::secure::ask_now(&sync_client);
+                    }
+                    if failed > 1 {
+                        _back = Some(AbortOnDrop(tokio::spawn(crate::secure::back_online(sync_client.clone()))));
+                    }
                 }
                 if let Err(e) = res {
+                    away = away.saturating_add(1);
                     if unreachable(&e) {
                         // Unreachable a while: it may have moved. Checked
                         // apart from this loop, which a move replaces.
@@ -2666,7 +2681,7 @@ impl AccountManager {
         if let Err(e) = crate::secure::adopt_identity(&c, recovery_key).await {
             tracing::warn!("couldn't take this account's post-quantum identity: {e:#}");
         }
-        Ok(())
+        crate::verify::sign_own_session(&c).await
     }
 
     /// Fetches the newest messages of rooms with no preview yet (right after

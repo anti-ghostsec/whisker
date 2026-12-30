@@ -2890,6 +2890,82 @@ mod tests {
         assert!(select::drag_for_tests(&w, from, to).is_none(), "the drag selected text behind the viewer");
     }
 
+    /// A touchpad scrolls in many small steps, and drags by a tap, then a
+    /// press that moves.
+    #[test]
+    fn the_picture_viewer_works_with_a_touchpad() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::platform::{PointerEventButton, WindowEvent};
+        i_slint_backend_testing::init_no_event_loop();
+        let w = AppWindow::new().unwrap();
+        ui::install(&w);
+        w.window().set_size(slint::LogicalSize::new(800.0, 700.0));
+        w.show().unwrap();
+        w.set_screen(1);
+        w.set_viewer_image(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(400, 300)));
+        w.set_viewer_open(true);
+        let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+        let settle = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        let picture = || ElementHandle::find_by_element_id(&w, "AppWindow::viewer-picture").next().expect("the picture is drawn");
+        let send = |e: WindowEvent| w.window().dispatch_event(e);
+        let scroll = |dx: f32, dy: f32| send(WindowEvent::PointerScrolled { position: at(400.0, 350.0), delta_x: dx, delta_y: dy });
+        let press = |p| send(WindowEvent::PointerPressed { position: p, button: PointerEventButton::Left });
+        let release = |p| send(WindowEvent::PointerReleased { position: p, button: PointerEventButton::Left });
+        settle(0);
+        let whole = picture().size().width;
+        let zoom = || picture().size().width / whole;
+
+        // Sixty steps of a pixel are one notch of a wheel, not sixty.
+        (0..60).for_each(|_| scroll(0.0, 1.0));
+        assert!((zoom() - 1.15).abs() < 0.02, "small steps zoomed to {}", zoom());
+        // Sideways, with a little up or down in it, isn't a zoom.
+        (0..20).for_each(|_| scroll(6.0, -1.0));
+        assert!((zoom() - 1.15).abs() < 0.02, "sideways zoomed to {}", zoom());
+        scroll(0.0, -60.0);
+        assert!((zoom() - 1.0).abs() < 0.02, "a notch back: {}", zoom());
+
+        // A double tap zooms; its first tap doesn't close the picture.
+        let mid = at(400.0, 350.0);
+        for _ in 0..2 {
+            press(mid);
+            settle(40);
+            release(mid);
+            settle(80);
+        }
+        settle(500);
+        assert!(w.get_viewer_open(), "the first tap closed it");
+        assert!((zoom() - 2.5).abs() < 0.02, "a double tap: {}", zoom());
+
+        // Tap and drag: it moves, and stays zoomed when let go.
+        let before = picture().absolute_position().x;
+        press(mid);
+        settle(40);
+        release(mid);
+        settle(80);
+        press(mid);
+        for i in 1..=10 {
+            send(WindowEvent::PointerMoved { position: at(400.0 + 5.0 * i as f32, 350.0) });
+            settle(16);
+        }
+        release(at(450.0, 350.0));
+        settle(500);
+        assert!((zoom() - 2.5).abs() < 0.02, "letting go undid the zoom: {}", zoom());
+        assert!((picture().absolute_position().x - before - 50.0).abs() < 1.0, "it follows the finger");
+
+        // One tap still closes a picture that isn't zoomed.
+        w.set_viewer_open(false);
+        settle(1000);
+        w.set_viewer_open(true);
+        settle(1000);
+        press(mid);
+        release(mid);
+        settle(500);
+        assert!(!w.get_viewer_open(), "a tap closes it");
+    }
+
     #[test]
     fn the_new_line_sits_between_messages() {
         use i_slint_backend_testing::ElementHandle;

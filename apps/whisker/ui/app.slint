@@ -5629,10 +5629,10 @@ export component AppWindow inherits Window {
 
         if root.viewer-open: viewer := Rectangle {
             background: #000000e0;
-            // A tap around the picture closes it. On phones it waits a moment
-            // first: a second finger landing to pinch ends the first one's
-            // touch, which counts as a tap, and so does the first tap of a
-            // double tap; neither should close it.
+            // A tap closes the picture. On it (and around it on phones) that
+            // waits a moment first: the first tap of a double tap, or of a
+            // touchpad's tap and drag, shouldn't close it, nor should a second
+            // finger landing to pinch, which ends the first one's touch.
             property <bool> closing;
             Timer {
                 interval: 300ms;
@@ -5690,7 +5690,7 @@ export component AppWindow inherits Window {
                         self.fit();
                     }
                     clip: true;
-                    Image {
+                    viewer-picture := Image {
                         source: root.viewer-frames.length > 1 ? root.viewer-frames[min(root.viewer-frame, root.viewer-frames.length - 1)] : root.viewer-image;
                         width: parent.width * parent.zoom;
                         height: parent.height * parent.zoom;
@@ -5724,7 +5724,7 @@ export component AppWindow inherits Window {
                         // begins) only a tap beside it does.
                         clicked => {
                             if !parent.dragged && parent.zoom <= 1.01 {
-                                if !Prefs.touch { root.viewer-open = false; } else if self.beside { viewer.closing = true; }
+                                if !Prefs.touch || self.beside { viewer.closing = true; }
                             }
                         }
                         // Phones: holding the picture brings up what can be done with it.
@@ -5734,17 +5734,24 @@ export component AppWindow inherits Window {
                             triggered => { root.viewer-menu = true; }
                         }
                         double-clicked => {
+                            // Tap and drag on a touchpad: its end counts as a
+                            // double tap, and undid the zoom it had moved.
+                            if parent.dragged { return; }
                             parent.base-zoom = parent.zoom;
                             parent.base-x = parent.pan-x;
                             parent.base-y = parent.pan-y;
                             parent.zoom-about(parent.zoom > 1.01 ? 1 : 2.5, self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2, self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2);
                         }
+                        // By how far it scrolled: a wheel's notch is 60px, and a
+                        // touchpad sends many small steps, each of which used
+                        // to zoom as much as a whole notch.
                         scroll-event(e) => {
-                            if e.delta-y == 0 { return reject; }
+                            // Two fingers going sideways on a touchpad.
+                            if abs(e.delta-x) >= abs(e.delta-y) { return accept; }
                             parent.base-zoom = parent.zoom;
                             parent.base-x = parent.pan-x;
                             parent.base-y = parent.pan-y;
-                            parent.zoom-about(parent.zoom * (e.delta-y > 0 ? 1.15 : 1 / 1.15), self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2, self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2);
+                            parent.zoom-about(parent.zoom * pow(1.15, max(-2, min(2, e.delta-y / 60px))), self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2, self.mouse-x - parent.width / 2, self.mouse-y - parent.height / 2);
                             return accept;
                         }
                     }

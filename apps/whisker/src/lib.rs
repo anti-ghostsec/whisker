@@ -352,7 +352,6 @@ struct State {
     sticker_failed_at: HashMap<String, Instant>,
     /// Custom emoji whose file was checked to be on the server this run.
     emoji_checked: HashSet<String>,
-    editing: Option<OwnedEventId>,
     /// Messages ticked in the open room, to delete together.
     checked: HashSet<OwnedEventId>,
     /// Each unlocked account's bookmarks (with marks of taken-away ones).
@@ -1692,7 +1691,17 @@ pub fn run(data_dir: PathBuf) -> Result<()> {
             c.spawn(async move { c2.load_accounts_again().await });
         });
     }
-    on!(on_send, |t| send);
+    {
+        let c = ctl.clone();
+        let w = ui.as_weak();
+        ui.on_send(move |t| {
+            let Some(u) = w.upgrade() else { return };
+            // Read now, not once it's this message's turn.
+            let seen = ctl::OnScreen { room: u.get_current_room().into(), editing: u.get_editing().into(), reply_to: u.get_reply_to().into() };
+            let c2 = c.clone();
+            c.spawn(async move { c2.send(t.into(), seen).await });
+        });
+    }
     on!(on_message_action, |a, id| message_action);
     on!(on_clear_messages, |n| clear_messages);
     {

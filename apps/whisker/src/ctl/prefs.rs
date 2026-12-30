@@ -503,7 +503,7 @@ impl Ctl {
         self.ui(|u| u.set_recording(false));
         let c = self.clone();
         self.spawn(async move {
-            let Some((_, room)) = c.current_room().await else {
+            let Some((_, room)) = c.shown_room().await else {
                 voice::cancel();
                 return;
             };

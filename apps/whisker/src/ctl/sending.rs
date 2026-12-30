@@ -88,28 +88,51 @@ impl Ctl {
         self.written_with(account, text, keep)
     }
 
-    pub(crate) async fn send(&self, text: String) {
-        let text = emoji::replace_open_shortcodes(text.trim());
+    /// The room on screen, which is where what's sent goes. A room clicked
+    /// a moment ago is on screen before [`Ctl::current`] has moved to it.
+    pub(crate) async fn shown_room(&self) -> Option<(RoomKey, matrix_sdk::Room)> {
+        let shown = self.read(|u| u.get_current_room().to_string()).await?;
+        self.room_shown(&shown).await
+    }
+
+    async fn room_shown(&self, shown: &str) -> Option<(RoomKey, matrix_sdk::Room)> {
+        let id = OwnedRoomId::try_from(shown).ok()?;
+        let account = self.st.lock().unwrap().account?;
+        let room = self.mgr.client(account).await?.get_room(&id)?;
+        Some(((account, id), room))
+    }
+
+    /// Sends `text`, going by what was on screen as Enter was pressed.
+    pub(crate) async fn send(&self, typed: String, seen: OnScreen) {
+        // The room still being left has the reply, edit and files on screen.
+        let open = self.st.lock().unwrap().room.clone();
+        let Some((same, editing, reply_to)) = seen.settle(open.as_deref()) else {
+            // An edit of another room's message: kept, not posted here.
+            self.ui(move |u| {
+                if u.get_draft().is_empty() {
+                    u.set_draft(s(typed));
+                }
+            });
+            return;
+        };
+        let text = emoji::replace_open_shortcodes(typed.trim());
         // Settings → Writing, done quietly as it goes out.
         let account = self.st.lock().unwrap().account;
         let text = self.written(account, &text);
-        let Some((key, room)) = self.current_room().await else {
-            return;
-        };
-        // What's sent shows at the end: back there from further up.
-        if !text.is_empty() || !self.st.lock().unwrap().pending_files.is_empty() {
-            self.jump_latest().await;
-            self.ui(|u| u.set_last_read_seen(true));
-        }
         // Files waiting to go: the text is their caption.
         let files = {
             let mut st = self.st.lock().unwrap();
-            if st.editing.is_none() {
-                std::mem::take(&mut st.pending_files)
-            } else {
-                Vec::new()
-            }
+            if editing.is_none() && same && st.room == open { std::mem::take(&mut st.pending_files) } else { Vec::new() }
         };
+        let Some((key, room)) = self.room_shown(&seen.room).await else {
+            release_pending(files);
+            return;
+        };
+        // What's sent shows at the end: back there from further up.
+        if same && (!text.is_empty() || !files.is_empty()) {
+            self.jump_latest().await;
+            self.ui(|u| u.set_last_read_seen(true));
+        }
         // "/hidden" with files waiting: they go as hidden events, the rest
         // of the text their caption.
         let (hidden, text) = match text.strip_prefix("/hidden") {
@@ -117,7 +140,7 @@ impl Ctl {
             _ => (false, text),
         };
         if !files.is_empty() {
-            let reply_to = self.st.lock().unwrap().reply_to.take();
+            self.st.lock().unwrap().reply_to = None;
             self.ui(|u| {
                 u.set_reply_to(s(""));
                 u.set_pending_files(ModelRc::default());
@@ -140,16 +163,16 @@ impl Ctl {
         // Only `:name:` of one of your stickers: that sticker.
         let sticker = {
             let st = self.st.lock().unwrap();
-            if st.editing.is_none() { st.stickers.iter().map(|(_, x)| x).find(|x| stickers::find(std::slice::from_ref(x), &text).is_some()).cloned() } else { None }
+            if editing.is_none() { st.stickers.iter().map(|(_, x)| x).find(|x| stickers::find(std::slice::from_ref(x), &text).is_some()).cloned() } else { None }
         };
         if let Some(sticker) = sticker {
-            self.post_sticker(&room, sticker).await;
+            self.post_sticker(&room, sticker, reply_to).await;
             return;
         }
         // "/typst …": sent typeset, as a picture (when Typst is on).
         if let Some(src) = text.strip_prefix("/typst").filter(|r| r.starts_with([' ', '\n']))
             && self.settings.lock().unwrap().typst
-            && self.st.lock().unwrap().editing.is_none()
+            && editing.is_none()
         {
             let src = src.trim().to_owned();
             self.send_typst(&room, src, text.clone()).await;
@@ -157,7 +180,7 @@ impl Ctl {
         }
         // "/hidden text": sent as an event other apps don't show.
         if let Some(rest) = text.strip_prefix("/hidden ").map(str::trim).filter(|r| !r.is_empty())
-            && self.st.lock().unwrap().editing.is_none()
+            && editing.is_none()
         {
             self.ui(|u| u.set_stick_bottom(true));
             let shown = self.settings.lock().unwrap().show_hidden;
@@ -170,7 +193,7 @@ impl Ctl {
         }
         // The clear command opens its confirmation instead of being posted.
         let clear = self.settings.lock().unwrap().clear_command.trim().to_owned();
-        if !clear.is_empty() && text.eq_ignore_ascii_case(&clear) && self.st.lock().unwrap().editing.is_none() {
+        if !clear.is_empty() && text.eq_ignore_ascii_case(&clear) && editing.is_none() {
             // Moderators clear everyone's; anyone else clears their own.
             match clear_rights(&room).await {
                 (true, _) => self.ui(|u| {
@@ -189,10 +212,7 @@ impl Ctl {
             let r = room.clone();
             tokio::spawn(async move { r.typing_notice(false).await });
         }
-        let (reply_to, editing) = {
-            let mut st = self.st.lock().unwrap();
-            (st.reply_to.take(), st.editing.take())
-        };
+        self.st.lock().unwrap().reply_to = None;
         self.ui(|u| {
             u.set_reply_to(s(""));
             u.set_pending_files(ModelRc::default());
@@ -678,11 +698,12 @@ impl Ctl {
             });
             return;
         }
-        let Some((_, room)) = self.current_room().await else { return };
+        let Some((key, room)) = self.shown_room().await else { return };
+        let reply_to = if self.current().as_ref() == Some(&key) { self.st.lock().unwrap().reply_to.clone() } else { None };
         let sticker = self.st.lock().unwrap().stickers.iter().find(|(_, x)| x.name == name).map(|(_, x)| x.clone());
         self.ui(|u| u.set_stickers_open(false));
         if let Some(sticker) = sticker {
-            self.post_sticker(&room, sticker).await;
+            self.post_sticker(&room, sticker, reply_to).await;
         }
     }
 
@@ -736,8 +757,8 @@ impl Ctl {
     }
 
     /// Posts a sticker, as a reply when one is being written.
-    pub(crate) async fn post_sticker(&self, room: &matrix_sdk::Room, sticker: Sticker) {
-        let reply_to = self.st.lock().unwrap().reply_to.take();
+    pub(crate) async fn post_sticker(&self, room: &matrix_sdk::Room, sticker: Sticker, reply_to: Option<OwnedEventId>) {
+        self.st.lock().unwrap().reply_to = None;
         self.ui(|u| {
             u.set_reply_to(s(""));
             u.set_stick_bottom(true);
@@ -1172,5 +1193,47 @@ impl Ctl {
             u.set_cursor_at(new.len() as i32);
             u.set_cursor_request(u.get_cursor_request() + 1);
         });
+    }
+}
+
+/// What was on screen as a message was sent. Changing rooms and calling an
+/// edit off show there first, so a quick Enter goes by what you saw.
+pub(crate) struct OnScreen {
+    pub(crate) room: String,
+    pub(crate) editing: String,
+    pub(crate) reply_to: String,
+}
+
+impl OnScreen {
+    /// Whether the room on screen is the `open` one, and the message being
+    /// edited and replied to there. `None`: the edit is of a message in the
+    /// room just left, so there's nothing right to do with it here.
+    pub(crate) fn settle(&self, open: Option<&matrix_sdk::ruma::RoomId>) -> Option<(bool, Option<OwnedEventId>, Option<OwnedEventId>)> {
+        let same = open.is_some_and(|r| r.as_str() == self.room);
+        if !same && !self.editing.is_empty() {
+            return None;
+        }
+        let id = |t: &str| OwnedEventId::try_from(t).ok().filter(|_| same);
+        Some((same, id(&self.editing), id(&self.reply_to)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OnScreen;
+    use matrix_sdk::ruma::room_id;
+
+    #[test]
+    fn a_send_goes_by_what_was_on_screen() {
+        let seen = |room: &str, editing: &str, reply_to: &str| OnScreen { room: room.into(), editing: editing.into(), reply_to: reply_to.into() };
+        let old = room_id!("!old:x.org");
+        // Called off: a message of its own, not an edit.
+        assert_eq!(seen("!old:x.org", "", "").settle(Some(old)), Some((true, None, None)));
+        let (same, editing, reply) = seen("!old:x.org", "$e:x.org", "").settle(Some(old)).unwrap();
+        assert!(same && editing.unwrap() == "$e:x.org" && reply.is_none());
+        // Another room clicked: the reply was to the room being left.
+        assert_eq!(seen("!new:x.org", "", "$r:x.org").settle(Some(old)), Some((false, None, None)));
+        // And an edit from there isn't posted here.
+        assert_eq!(seen("!new:x.org", "$e:x.org", "").settle(Some(old)), None);
     }
 }

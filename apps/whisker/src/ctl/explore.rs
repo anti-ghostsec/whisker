@@ -304,7 +304,6 @@ impl Ctl {
             st.room = Some(p.room_id.clone());
             st.reply_to = None;
             release_pending(std::mem::take(&mut st.pending_files));
-            st.editing = None;
             st.thread = None;
             st.messages.insert(key.clone(), p.messages.clone());
             st.reactions.insert(key, p.reactions.clone());

@@ -76,7 +76,7 @@ impl Ctl {
                 });
             }
             "edit" => {
-                self.st.lock().unwrap().editing = Some(m.event_id.clone());
+                self.st.lock().unwrap().reply_to = None;
                 // A file's text is its caption, or a stand-in when it has none.
                 let body = if m.media.is_some() && !timeline::is_caption(&m.body) { String::new() } else { m.body.clone() };
                 self.ui(move |u| {

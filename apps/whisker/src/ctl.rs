@@ -9,6 +9,7 @@ mod explore;
 mod verify;
 mod room_info;
 mod sending;
+pub(crate) use sending::OnScreen;
 mod actions;
 mod sharing;
 mod media;

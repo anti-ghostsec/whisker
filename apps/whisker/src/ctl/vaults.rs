@@ -288,7 +288,6 @@ impl Ctl {
                 st.room = None;
                 st.thread = None;
                 st.reply_to = None;
-                st.editing = None;
             }
             if st.active_vault.as_ref().is_some_and(|v| hidden.contains(v)) {
                 st.active_vault = st.main_vault.clone();

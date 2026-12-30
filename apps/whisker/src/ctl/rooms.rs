@@ -18,7 +18,6 @@ impl Ctl {
             st.room = None;
             st.reply_to = None;
             release_pending(std::mem::take(&mut st.pending_files));
-            st.editing = None;
             st.explore = Default::default();
         }
         self.ui(|u| {
@@ -228,7 +227,6 @@ impl Ctl {
                 st.room = Some(room_id.clone());
                 st.reply_to = None;
                 release_pending(std::mem::take(&mut st.pending_files));
-                st.editing = None;
             }
             let from = match room.invite_details().await {
                 Ok(i) => i.inviter.map(|m| m.display_name().unwrap_or(m.user_id().as_str()).to_owned()).unwrap_or_else(|| i.inviter_id.to_string()),
@@ -258,7 +256,6 @@ impl Ctl {
                 st.room = Some(room_id.clone());
                 st.reply_to = None;
                 release_pending(std::mem::take(&mut st.pending_files));
-                st.editing = None;
                 st.thread = None;
             }
             self.ui(|u| {
@@ -310,7 +307,6 @@ impl Ctl {
             st.room = Some(room_id.clone());
             st.reply_to = None;
             release_pending(std::mem::take(&mut st.pending_files));
-            st.editing = None;
             st.checked.clear();
             st.thread = None;
             st.row_limit = Some(ROWS_FIRST);
